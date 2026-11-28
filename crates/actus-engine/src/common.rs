@@ -297,6 +297,50 @@ pub fn apply_principal_redemption(
     Ok(payoff)
 }
 
+/// The variable rate reset transition `STF_RR` (techspec PAM functions
+/// table, shared by LAM, LAX, NAM, ANN, and by CLM and UMP as "Same as
+/// PAM"): the observation `observed` becomes `observed x RRMLT + spread`,
+/// the change from the `previous` rate is bounded by the period floor and
+/// cap, and the new rate by the life floor and cap,
+///
+/// - `Δr = min(max(observed x RRMLT + spread - Ipnr⁻, RRPF), RRPC)`
+/// - `Ipnr⁺ = min(max(Ipnr⁻ + Δr, RRLF), RRLC)`
+///
+/// An absent bound does not apply (`RRPF`/`RRLF` default to minus and
+/// `RRPC`/`RRLC` to plus infinity). `RRPF` is signed as the formula uses
+/// it: a period floor of `-0.01` limits a decrease to one point. `spread`
+/// is `RRSP` except for LAX variable array segments (`ARRATE[i]`). Without
+/// period bounds the target rate is returned as is, so the unbounded path
+/// is the plain affine reset.
+pub(crate) fn reset_rate(
+    terms: &ContractTerms,
+    previous: Decimal,
+    observed: Decimal,
+    spread: Decimal,
+) -> Result<Decimal, EngineError> {
+    let multiplier = terms.rate_multiplier.unwrap_or(Decimal::ONE);
+    let target = (ck(observed) * multiplier + spread).get()?;
+    let mut rate = if terms.period_floor.is_none() && terms.period_cap.is_none() {
+        target
+    } else {
+        let mut delta = (ck(target) - previous).get()?;
+        if let Some(floor) = terms.period_floor {
+            delta = delta.max(floor);
+        }
+        if let Some(cap) = terms.period_cap {
+            delta = delta.min(cap);
+        }
+        (ck(previous) + delta).get()?
+    };
+    if let Some(floor) = terms.life_floor {
+        rate = rate.max(floor);
+    }
+    if let Some(cap) = terms.life_cap {
+        rate = rate.min(cap);
+    }
+    Ok(rate)
+}
+
 /// The number of redemptions `ceil(NT / PRNXT)` that amortize the notional
 /// when no maturity date is given (techspec LAM/ANN states tables, `Md`).
 ///

@@ -1,6 +1,7 @@
 //! Differential gate: the pinned randomized fixed-income corpus (PAM, LAM,
 //! NAM, ANN — 512 cases each, 2048 in total), evaluated by the engine and by
-//! the independent in-Rust oracle, compared event by event.
+//! the independent in-Rust oracle, compared event by event. A second gate
+//! replays the floating cases with rate reset caps and floors (#43, SI-011).
 //!
 //! Event types and times must match exactly; payoffs and the `NT`/`IPNR`/
 //! `IPAC`/`PRNXT` states must agree within the tolerance derived from the
@@ -78,8 +79,8 @@ fn compare_slice(
     engine_type: ContractType,
 ) {
     let cases = corpus::generate(corpus::CORPUS_SEED, corpus::DIFFERENTIAL_CASES);
-    let slice: Vec<&corpus::CorpusCase> = cases
-        .iter()
+    let slice: Vec<corpus::CorpusCase> = cases
+        .into_iter()
         .filter(|case| case.terms.contract_type == contract_type)
         .collect();
     assert_eq!(
@@ -87,10 +88,24 @@ fn compare_slice(
         512,
         "the pinned corpus carries 512 {contract_type} cases"
     );
+    let compared_events = compare_cases(&slice, oracle_evaluate, engine_type);
+    assert!(
+        compared_events > 5_000,
+        "{contract_type}: compared {compared_events} events"
+    );
+}
 
+/// Evaluates every case by the engine (re-typed as `engine_type`) and by
+/// the oracle and compares the streams strictly; returns the number of
+/// compared events.
+fn compare_cases(
+    slice: &[corpus::CorpusCase],
+    oracle_evaluate: OracleEvaluate,
+    engine_type: ContractType,
+) -> usize {
     let registry = engine_registry();
     let mut compared_events = 0;
-    for case in &slice {
+    for case in slice {
         let mut provider = actus_engine::StateProvider::new();
         if let Some(code) = case.terms.market_object_code_of_rate_reset.as_deref() {
             for (time, value) in &case.risk_factors {
@@ -181,10 +196,7 @@ fn compare_slice(
         }
         compared_events += engine_events.len();
     }
-    assert!(
-        compared_events > 5_000,
-        "{contract_type}: compared {compared_events} events"
-    );
+    compared_events
 }
 
 /// Compares one numeric field against the derived tolerance.
@@ -198,4 +210,117 @@ fn compare_field(failures: &mut Vec<String>, name: &str, engine: Decimal, oracle
             "{name}: engine {engine}, oracle {oracle} (diff {difference} > bound {bound})"
         ));
     }
+}
+
+/// The rate reset bound combinations of the bounded gate (#43, SI-011),
+/// cycled over the floating cases: life band only, period band only, both,
+/// and the two caps alone. Corpus observations span 3 % to 12 % (times
+/// `RRMLT` 0.75 to 1.25, plus `RRSP` up to 1.25 %) against initial rates of
+/// 0.5 % to 20 %, so every combination binds on a large share of resets.
+fn apply_bounds(index: usize, terms: &mut actus_model::ContractTerms) {
+    let life_cap = Decimal::new(8, 2);
+    let life_floor = Decimal::new(4, 2);
+    let period_cap = Decimal::new(1, 2);
+    let period_floor = Decimal::new(-1, 2);
+    match index % 4 {
+        0 => {
+            terms.life_cap = Some(life_cap);
+            terms.life_floor = Some(life_floor);
+        }
+        1 => {
+            terms.period_cap = Some(period_cap);
+            terms.period_floor = Some(period_floor);
+        }
+        2 => {
+            terms.life_cap = Some(life_cap);
+            terms.life_floor = Some(life_floor);
+            terms.period_cap = Some(period_cap);
+            terms.period_floor = Some(period_floor);
+        }
+        _ => {
+            terms.life_cap = Some(life_cap);
+            terms.period_cap = Some(period_cap);
+        }
+    }
+}
+
+/// The floating cases of one slice with [`apply_bounds`] applied, and how
+/// many of them the bounds change (engine evaluation, bounded against
+/// unbounded), so the gate proves the bounds bind rather than idle.
+fn bounded_slice(contract_type: ContractType) -> (Vec<corpus::CorpusCase>, usize) {
+    let registry = engine_registry();
+    let cases = corpus::generate(corpus::CORPUS_SEED, corpus::DIFFERENTIAL_CASES);
+    let mut bounded = Vec::new();
+    let mut changed = 0;
+    for case in cases.into_iter().filter(|case| {
+        case.terms.contract_type == contract_type
+            && case.terms.market_object_code_of_rate_reset.is_some()
+    }) {
+        let mut provider = actus_engine::StateProvider::new();
+        if let Some(code) = case.terms.market_object_code_of_rate_reset.as_deref() {
+            for (time, value) in &case.risk_factors {
+                provider = provider.with_rate(code, *time, *value);
+            }
+        }
+        let mut capped = case.clone();
+        apply_bounds(bounded.len(), &mut capped.terms);
+        let before = registry.evaluate(&case.terms, &provider).expect("engine");
+        let after = registry.evaluate(&capped.terms, &provider).expect("engine");
+        if before != after {
+            changed += 1;
+        }
+        bounded.push(capped);
+    }
+    (bounded, changed)
+}
+
+/// Rate reset bounds (#43): the floating corpus cases replayed with life
+/// and period caps and floors agree with the oracle's independent `RR`
+/// transition, and the bounds change most of them.
+fn compare_bounded(
+    contract_type: ContractType,
+    oracle_evaluate: OracleEvaluate,
+    engine_type: ContractType,
+) {
+    let (slice, changed) = bounded_slice(contract_type);
+    assert!(
+        slice.len() > 100,
+        "{contract_type}: {} floating cases",
+        slice.len()
+    );
+    assert!(
+        changed * 2 > slice.len(),
+        "{contract_type}: the bounds changed only {changed} of {} cases",
+        slice.len()
+    );
+    let compared_events = compare_cases(&slice, oracle_evaluate, engine_type);
+    assert!(
+        compared_events > 1_000,
+        "{contract_type}: compared {compared_events} events"
+    );
+}
+
+#[test]
+fn bounded_pam_resets_agree_with_the_independent_oracle() {
+    compare_bounded(ContractType::Pam, oracle::evaluate_pam, ContractType::Pam);
+}
+
+#[test]
+fn bounded_lam_resets_agree_with_the_independent_oracle() {
+    compare_bounded(ContractType::Lam, oracle::evaluate_lam, ContractType::Lam);
+}
+
+#[test]
+fn bounded_lam_resets_evaluated_as_lax_agree_with_the_lam_oracle() {
+    compare_bounded(ContractType::Lam, oracle::evaluate_lam, ContractType::Lax);
+}
+
+#[test]
+fn bounded_nam_resets_agree_with_the_independent_oracle() {
+    compare_bounded(ContractType::Nam, oracle::evaluate_nam, ContractType::Nam);
+}
+
+#[test]
+fn bounded_ann_resets_agree_with_the_independent_oracle() {
+    compare_bounded(ContractType::Ann, oracle::evaluate_ann, ContractType::Ann);
 }

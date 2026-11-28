@@ -548,3 +548,48 @@ to 1009.88 over a year) and ends the series strictly before its `to`
 **Evidence.** CEG 13/14 and UMP 9/9 at the pinned commit `f7a8064`. CEC
 stays 15/15 under the shared credit event matching.
 
+
+## SI-011: Rate reset caps and floors, and the CAPFL capped run
+
+**Section.** PAM functions table, `RR` and `RRF` rows (techspec l. 986–1009);
+LAM (l. 1236–1240), LAX (l. 1450–1454) and NAM/ANN (l. 1731–1736) repeat
+the `RR` row; CLM and UMP inherit it ("Same as PAM"). PAM `IED` row
+(l. 887). CAPFL schedule (l. 2335).
+
+**Question.** The `RR` transition bounds the variable reset:
+`Δr = min(max(O(RRMO, t)·RRMLT + RRSP − Ipnr⁻, RRPF), RRPC)` and
+`Ipnr⁺ = min(max(Ipnr⁻ + Δr, RRLF), RRLC)`. No engine read the four
+bounds (#43). Several details are open:
+- whether `RRPF` is a signed bound on `Δr` or a magnitude (the dictionary
+  calls it the "maximum negative rate change");
+- whether the bounds also apply to the fixed reset `RRF` and to the
+  initial `IPNR`;
+- how CAPFL builds its capped run. The engine used to feed the underlying
+  pre-clamped observations, inverting `obs·RRMLT + RRSP`. That rejected
+  non-positive multipliers and ignored period bounds, and it also clamped
+  the initial `IPNR` and `RRNXT` directly.
+
+**Chosen.**
+- **One transition.** `common::reset_rate` implements the `RR` row for
+  PAM, LAM, LAX (including `ARFIXVAR = V` segments, with `ARRATE[i]` as the
+  spread), NAM, ANN, CLM and UMP. An absent bound does not apply.
+- **`RRPF` is signed.** It enters `max(Δr, RRPF)` as written, so a period
+  floor of `-0.01` limits a decrease to one point. A positive `RRPF` would
+  force every reset to rise; the formula has no `abs` or negation.
+- **Only `RR` is bounded.** The `RRF` row is `Ipnr⁺ = RRNXT` and the `IED`
+  row `Ipnr⁺ = IPNR`, both without bounds, so neither is clamped.
+- **CAPFL.** The capped run is the underlying evaluated with `RRLC`/`RRLF`
+  set to the strikes, and the uncapped run with both cleared, exactly as the
+  CAPFL schedule row states. The underlying's own `RR` transition applies
+  them, after `RRMLT`/`RRSP` and together with any period bounds it
+  carries. Consequently the initial `IPNR` and `RRNXT` are no longer
+  clamped in the capped run.
+- **SWPPV is unchanged.** Its `RR` row (l. 2223) has no bounds.
+
+**Evidence.** No official testbed sets `RRLC`, `RRLF`, `RRPC` or `RRPF`
+outside CAPFL. The four CAPFL cases start inside their band (`IPNR` 5 %
+against a 7 % cap or a 2 % floor), so dropping the initial clamp changes no
+testbed output: the snapshot is byte-identical before and after, and CAPFL
+stays 4/4. The readings above therefore rest on the techspec rows cited.
+`crates/actus-engine/tests/rate_reset_caps.rs` pins the transition for all
+seven engines.
