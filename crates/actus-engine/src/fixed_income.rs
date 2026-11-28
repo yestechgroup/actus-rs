@@ -226,6 +226,48 @@ pub(crate) fn scaling_index_schedule(
     )
 }
 
+/// The `SC` scaling index fixing (techspec LAM/NAM functions table, SC
+/// row): accrues the period interest into `IPAC` and re-fixes the scaling
+/// multipliers to `index(SCMO, t) / SCCDD`, the notional multiplier when
+/// the scaling effect scales the notional and the interest multiplier when
+/// it scales the interest. The payoff is zero.
+///
+/// A missing index observation is [`EngineError::RiskFactorMissing`], as
+/// for rate resets; a missing `SCMO` or `SCCDD` is
+/// [`EngineError::MissingAttribute`].
+pub(crate) fn apply_scaling_index_fixing(
+    state: &mut ContractState,
+    accrual: Decimal,
+    calc: NaiveDateTime,
+    terms: &ContractTerms,
+    risk: &dyn RiskFactorProvider,
+) -> Result<Decimal, EngineError> {
+    state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
+    let code = terms.market_object_code_of_scaling_index.as_deref().ok_or(
+        EngineError::MissingAttribute("marketObjectCodeOfScalingIndex"),
+    )?;
+    let observed = risk
+        .index(code, calc)
+        .ok_or(EngineError::RiskFactorMissing {
+            code: code.to_string(),
+            at: calc.to_string(),
+        })?;
+    let deal_date_index =
+        terms
+            .scaling_index_at_contract_deal_date
+            .ok_or(EngineError::MissingAttribute(
+                "scalingIndexAtContractDealDate",
+            ))?;
+    let factor = (ck(observed) / deal_date_index).get()?;
+    if scales_notional(terms.scaling_effect) {
+        state.notional_scaling_multiplier = factor;
+    }
+    if scales_interest(terms.scaling_effect) {
+        state.interest_scaling_multiplier = factor;
+    }
+    Ok(Decimal::ZERO)
+}
+
 /// Whether the scaling effect drives the notional scaling multiplier
 /// (techspec `SCEF = [x]N[x]`).
 pub(crate) fn scales_notional(effect: Option<ScalingEffect>) -> bool {

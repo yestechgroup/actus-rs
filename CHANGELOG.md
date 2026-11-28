@@ -91,6 +91,9 @@ Everything since the crates were imported from `onboarding-os`.
 - Licensed under MIT (root `LICENSE`).
 - Shared fixed-income helpers and the fixed-income event loop moved into
   `actus-engine::fixed_income`.
+- LAM and NAM share one event skeleton (`actus-engine::amortizer`), and
+  LAM, LAX and NAM share the `SC` state transition
+  (`fixed_income::apply_scaling_index_fixing`).
 - Internal crates are declared once in `[workspace.dependencies]` with a
   version next to the path.
 - tokio updated to 1.53.3 (RUSTSEC-2026-0386).
@@ -118,6 +121,10 @@ Everything since the crates were imported from `onboarding-os`.
   `UnsupportedContractType`.
 - Reachable panics on untrusted input in the engine, model and wasm crates
   now return errors.
+- NAM schedules the `SC` scaling index series and re-fixes the notional
+  and interest scaling multipliers from `index(marketObjectCodeOfScalingIndex,
+  t) / scalingIndexAtContractDealDate`, as LAM does. A missing observation is
+  `RiskFactorMissing` (#6).
 - A carried `accruedInterest` is role-signed in PAM, LAM and LAX (#27).
 - PAM no longer reports events that precede the purchase at its date (#28).
 - PAM, LAM, NAM, ANN and LAX evaluate progressed terms (a `statusDate`

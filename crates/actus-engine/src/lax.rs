@@ -64,8 +64,7 @@ use crate::engine::ContractEngine;
 use crate::event::ContractEvent;
 use crate::fixed_income::{
     self, interest_calculation_base_schedule, interest_schedule, rate_reset_schedule,
-    scales_interest, scales_notional, scaling_index_schedule, Conventions, Observation, RateReset,
-    ScheduledEvent, Timing,
+    scaling_index_schedule, Conventions, Observation, RateReset, ScheduledEvent, Timing,
 };
 use crate::num::ck;
 use crate::risk::RiskFactorProvider;
@@ -851,27 +850,7 @@ impl Context {
                 Decimal::ZERO
             }
             Kind::ScalingIndexFixing => {
-                state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
-                let code = terms.market_object_code_of_scaling_index.as_deref().ok_or(
-                    EngineError::MissingAttribute("marketObjectCodeOfScalingIndex"),
-                )?;
-                let observed =
-                    risk.index(code, slot.calc)
-                        .ok_or(EngineError::RiskFactorMissing {
-                            code: code.to_string(),
-                            at: slot.calc.to_string(),
-                        })?;
-                let deal_date_index = terms.scaling_index_at_contract_deal_date.ok_or(
-                    EngineError::MissingAttribute("scalingIndexAtContractDealDate"),
-                )?;
-                let factor = (ck(observed) / deal_date_index).get()?;
-                if scales_notional(terms.scaling_effect) {
-                    state.notional_scaling_multiplier = factor;
-                }
-                if scales_interest(terms.scaling_effect) {
-                    state.interest_scaling_multiplier = factor;
-                }
-                Decimal::ZERO
+                fixed_income::apply_scaling_index_fixing(state, accrual, slot.calc, terms, risk)?
             }
             Kind::Purchase => {
                 state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
