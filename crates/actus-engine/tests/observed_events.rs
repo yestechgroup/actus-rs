@@ -1,6 +1,7 @@
 //! Observed events in the loan family (SI-012): analysis dates (`AD`, #50),
 //! principal prepayments (`PP`, #2) and the UMP principal increase (`PI`,
-//! #51), all supplied through `RiskFactorProvider::observed_events`.
+//! #51), all supplied through `RiskFactorProvider::observed_events`, and the
+//! penalty payment (`PY`, #3, SI-013) a prepayment triggers.
 //!
 //! No official testbed carries an observed `PP` or `PI`, and only `ad0`
 //! carries an `AD` for a fixed-income type, so these cases pin the techspec
@@ -12,7 +13,7 @@
 //! quarterly interest from 2013-04-01; 2013-01-01 to 2013-02-15 and
 //! 2013-02-15 to 2013-04-01 are both 45 days.
 
-use actus_engine::{evaluate, ContractEvent, ObservedEvent, StateProvider};
+use actus_engine::{evaluate, ContractEvent, EngineError, ObservedEvent, StateProvider};
 use actus_model::{ContractTerms, EventType};
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
@@ -317,4 +318,167 @@ fn ump_principal_increases_raise_the_notional() {
     let increase = only(&mirror, EventType::PrincipalIncrease, "UMP RPL");
     assert_eq!(increase.payoff, dec!(200));
     assert_eq!(increase.state.notional_principal, dec!(-1200));
+}
+
+/// Terms with a prepayment penalty of `kind` at `rate`.
+fn penalised(ct: &str, kind: &str, rate: &str) -> Value {
+    let mut raw = contract(ct);
+    raw["penaltyType"] = json!(kind);
+    raw["penaltyRate"] = json!(rate);
+    raw
+}
+
+/// `PY` is scheduled at the prepayment times only when `penaltyType` names
+/// a penalty: not without the attribute, not for `N`, and not when
+/// `prepaymentEffect = N` rules the prepayment out (techspec `t^PY = t^PP`).
+#[test]
+fn penalties_follow_replayed_prepayments_only() {
+    for ct in PREPAID {
+        let plain = run(&contract(ct), &prepayment(dec!(200)));
+        assert!(
+            plain
+                .iter()
+                .all(|e| e.event_type != EventType::PenalytPayment),
+            "{ct}: no penaltyType"
+        );
+        let none = run(&penalised(ct, "N", "0.01"), &prepayment(dec!(200)));
+        assert_eq!(none, plain, "{ct}: penaltyType N");
+        let mut ruled_out = penalised(ct, "A", "50");
+        ruled_out["prepaymentEffect"] = json!("N");
+        assert_eq!(
+            run(&ruled_out, &prepayment(dec!(200))),
+            run(&ruled_out, &[]),
+            "{ct}: prepaymentEffect N"
+        );
+        // Without a prepayment there is nothing to penalise.
+        let quiet = penalised(ct, "A", "50");
+        assert!(
+            run(&quiet, &[])
+                .iter()
+                .all(|e| e.event_type != EventType::PenalytPayment),
+            "{ct}: no prepayment"
+        );
+    }
+}
+
+/// UMP does not carry the penalty terms (dictionary applicability).
+#[test]
+fn ump_prepayments_carry_no_penalty() {
+    let events = run(&penalised("UMP", "A", "50"), &prepayment(dec!(200)));
+    assert!(events
+        .iter()
+        .all(|e| e.event_type != EventType::PenalytPayment));
+}
+
+/// `PYTP = A`: a fixed, role-signed amount, reported just before the `PP`
+/// it belongs to (dictionary sequence `PY` 6 before `PP` 7).
+#[test]
+fn fixed_penalties_pay_the_penalty_rate_before_the_prepayment() {
+    for ct in FIXED_INCOME {
+        let raw = penalised(ct, "A", "50");
+        let plain = run(&contract(ct), &prepayment(dec!(200)));
+        let events = run(&raw, &prepayment(dec!(200)));
+        let index = events
+            .iter()
+            .position(|e| e.event_type == EventType::PenalytPayment)
+            .unwrap_or_else(|| panic!("{ct}: no PY"));
+        let py = &events[index];
+        assert_eq!(py.time, t("2013-02-15T00:00:00"), "{ct}");
+        assert_eq!(py.payoff, dec!(50), "{ct}");
+        assert_eq!(py.state.notional_principal, dec!(1000), "{ct}");
+        assert_close(py.state.accrued_interest, accrual(dec!(1000), 45), ct);
+        let pp = &events[index + 1];
+        assert_eq!(pp.event_type, EventType::PrincipalPrepayment, "{ct}");
+        assert_eq!(pp.payoff, dec!(200), "{ct}");
+        assert_close(pp.state.accrued_interest, accrual(dec!(1000), 45), ct);
+        // The penalty is the only extra cash: the accrual split moves none.
+        assert_eq!(events.len(), plain.len() + 1, "{ct}");
+        assert_close(total_payoff(&events), total_payoff(&plain) + dec!(50), ct);
+
+        let mut mirror = raw;
+        mirror["contractRole"] = json!("RPL");
+        let events = run(&mirror, &prepayment(dec!(200)));
+        let py = only(&events, EventType::PenalytPayment, ct);
+        assert_eq!(py.payoff, dec!(-50), "{ct} RPL");
+    }
+}
+
+/// `PYTP = R` (techspec `'N'`): `Y(Sd⁻, t) × Nt⁻ × PYRT`, on the notional
+/// before the prepayment over the period since the last event.
+#[test]
+fn relative_penalties_scale_the_outstanding_notional_over_the_period() {
+    for ct in FIXED_INCOME {
+        let raw = penalised(ct, "R", "0.02");
+        let events = run(&raw, &prepayment(dec!(200)));
+        let py = only(&events, EventType::PenalytPayment, ct);
+        let expected = dec!(1000) * dec!(0.02) * dec!(45) / dec!(365);
+        assert_close(py.payoff, expected, ct);
+
+        let mut mirror = raw;
+        mirror["contractRole"] = json!("RPL");
+        let events = run(&mirror, &prepayment(dec!(200)));
+        let py = only(&events, EventType::PenalytPayment, ct);
+        assert_close(py.payoff, -expected, &format!("{ct} RPL"));
+    }
+}
+
+/// `PYTP = I`: `Y(Sd⁻, t) × Nt⁻ × max(0, Ipnr⁻ − O^rf(RRMO, t))`.
+#[test]
+fn rate_differential_penalties_observe_the_rate_reset_market_object() {
+    let with_rates = |rate: Decimal| {
+        StateProvider::new()
+            .with_rate("USD-RATE", t("2013-01-01T00:00:00"), rate)
+            .with_observed_event(prepayment(dec!(200))[0])
+    };
+    for ct in FIXED_INCOME {
+        let mut raw = penalised(ct, "I", "0");
+        raw["marketObjectCodeOfRateReset"] = json!("USD-RATE");
+        let terms: ContractTerms = serde_json::from_value(raw.clone()).expect("terms");
+
+        let events = evaluate(&terms, &with_rates(dec!(0.01))).expect("events");
+        let py = only(&events, EventType::PenalytPayment, ct);
+        assert_close(
+            py.payoff,
+            dec!(1000) * dec!(0.03) * dec!(45) / dec!(365),
+            ct,
+        );
+        // A market rate above the contract rate owes nothing.
+        let events = evaluate(&terms, &with_rates(dec!(0.06))).expect("events");
+        let py = only(&events, EventType::PenalytPayment, ct);
+        assert_eq!(py.payoff, Decimal::ZERO, "{ct}");
+
+        let unobserved = StateProvider::new().with_observed_event(prepayment(dec!(200))[0]);
+        assert!(
+            matches!(
+                evaluate(&terms, &unobserved),
+                Err(EngineError::RiskFactorMissing { .. })
+            ),
+            "{ct}: missing rate"
+        );
+        let mut no_code = raw;
+        no_code
+            .as_object_mut()
+            .expect("object")
+            .remove("marketObjectCodeOfRateReset");
+        let terms: ContractTerms = serde_json::from_value(no_code).expect("terms");
+        assert!(
+            matches!(
+                evaluate(&terms, &with_rates(dec!(0.01))),
+                Err(EngineError::MissingAttribute("marketObjectCodeOfRateReset"))
+            ),
+            "{ct}: missing RRMO"
+        );
+    }
+}
+
+/// An absent `penaltyRate` takes the dictionary default 0.
+#[test]
+fn an_absent_penalty_rate_pays_nothing() {
+    for ct in FIXED_INCOME {
+        let mut raw = penalised(ct, "A", "0");
+        raw.as_object_mut().expect("object").remove("penaltyRate");
+        let events = run(&raw, &prepayment(dec!(200)));
+        let py = only(&events, EventType::PenalytPayment, ct);
+        assert_eq!(py.payoff, Decimal::ZERO, "{ct}");
+    }
 }

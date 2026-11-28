@@ -122,6 +122,7 @@ impl ScheduledEvent for Slot {
         let kind = match observation {
             Observation::Analysis => Kind::Monitoring,
             Observation::Prepayment(amount) => Kind::PrincipalPrepayment(amount),
+            Observation::Penalty => Kind::PenaltyPayment,
         };
         Slot {
             kind,
@@ -157,6 +158,7 @@ enum Kind {
     Termination,
     Monitoring,
     PrincipalPrepayment(Decimal),
+    PenaltyPayment,
     Maturity,
 }
 
@@ -176,6 +178,7 @@ impl Kind {
             Kind::Termination => EventType::Termination,
             Kind::Monitoring => EventType::Monitoring,
             Kind::PrincipalPrepayment(_) => EventType::PrincipalPrepayment,
+            Kind::PenaltyPayment => EventType::PenalytPayment,
             Kind::Maturity => EventType::Maturity,
         }
     }
@@ -676,6 +679,9 @@ impl Context {
                 payoff
             }
             Kind::Monitoring => fixed_income::apply_analysis(state, accrual)?,
+            Kind::PenaltyPayment => {
+                fixed_income::apply_penalty(state, accrual, yf, self.sgn, terms, risk, slot.calc)?
+            }
             Kind::PrincipalPrepayment(amount) => fixed_income::apply_prepayment(
                 state,
                 accrual,

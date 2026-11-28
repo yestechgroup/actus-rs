@@ -5,7 +5,9 @@
 //! environment observed ([`RiskFactorProvider::observed_events`]): analysis
 //! dates (`AD`, techspec PAM schedule "with `t_i` a custom input") and
 //! principal prepayments (`PP`, the PAM `PP` row), merged into the schedule
-//! at their dictionary sequence (SI-012).
+//! at their dictionary sequence (SI-012). Each replayed prepayment carries a
+//! penalty payment (`PY`, the PAM `PY` row, `t^PY = t^PP`) when the terms set
+//! a `penaltyType` other than `N` (SI-013).
 //!
 //! [`RiskFactorProvider::observed_events`]: crate::RiskFactorProvider::observed_events
 //!
@@ -20,7 +22,7 @@ use std::collections::BTreeSet;
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 
-use actus_model::enums::PrepaymentEffect;
+use actus_model::enums::{PenaltyType, PrepaymentEffect};
 use actus_model::{
     BusinessDayConvention, Calendar, ContractTerms, Cycle, DayCountConvention,
     EndOfMonthConvention, EventType, InterestCalculationBase, ScalingEffect,
@@ -30,7 +32,7 @@ use crate::common::{anchored_series, calculation_time, stub_series, stub_series_
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::event::ContractEvent;
 use crate::num::ck;
-use crate::risk::ObservedEvent;
+use crate::risk::{ObservedEvent, RiskFactorProvider};
 use crate::state::ContractState;
 use crate::EngineError;
 
@@ -295,6 +297,18 @@ pub(crate) enum Observation {
     Analysis,
     /// `PP`: a principal prepayment of the given unsigned observed amount.
     Prepayment(Decimal),
+    /// `PY`: the penalty a prepayment triggers (techspec `t^PY = t^PP`).
+    /// Never returned by [`observation`]; [`merge_observed`] adds one per
+    /// replayed prepayment when [`penalty_applies`].
+    Penalty,
+}
+
+/// Whether a prepayment triggers a penalty payment: `penaltyType` is set
+/// and is not `N` (no penalty; the techspec's `'O'`, SI-013).
+pub(crate) fn penalty_applies(terms: &ContractTerms) -> bool {
+    terms
+        .penalty_type
+        .is_some_and(|kind| kind != PenaltyType::NoPenalty)
 }
 
 /// The observation an observed event stands for, or `None` for event types
@@ -325,6 +339,9 @@ pub(crate) fn observation(event: &ObservedEvent, terms: &ContractTerms) -> Optio
 /// carries the full March accrual).
 ///
 /// Observations after the last scheduled slot (the maturity) are dropped.
+/// A replayed prepayment brings its penalty payment (`PY`) at the same time
+/// when [`penalty_applies`]; the dictionary sequence puts it before the `PP`,
+/// so it sees the notional and accrual period before the prepayment.
 /// Returns each slot with whether it replays an observed event.
 fn merge_observed<S: ScheduledEvent>(
     slots: Vec<S>,
@@ -339,14 +356,19 @@ fn merge_observed<S: ScheduledEvent>(
         .max();
     let mut steps: Vec<(S, bool)> = slots.into_iter().map(|slot| (slot, false)).collect();
     let before = steps.len();
-    steps.extend(
-        observed
-            .iter()
-            .filter(|event| end.is_some_and(|end| normalize_timestamp(event.time) <= end))
-            .filter_map(|event| {
-                observation(event, terms).map(|kind| (S::observed(kind, event.time), true))
-            }),
-    );
+    let penalised = penalty_applies(terms);
+    for event in observed
+        .iter()
+        .filter(|event| end.is_some_and(|end| normalize_timestamp(event.time) <= end))
+    {
+        let Some(kind) = observation(event, terms) else {
+            continue;
+        };
+        if penalised && matches!(kind, Observation::Prepayment(_)) {
+            steps.push((S::observed(Observation::Penalty, event.time), true));
+        }
+        steps.push((S::observed(kind, event.time), true));
+    }
     if steps.len() > before {
         steps.sort_by_key(|(slot, _)| (slot.calc(), slot.sequence()));
     }
@@ -386,10 +408,57 @@ pub(crate) fn apply_prepayment(
     Ok(signed)
 }
 
+/// `POF_PY`/`STF_PY` (techspec PAM functions, LAM `STF_PY`; SI-013): the
+/// penalty a prepayment at `time` triggers, from the state before the
+/// prepayment. `yf` is `Y(Sd⁻, t)` and `accrual` the period accrual on the
+/// engine's accrual base, which joins `IPAC`. The payoff by `penaltyType`:
+///
+/// - `A` (fixed): `sgn × PYRT`;
+/// - `R` (relative, the techspec's `'N'`): `Y × Nt⁻ × PYRT`;
+/// - `I` (rate differential): `Y × Nt⁻ × max(0, Ipnr⁻ − O^rf(RRMO, t))`.
+///
+/// `Nt` is role-signed, so a lender receives and a borrower pays the
+/// penalty in every case. `PYRT` defaults to 0. The caller advances `SD`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_penalty(
+    state: &mut ContractState,
+    accrual: Decimal,
+    yf: Decimal,
+    sgn: Decimal,
+    terms: &ContractTerms,
+    risk: &dyn RiskFactorProvider,
+    time: NaiveDateTime,
+) -> Result<Decimal, EngineError> {
+    let rate = terms.penalty_rate.unwrap_or(Decimal::ZERO);
+    let payoff = match terms.penalty_type {
+        Some(PenaltyType::FixedPenalty) => (ck(sgn) * rate).get()?,
+        Some(PenaltyType::RelativePenalty) => (ck(yf) * state.notional_principal * rate).get()?,
+        Some(PenaltyType::InterestRateDifferential) => {
+            let code = terms
+                .market_object_code_of_rate_reset
+                .as_deref()
+                .ok_or(EngineError::MissingAttribute("marketObjectCodeOfRateReset"))?;
+            let market = risk
+                .rate(code, time)
+                .ok_or(EngineError::RiskFactorMissing {
+                    code: code.to_string(),
+                    at: time.to_string(),
+                })?;
+            let differential = (ck(state.nominal_interest_rate) - market)
+                .get()?
+                .max(Decimal::ZERO);
+            (ck(yf) * state.notional_principal * differential).get()?
+        }
+        Some(PenaltyType::NoPenalty) | None => Decimal::ZERO,
+    };
+    apply_analysis(state, accrual)?;
+    Ok(payoff)
+}
+
 /// The event loop shared by PAM, LAM, NAM, ANN and LAX.
 ///
 /// The `observed_events` the family replays (`AD`, `PP`; see
-/// [`observation`]) are merged into `slots` first, so they pass through the
+/// [`observation`]), with the `PY` penalty a prepayment triggers, are merged into `slots` first, so they pass through the
 /// same status date, purchase and termination filters as scheduled slots.
 ///
 /// The starting state is `progressed()` for a contract already running at
