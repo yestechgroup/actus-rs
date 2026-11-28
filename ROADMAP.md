@@ -43,7 +43,7 @@ issues (it needs `gh` with write access).
 
 | Area | Finding |
 |------|---------|
-| Verification breadth | Only 8 of 18 engines have official testbeds, and only the 4 fixed-income types have the oracle. The other 10 (STK, COM, FXOUT, SWPPV, CAPFL, OPTNS, FUTUR, CEG, UMP, LAX) rely on 5–9 hand-computed unit tests each. |
+| Verification breadth | All 18 engines now run against official testbeds: 275/277 contracts pass, and the two failures are documented testbed quirks (vendor README 10 and 11). Only the 4 fixed-income types have the oracle; the other 14 have no independent implementation to compare against. |
 | Known defects | Issues #2–#8 are spec-behaviour gaps in the loan family: PP/PY events, contract performance, scaling re-fixing, post-t0 status date crash, LAM over-redemption. |
 | Corpus exclusions | Scaling (`SC`), fees, prepayment/penalty, purchase/termination, progressed contracts (`IED < SD`), the `Aa`/`30E360ISDA`/`28E336` day counts, and non-`NT` interest calculation base are all excluded from differential testing (`corpus.rs` docs). |
 | Missing types | BCS, CDSWP and MAR are in the dictionary as "Implemented" but have no engine. |

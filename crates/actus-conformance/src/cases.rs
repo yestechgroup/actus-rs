@@ -269,8 +269,10 @@ impl Testbed {
 /// Every vendored testbed, in report order: the eight original files, then
 /// the eleven vendored with the hand-tested types (`vendor/actus/README.md`).
 ///
-/// `ad0` holds one ANN case (`ann-ad0`, an `AD` monitoring event) in its own
-/// upstream file; it is reported apart from the `ann` testbed.
+/// `ad0` holds one ANN case (identifier `ann01`, the `ann` testbed's ann01
+/// plus an `AD` monitoring event) in its own upstream file; it is reported
+/// apart from the `ann` testbed. Its `AD` comes from no input (vendor README
+/// known quirk 10), so the case stays off its gate.
 pub const TESTBEDS: &[Testbed] = &[
     Testbed {
         name: "pam",

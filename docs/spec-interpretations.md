@@ -486,3 +486,65 @@ engines, and in places with the techspec:
 **Evidence.** FXOUT 12/12, SWPPV 14/14 and CAPFL 4/4 at the pinned commit
 `f7a8064`.
 
+---
+
+## SI-010: CEG coverage, identifier references and fee accrual; UMP capitalises
+
+**Section.** CEG schedule, states and functions (`Nt`, `PRD`, `FP`, `XD`,
+`STD`); UMP schedule (`IPCI = S(IPANX, IPCL, Md)`, `Md = tmax`).
+
+**CEG question.** The engine had several gaps against the testbed
+(`actus-tests-ceg.json`):
+- It emitted no `PRD`.
+- It matched credit events only through embedded contracts, so the testbed's
+  `CID` references (guarantee01–08) never triggered.
+- It could not value an identifier reference, which carries no contract to
+  evaluate.
+- It left coverage out of the `FP` states.
+- It settled `Xa` without the fee accrued since the last `FP`.
+
+The techspec's `Xa = CECV · Nt⁻` also applies coverage a second time,
+because `Nt` already includes it. The testbed applies it once (guarantee06:
+`700000` for `0.7` × 1M).
+
+**CEG chosen.**
+- **Exposure.** The exposure is the guarantee's own `notionalPrincipal` when
+  set (the techspec `Nt` initialisation, the only exposure an identifier
+  reference has). Otherwise it is the covered contracts' aggregate per
+  `guaranteedExposure`, summed over every covered contract (guarantee09:
+  5M + the LAM's 2M remaining).
+- **Coverage.** The guaranteed notional `CECV · exposure` is reported on
+  `PRD`, `FP` and `XD`, and settled once.
+- **`PRD`.** It pays `−sgn · PPRD`.
+- **Credit events.** They match covered references by
+  `ContractReference::contract_identifier`, which covers both `CID` and
+  `CNT`.
+- **Notional-basis fees.** They are charged on the guaranteed notional.
+- **`STD`.** It pays `sgn · (Xa + Feac)`.
+  - For `FEB = A`, `Feac` is `FER · Y(t_prev, t) / Y(t_prev, t_prev + FECL)`.
+    The period is one regular fee cycle even where a long stub ends the
+    schedule (guarantee14: 80/92 × 10000).
+  - For `FEB = N`, `Feac` is `FER · NT · Y(t_prev, t)`.
+- **guarantee14.** The testbed expects a truncated amount (vendor README
+  known quirk 11), so the case stays off the gate.
+
+**UMP question.** The engine paid scheduled interest as `IP` and generated
+no schedule without a termination date. The techspec UMP interest schedule
+is `IPCI` on `S(IPANX, IPCL, Md)` with `Md = tmax`. The testbed
+(`actus-tests-ump.json`) capitalises (ump02: the notional grows from 1000
+to 1009.88 over a year) and ends the series strictly before its `to`
+(ump04: `to` 2018-01-01, last `IPCI` 2017-01-01).
+
+**UMP chosen.**
+- Scheduled interest is `IPCI`, which adds the accrual to the notional at a
+  zero payoff.
+- The scheduled series run strictly before the termination date, or else
+  before the analysis horizon (`RiskFactorProvider::analysis_horizon`, else
+  ten years past the status date).
+- Observed `IP` and `PR` events are unchanged. The techspec also reads an
+  observed `PI` as a principal increase, which the engine does not yet
+  replay; no testbed case observes one.
+
+**Evidence.** CEG 13/14 and UMP 9/9 at the pinned commit `f7a8064`. CEC
+stays 15/15 under the shared credit event matching.
+

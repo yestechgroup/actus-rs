@@ -39,7 +39,7 @@ Everything since the crates were imported from `onboarding-os`.
     (`tests/never_panics.rs`).
   - A contract-role-sign property test (`tests/properties.rs`).
 - `EngineError::Arithmetic` for decimal overflow and division by zero.
-- `docs/spec-interpretations.md` (SI-001 to SI-009).
+- `docs/spec-interpretations.md` (SI-001 to SI-010).
 - The v1.0 roadmap (`ROADMAP.md`), plus `CONTRIBUTING.md` and `SECURITY.md`.
 - The 11 remaining official testbeds of the pinned `actus-tests` commit
   (STK, COM, FXOUT, SWPPV, CAPFL, OPTNS, FUTUR, CEG, UMP, LAX and the ANN
@@ -145,6 +145,17 @@ Everything since the crates were imported from `onboarding-os`.
   - CAPFL no longer appends an `MD` and reports zero states.
   - FXOUT and SWPPV pay `TD` unsigned.
   - Settlement periods with a stub suffix (`P5DL0`) parse.
+- CEG (13/14, was 0/14) and UMP (9/9, was 1/9) pass their official
+  testbeds (SI-010).
+  - CEG emits `PRD` and reports the covered notional on `PRD`, `FP` and `XD`.
+  - CEG triggers on credit events against contract-identifier references
+    and uses its own `notionalPrincipal` as the exposure when set.
+  - CEG settles the exposure plus the accrued fee.
+  - UMP capitalises scheduled interest (`IPCI`) and rolls its schedule to
+    the analysis horizon.
+  - guarantee14 (a truncated expected payoff) and the ANN case `ad0` (an
+    `AD` event no input produces) are documented as known quirks 10 and 11
+    and stay off their gates. The report is 275/277 contracts.
 - A CAPFL seller (`SEL`), and other roles in several engines, had the wrong
   role sign (#38).
 - STK, UMP and CLM silently cut schedules after 20,000 rolls (#39).

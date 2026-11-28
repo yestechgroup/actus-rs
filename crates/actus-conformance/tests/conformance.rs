@@ -423,12 +423,39 @@ fn futur_testbed_gate() {
 
 #[test]
 fn ceg_testbed_gate() {
-    gate("ceg", 14, 38, &[]);
+    // guarantee14 is known quirk 11: its STD payoff is truncated.
+    gate(
+        "ceg",
+        14,
+        38,
+        &[
+            "guarantee01",
+            "guarantee02",
+            "guarantee03",
+            "guarantee04",
+            "guarantee05",
+            "guarantee06",
+            "guarantee07",
+            "guarantee08",
+            "guarantee09",
+            "guarantee10",
+            "guarantee11",
+            "guarantee12",
+            "guarantee13",
+        ],
+    );
 }
 
 #[test]
 fn ump_testbed_gate() {
-    gate("ump", 9, 63, &["ump01"]);
+    gate(
+        "ump",
+        9,
+        63,
+        &[
+            "ump01", "ump02", "ump03", "ump04", "ump05", "ump06", "ump07", "ump08", "ump09",
+        ],
+    );
 }
 
 #[test]
@@ -446,5 +473,6 @@ fn lax_testbed_gate() {
 
 #[test]
 fn ad0_testbed_gate() {
+    // ann01 is known quirk 10: an AD event no input produces.
     gate("ad0", 1, 26, &[]);
 }
