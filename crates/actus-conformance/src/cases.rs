@@ -103,7 +103,9 @@ impl ActusTestCase {
 /// The testbed `to` field bounds the reported event stream (ann08 reports
 /// only the events up to its horizon); the engine itself evaluates the full
 /// contract lifetime, so the horizon is applied here, mirroring the upstream
-/// reference behaviour. The observed events (`eventsObserved`) are part of
+/// reference behaviour. The horizon is also handed to the engines
+/// ([`RiskFactorProvider::analysis_horizon`]), so open schedules without a
+/// maturity (STK dividends) roll up to it. The observed events (`eventsObserved`) are part of
 /// the evaluation environment the engines may replay (CSH analysis dates,
 /// the CLM exercise notice).
 ///
@@ -122,7 +124,8 @@ pub fn evaluate_case(
     use actus_model::EventType;
 
     let risk = ObservedRiskFactors::new(case.data_observed.clone())
-        .with_events(case.events_observed.clone());
+        .with_events(case.events_observed.clone())
+        .with_analysis_horizon(case.horizon());
     let mut events = registry.evaluate(&case.terms, &risk)?;
     if let Some(horizon) = case.horizon() {
         let settlement_times: BTreeSet<chrono::NaiveDateTime> = events
@@ -380,6 +383,7 @@ pub fn load_testbed(contract_type: ContractType) -> Result<Vec<ActusTestCase>, E
 pub struct ObservedRiskFactors {
     observations: BTreeMap<String, RiskFactorObservation>,
     events: Vec<ObservedEvent>,
+    horizon: Option<NaiveDateTime>,
 }
 
 impl ObservedRiskFactors {
@@ -388,7 +392,15 @@ impl ObservedRiskFactors {
         ObservedRiskFactors {
             observations,
             events: Vec::new(),
+            horizon: None,
         }
+    }
+
+    /// Sets the case's analysis horizon (`to`), which bounds the open
+    /// schedules of STK and UMP.
+    pub fn with_analysis_horizon(mut self, horizon: Option<NaiveDateTime>) -> ObservedRiskFactors {
+        self.horizon = horizon;
+        self
     }
 
     /// Adds the case's externally observed events to the environment.
@@ -412,6 +424,10 @@ impl ObservedRiskFactors {
 impl RiskFactorProvider for ObservedRiskFactors {
     fn rate(&self, market_object_code: &str, at: NaiveDateTime) -> Option<Decimal> {
         self.observe(market_object_code, at)
+    }
+
+    fn analysis_horizon(&self) -> Option<NaiveDateTime> {
+        self.horizon
     }
 
     fn index(&self, market_object_code: &str, at: NaiveDateTime) -> Option<Decimal> {

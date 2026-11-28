@@ -100,6 +100,13 @@ in-Rust oracle only (`crates/actus-conformance/src/oracle.rs`, `tests/differenti
    interest). The techspec defines all three. `actus-model` adds them through
    its generator from `crates/actus-model/extensions/event-types.json`
    (`docs/spec-interpretations.md`, SI-005).
+9. The STK testbed spells the dividend attributes
+   **`cycleAnchorDateOfDividendPayment`** and **`cycleOfDividendPayment`**
+   (dictionary: `cycleAnchorDateOfDividend`, `cycleOfDividend`), and names
+   the dividend series in **`marketObjectCodeOfDividends`**, which the
+   dictionary lacks (stk06–stk10). `actus-model` accepts the two spellings
+   as aliases and carries the third as a dictionary-gap attribute
+   applicable to STK, like `fixingDays` (SI-007).
 
 ## Purpose
 

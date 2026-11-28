@@ -75,6 +75,16 @@ pub trait RiskFactorProvider {
     fn observed_credit_events(&self) -> Vec<ObservedCreditEvent> {
         Vec::new()
     }
+
+    /// The analysis horizon of the evaluation: the last time the caller
+    /// reports events for (a testbed case's `to`). Open schedules, which
+    /// have no maturity or termination to end them (STK dividends, UMP
+    /// interest), roll up to and including it. Without one they roll to
+    /// [`crate::common::open_schedule_end`]'s cap. The default environment
+    /// sets none.
+    fn analysis_horizon(&self) -> Option<NaiveDateTime> {
+        None
+    }
 }
 
 /// A [`RiskFactorProvider`] built from a fixed map of observations.
@@ -89,6 +99,7 @@ pub struct StateProvider {
     indexes: BTreeMap<String, BTreeMap<NaiveDateTime, Decimal>>,
     events: Vec<ObservedEvent>,
     credit_events: Vec<ObservedCreditEvent>,
+    horizon: Option<NaiveDateTime>,
 }
 
 impl StateProvider {
@@ -137,6 +148,13 @@ impl StateProvider {
         self
     }
 
+    /// Sets the analysis horizon
+    /// ([`RiskFactorProvider::analysis_horizon`]).
+    pub fn with_analysis_horizon(mut self, horizon: NaiveDateTime) -> Self {
+        self.horizon = Some(horizon);
+        self
+    }
+
     /// Step-function lookup: the latest observation at or before `at`.
     fn observe(
         series: &BTreeMap<String, BTreeMap<NaiveDateTime, Decimal>>,
@@ -163,6 +181,10 @@ impl RiskFactorProvider for StateProvider {
 
     fn observed_credit_events(&self) -> Vec<ObservedCreditEvent> {
         self.credit_events.clone()
+    }
+
+    fn analysis_horizon(&self) -> Option<NaiveDateTime> {
+        self.horizon
     }
 }
 

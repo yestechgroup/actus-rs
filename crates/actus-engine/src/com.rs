@@ -7,17 +7,21 @@
 //! ([`crate::stk::evaluate_position`]) with [`Dividends::None`]:
 //!
 //! - Entry: the purchase cash flow `-sgn x QT x PPRD` settles at
-//!   `purchaseDate` (required), or at `initialExchangeDate` when set and
-//!   coinciding; differing `IED`/`PRD` split into a zero-payoff exchange
-//!   event and a purchase event carrying the price.
+//!   `purchaseDate`, or at `initialExchangeDate` when set and coinciding;
+//!   differing `IED`/`PRD` split into a zero-payoff exchange event and a
+//!   purchase event carrying the price. A holding without either date was
+//!   entered before the status date and emits no entry event (com02).
+//!   The quantity multiplies every payoff (com03: `PRD = -3 x 700`) and
+//!   defaults to 1 (SI-007).
 //! - Sale: the terminal `TD` at `terminationDate` sells at
 //!   `sgn x QT x PTD` per unit, zeroing the notional state and reporting
 //!   [`ContractStatus::Terminated`]. The per-unit sale price resolves as
 //!   the market observation of `marketObjectCode` at `TD` (per-unit price
 //!   convention, `rate` view then `index` view of the provider), then the
 //!   terms `priceAtTerminationDate`, then `marketValueObserved`.
-//! - The notional state is the position notional `sgn x QT x PPRD`; the
-//!   `unit` attribute (`UT`, e.g. barrels) is descriptive and carries no
+//! - There is no notional state (techspec: COM has the STK states `Prf` and
+//!   `Sd` only), so every event reports `notionalPrincipal = 0`. The `unit`
+//!   attribute (`UT`, e.g. barrels) is descriptive and carries no
 //!   arithmetic role.
 //! - Without a termination date the stream ends after the entry with status
 //!   [`ContractStatus::Active`] (an open holding has no terminal event).
@@ -90,8 +94,8 @@ mod tests {
         })
     }
 
-    /// The symmetric buy/sell golden: buy 100 units at 50 (payoff -5000,
-    /// position notional +5000), sell at 52 (payoff +5200).
+    /// The symmetric buy/sell golden: buy 100 units at 50 (payoff -5000),
+    /// sell at 52 (payoff +5200); no notional state.
     #[test]
     fn buy_and_sell_match_the_golden() {
         let events = ComEngine
@@ -107,9 +111,10 @@ mod tests {
             ]
         );
         assert_eq!(events[0].payoff, dec!(-5000));
-        assert_eq!(events[0].state.notional_principal, dec!(5000));
         assert_eq!(events[1].payoff, dec!(5200));
-        assert_eq!(events[1].state.notional_principal, Decimal::ZERO);
+        assert!(events
+            .iter()
+            .all(|e| e.state.notional_principal == Decimal::ZERO));
         assert_eq!(events[1].state.contract_status, ContractStatus::Terminated);
     }
 
@@ -142,7 +147,7 @@ mod tests {
         assert_close(events.last().expect("TD").payoff, dec!(5150));
     }
 
-    /// `RPL` (short position) mirrors the payoffs and the notional state.
+    /// `RPL` (short position) mirrors the payoffs.
     #[test]
     fn rpl_mirrors_the_payoff_orientation() {
         let mut raw = base_terms();
@@ -151,9 +156,7 @@ mod tests {
             .evaluate(&terms(raw), &StateProvider::new())
             .expect("events");
         assert_eq!(events[0].payoff, dec!(5000));
-        assert_eq!(events[0].state.notional_principal, dec!(-5000));
         assert_eq!(events[1].payoff, dec!(-5200));
-        assert_eq!(events[1].state.notional_principal, Decimal::ZERO);
     }
 
     /// Differing `IED` and `PRD` split into a zero-payoff exchange event and
@@ -168,13 +171,14 @@ mod tests {
         assert_eq!(events[0].event_type, EventType::InitialExchange);
         assert_eq!(events[0].time, t("2016-01-10T00:00:00"));
         assert_eq!(events[0].payoff, Decimal::ZERO);
-        assert_eq!(events[0].state.notional_principal, dec!(5000));
         assert_eq!(events[1].event_type, EventType::Purchase);
         assert_eq!(events[1].payoff, dec!(-5000));
     }
 
-    /// An open holding without a termination date has no terminal event and
-    /// missing required attributes are reported.
+    /// An open holding without a termination date has no terminal event, a
+    /// holding without entry or sale has no events, and a purchase without
+    /// its price is reported. Without a quantity a unit is held (com-style
+    /// per-unit payoff).
     #[test]
     fn open_position_and_missing_attributes() {
         let mut raw = base_terms();
@@ -186,10 +190,16 @@ mod tests {
         assert_eq!(events[0].state.contract_status, ContractStatus::Active);
 
         let empty = ContractTerms::new(ContractType::Com);
-        assert!(matches!(
-            ComEngine.evaluate(&empty, &StateProvider::new()),
-            Err(EngineError::MissingAttribute("quantity"))
-        ));
+        assert!(ComEngine
+            .evaluate(&empty, &StateProvider::new())
+            .expect("no events")
+            .is_empty());
+        let mut one_unit = base_terms();
+        one_unit.as_object_mut().unwrap().remove("quantity");
+        let events = ComEngine
+            .evaluate(&terms(one_unit), &StateProvider::new())
+            .expect("events");
+        assert_eq!(events[0].payoff, dec!(-50));
         let mut raw = base_terms();
         raw.as_object_mut().unwrap().remove("priceAtPurchaseDate");
         assert!(matches!(

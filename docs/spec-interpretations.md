@@ -287,3 +287,62 @@ reading.
 
 **Evidence.** `actus-tests-lax.json` at the pinned commit `f7a8064`: 18/18
 cases pass. Techspec l. 1298 and l. 1402.
+
+---
+
+## SI-007: STK and COM positions: per-unit payoffs, no notional state, observed dividends
+
+**Section.** STK schedule, states and functions (techspec l. 1955–2007);
+COM (l. 2011–2040, "Same as STK"); the `tmax` analysis parameter (l. 384).
+
+**Question.** The engine modelled both types as a share count times a
+price: it required `quantity`, `purchaseDate` and `priceAtPurchaseDate`,
+carried the position notional `sgn · QT · PPRD` as `notionalPrincipal`,
+paid dividends as `sgn · QT · DVNP`, and without a termination date paid
+only the dividend anchor. The vendored testbeds (`actus-tests-stk.json`,
+`actus-tests-com.json`) disagree with each of these, and the techspec
+partly agrees with the testbeds:
+
+- The techspec STK states are only `Prf` and `Sd`; every testbed event
+  reports `notionalPrincipal = 0`.
+- STK payoffs are per unit: `POF_PRD = sgn · (−1) · PPRD`. No STK case
+  sets `quantity` (stk01: `PPRD = 1100`, `PRD = −1100`). COM cases set it,
+  and the testbed multiplies (com03: `QT = 3`, `PRD = −2100`, `TD = 2700`),
+  although COM's functions are "Same as STK".
+- stk08–stk10 and com02 have no `purchaseDate` and expect no `PRD`.
+- The DV series is observed: `POF_DV = sgn · O(CID + "-DV", t)`. The
+  testbed names the series in `marketObjectCodeOfDividends`, an attribute
+  the dictionary lacks (stk06: `STK06_DV`, not `stk06-DV`).
+- The DV series runs to `tmax`, which the testbed sets with `to` (stk06's
+  last dividend is on its `to`, 2018-01-01). Dates are business-day
+  shifted (stk09: 2017-01-01 is a Sunday, paid 2017-01-02 under `SCF`).
+
+**Readings.**
+
+1. Keep the quantity model.
+2. Follow the testbeds for both types.
+
+**Chosen.** Reading 2.
+- No notional state: every STK and COM event reports `notionalPrincipal = 0`.
+- Every payoff is `sgn · QT ·` the per-unit amount, with `QT` defaulting
+  to 1. STK cases then pay per unit, and COM cases multiply, as both
+  testbeds expect.
+- `purchaseDate` and `priceAtPurchaseDate` are optional. Without a purchase
+  or exchange date, the position was entered before the status date and
+  emits no entry event. A purchase date without its price is still
+  reported as missing.
+- The dividend per unit is the observation of `marketObjectCodeOfDividends`,
+  else of the techspec series `CID-DV`, else `nextDividendPaymentAmount`,
+  else zero. The techspec's separate `DV(fix)` event at `DVANX` is not
+  modelled: a fixed `DVNP` pays on every schedule date, as before.
+- The open dividend schedule rolls up to and including the analysis horizon
+  (`RiskFactorProvider::analysis_horizon`, the techspec's `tmax`), which the
+  conformance harness sets from `to`. Without a horizon it rolls ten years
+  past the status date (`common::OPEN_SCHEDULE_CAP_MONTHS`). With a
+  termination date it stops strictly before `TD`, as before.
+- Each dividend date is shifted by the business day convention and calendar.
+
+**Evidence.** STK 10/10 and COM 4/4 at the pinned commit `f7a8064`.
+Flipping the notional state breaks every case. Requiring the quantity
+breaks every STK case; ignoring it breaks com03 and com04.
+

@@ -1,57 +1,54 @@
-//! STK: Stock (paper section 7.9 "STK: Stock"; dictionary applicability
-//! `STK_*`).
+//! STK: Stock (paper section 7.9 "STK: Stock"; techspec STK schedule and
+//! functions; dictionary applicability `STK_*`). COM shares this
+//! implementation without the dividend schedule.
 //!
-//! An equity position. The economic driver is the share count `quantity`
-//! (`QT`): every payoff multiplies the quantity by a per-share price, and
-//! the notional state carries the resulting position notional
-//! `sgn x QT x PPRD`. The dictionary lists `notionalPrincipal` as required
-//! for STK, but it is descriptive there (the position notional at entry);
-//! the engine derives it from `quantity x priceAtPurchaseDate`, which is
-//! the only reading consistent with the quantity-based dividend and sale
-//! payoffs.
-//!
-//! Conventions implemented here, resolved against the paper and the sibling
-//! engines:
+//! An equity position. The techspec STK states are only `Prf` and `Sd`: a
+//! position carries no notional state, so every event reports
+//! `notionalPrincipal = 0` (all ten STK and four COM testbed cases). The
+//! payoffs are per unit times the quantity `QT`, which defaults to 1: STK
+//! testbed cases carry no quantity and pay the per-unit price (stk01:
+//! `PRD = -1100` for `PPRD = 1100`), COM cases carry one and multiply
+//! (com03: `PRD = -3 x 700`). See SI-007.
 //!
 //! - Entry: the purchase cash flow `-sgn x QT x PPRD` settles at
-//!   `purchaseDate` (`PRD`, required by the applicability) or, when
-//!   `initialExchangeDate` is set, at the exchange date if both coincide.
-//!   When `IED` and `PRD` differ, `IED` emits as a zero-payoff agreement
-//!   event and the price settles at `PRD`.
-//! - Dividends (`DV`): the `DVANX`/`DVCL` schedule (paper: "Dividend events
-//!   based on `DVANX`, `DVCL`") pays `sgn x QT x DVNP` per period, reading
-//!   `nextDividendPaymentAmount` as the fixed per-period amount multiplied
-//!   by the share count. The series unrolls from the anchor while strictly
-//!   before the termination date; without `DVCL` only the anchor pays.
-//!   `DVNP` missing pays zero (the schedule point is still reported).
+//!   `purchaseDate` (`PRD`) or, when `initialExchangeDate` is set and
+//!   coincides, at the exchange date. When `IED` and `PRD` differ, `IED`
+//!   emits as a zero-payoff agreement event and the price settles at
+//!   `PRD`. A position without either date was entered before the status
+//!   date and emits no entry event (stk08 to stk10, com02).
+//! - Dividends (`DV`, STK only): the `DVANX`/`DVCL` schedule, each date
+//!   shifted by the business day convention (stk09: 2017-01-01 under `SCF`
+//!   and `MF` pays on 2017-01-02). Each pays `sgn x QT x` the dividend
+//!   observed for `marketObjectCodeOfDividends` at the (shifted) date,
+//!   falling back to the techspec's `CID-DV` series, then to the fixed
+//!   `nextDividendPaymentAmount`, then to zero (SI-007). The series runs
+//!   strictly before `terminationDate`; an open position rolls up to and
+//!   including the analysis horizon ([`crate::common::open_schedule_end`]).
+//!   Without `DVCL` only the anchor pays.
 //! - Sale: the terminal `TD` at `terminationDate` sells the position at
-//!   `sgn x QT x PTD`, zeroes the notional and reports
-//!   [`ContractStatus::Terminated`]. The per-unit sale price resolves as
-//!   the market observation of `marketObjectCode` at `TD` (paper: "Payoffs
-//!   driven by market observations"; convention: the market object carries
-//!   the per-share price, observed through the provider's `rate` view and
-//!   falling back to its `index` view), then `priceAtTerminationDate`, then
-//!   `marketValueObserved`; with none present the evaluation reports
-//!   [`EngineError::MissingAttribute`].
-//! - Without a termination date the stream ends after the last dividend
-//!   with status [`ContractStatus::Active`] (an open position has no
-//!   terminal event). The ex-dividend date `DVEX` (no-accrual window) is
-//!   out of scope: dividends are attributed to their schedule dates.
-//! - Events at or before the status date `t0` are not observed (the CLM
-//!   analysis-window idiom).
+//!   `sgn x QT x PTD` and reports [`ContractStatus::Terminated`]. The
+//!   per-unit sale price resolves as the market observation of
+//!   `marketObjectCode` at `TD` (rate view, then index view), then
+//!   `priceAtTerminationDate`, then `marketValueObserved`; with none present
+//!   the evaluation reports [`EngineError::MissingAttribute`].
+//! - The ex-dividend date `DVEX` is out of scope: dividends are attributed
+//!   to their schedule dates.
+//! - Events at or before the status date `t0` are not observed.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 
-use actus_model::{ContractTerms, ContractType, EndOfMonthConvention, EventType};
+use actus_model::{
+    BusinessDayConvention, Calendar, ContractTerms, ContractType, EndOfMonthConvention, EventType,
+};
 
-use crate::common::role_sign;
-use crate::common::rolls_before;
+use crate::common::{open_schedule_end, role_sign, rolls_before};
 use crate::daycount::normalize_timestamp;
 use crate::engine::ContractEngine;
 use crate::event::{sequence_rank, ContractEvent};
 use crate::num::ck;
 use crate::risk::RiskFactorProvider;
+use crate::schedule::{cycle_step, shift_business_day};
 use crate::state::{ContractState, ContractStatus};
 use crate::EngineError;
 
@@ -93,20 +90,18 @@ pub(crate) fn evaluate_position(
     risk: &dyn RiskFactorProvider,
     dividends: Dividends,
 ) -> Result<Vec<ContractEvent>, EngineError> {
-    let quantity = terms
-        .quantity
-        .ok_or(EngineError::MissingAttribute("quantity"))?;
-    let entry_price = terms
-        .price_at_purchase_date
-        .ok_or(EngineError::MissingAttribute("priceAtPurchaseDate"))?;
+    let quantity = terms.quantity.unwrap_or(Decimal::ONE);
     let sgn = role_sign(terms);
     let t0 = ContractState::initial(terms).status_date;
     let ied = terms.initial_exchange_date.map(normalize_timestamp);
     let purchase = terms.purchase_date.map(normalize_timestamp);
     let termination = terms.termination_date.map(normalize_timestamp);
-    let entry_time = ied
-        .or(purchase)
-        .ok_or(EngineError::MissingAttribute("purchaseDate"))?;
+    let entry_time = ied.or(purchase);
+    let entry_price = || {
+        terms
+            .price_at_purchase_date
+            .ok_or(EngineError::MissingAttribute("priceAtPurchaseDate"))
+    };
 
     let mut slots: Vec<Slot> = Vec::new();
     let price_moves_with_purchase = purchase.is_some() && purchase != ied;
@@ -118,7 +113,7 @@ pub(crate) fn evaluate_position(
                 payoff: if price_moves_with_purchase {
                     Decimal::ZERO
                 } else {
-                    (-ck(sgn) * quantity * entry_price).get()?
+                    (-ck(sgn) * quantity * entry_price()?).get()?
                 },
             });
         }
@@ -128,18 +123,21 @@ pub(crate) fn evaluate_position(
             slots.push(Slot {
                 kind: Kind::Purchase,
                 time: prd,
-                payoff: (-ck(sgn) * quantity * entry_price).get()?,
+                payoff: (-ck(sgn) * quantity * entry_price()?).get()?,
             });
         }
     }
     if dividends == Dividends::Paid {
         dividend_slots(
             terms,
-            quantity,
-            sgn,
-            entry_time,
-            t0,
-            termination,
+            risk,
+            DividendWindow {
+                quantity,
+                sgn,
+                entry: entry_time,
+                t0,
+                termination,
+            },
             &mut slots,
         )?;
     }
@@ -158,15 +156,9 @@ pub(crate) fn evaluate_position(
     let mut state = ContractState::initial(terms);
     let mut events = Vec::new();
     for slot in slots {
-        match slot.kind {
-            Kind::InitialExchange | Kind::Purchase => {
-                state.notional_principal = (ck(sgn) * quantity * entry_price).get()?;
-            }
-            Kind::Termination => {
-                state.notional_principal = Decimal::ZERO;
-                state.contract_status = ContractStatus::Terminated;
-            }
-            Kind::Dividend => {}
+        // No notional state (techspec STK states: `Prf`, `Sd` only).
+        if slot.kind == Kind::Termination {
+            state.contract_status = ContractStatus::Terminated;
         }
         state.status_date = slot.time;
         events.push(ContractEvent {
@@ -214,50 +206,92 @@ struct Slot {
     payoff: Decimal,
 }
 
-/// Builds the `DV` dividend slots (paper section 7.9, "DV Schedule"):
-/// unrolls from `DVANX` by `DVCL` while strictly before the termination
-/// date; without a cycle the anchor pays once. Dividends at or before the
-/// entry or at or before the status date are not observed.
-fn dividend_slots(
-    terms: &ContractTerms,
+/// The position attributes the dividend series depends on.
+#[derive(Debug, Clone, Copy)]
+struct DividendWindow {
     quantity: Decimal,
     sgn: Decimal,
-    entry: NaiveDateTime,
+    entry: Option<NaiveDateTime>,
     t0: NaiveDateTime,
     termination: Option<NaiveDateTime>,
+}
+
+/// Builds the `DV` dividend slots (paper section 7.9, "DV Schedule";
+/// techspec STK schedule): unrolls from `DVANX` by `DVCL` strictly before
+/// the termination date, or up to and including the open schedule end
+/// without one; without a cycle the anchor pays once. Each date is shifted
+/// by the business day convention. Dividends at or before the entry or at
+/// or before the status date are not observed.
+fn dividend_slots(
+    terms: &ContractTerms,
+    risk: &dyn RiskFactorProvider,
+    window: DividendWindow,
     slots: &mut Vec<Slot>,
 ) -> Result<(), EngineError> {
     let Some(anchor) = terms.cycle_anchor_date_of_dividend.map(normalize_timestamp) else {
         return Ok(());
     };
-    let amount = terms.next_dividend_payment_amount.unwrap_or(Decimal::ZERO);
-    let payoff = (ck(sgn) * quantity * amount).get()?;
+    let bdc = terms
+        .business_day_convention
+        .unwrap_or(BusinessDayConvention::Nos);
+    let cal = terms.calendar.unwrap_or(Calendar::Nc);
     let rolls = match terms.cycle_of_dividend.as_ref() {
         Some(cycle) => {
             let eomc = terms
                 .end_of_month_convention
                 .unwrap_or(EndOfMonthConvention::Sd);
-            match termination {
+            match window.termination {
                 Some(termination) => rolls_before(anchor, cycle, eomc, termination)?,
-                None => vec![anchor],
+                None => {
+                    // Up to and including the open schedule end.
+                    let end = open_schedule_end(risk, window.t0);
+                    let mut rolls = rolls_before(anchor, cycle, eomc, end)?;
+                    let count = u64::try_from(rolls.len()).unwrap_or(u64::MAX);
+                    if cycle_step(anchor, count, cycle, eomc)? == end {
+                        rolls.push(end);
+                    }
+                    rolls
+                }
             }
         }
         None => vec![anchor],
     };
-    for time in rolls {
-        if time <= entry || time <= t0 {
+    for unshifted in rolls {
+        let time = shift_business_day(unshifted, bdc, cal);
+        if window.entry.is_some_and(|entry| time <= entry) || time <= window.t0 {
             continue;
         }
-        if termination.is_some_and(|td| time >= td) {
+        if window.termination.is_some_and(|td| time >= td) {
             continue;
         }
+        let amount = dividend_per_unit(terms, risk, time);
         slots.push(Slot {
             kind: Kind::Dividend,
             time,
-            payoff,
+            payoff: (ck(window.sgn) * window.quantity * amount).get()?,
         });
     }
     Ok(())
+}
+
+/// The per-unit dividend paid at `time` (SI-007): the observation of
+/// `marketObjectCodeOfDividends` (the STK testbed, stk06 to stk10), else of
+/// the techspec series `CID-DV`, else the fixed `nextDividendPaymentAmount`,
+/// else zero. Observations read the rate view, then the index view.
+fn dividend_per_unit(
+    terms: &ContractTerms,
+    risk: &dyn RiskFactorProvider,
+    time: NaiveDateTime,
+) -> Decimal {
+    let observe = |code: &str| risk.rate(code, time).or_else(|| risk.index(code, time));
+    let techspec_series = terms.contract_id.as_ref().map(|cid| format!("{cid}-DV"));
+    terms
+        .market_object_code_of_dividends
+        .as_deref()
+        .and_then(observe)
+        .or_else(|| techspec_series.as_deref().and_then(observe))
+        .or(terms.next_dividend_payment_amount)
+        .unwrap_or(Decimal::ZERO)
 }
 
 /// The per-unit price at termination: the market observation of
@@ -345,9 +379,9 @@ mod tests {
         );
     }
 
-    /// Buy 100 shares at 50 (payoff -5000, position notional +5000), two
-    /// dividends of quantity x 2.5 = 250 on the DVANX/DVCL schedule, sale at
-    /// TD at 55 (payoff +5500): the brief golden.
+    /// Buy 100 shares at 50 (payoff -5000), two dividends of quantity x 2.5
+    /// = 250 on the DVANX/DVCL schedule, sale at TD at 55 (payoff +5500).
+    /// The position carries no notional state (techspec STK states).
     #[test]
     fn buy_dividends_sell_matches_the_golden() {
         let events = StkEngine
@@ -365,12 +399,12 @@ mod tests {
             ]
         );
         assert_eq!(events[0].payoff, dec!(-5000));
-        assert_eq!(events[0].state.notional_principal, dec!(5000));
         assert_eq!(events[1].payoff, dec!(250));
         assert_eq!(events[2].payoff, dec!(250));
-        assert_eq!(events[2].state.notional_principal, dec!(5000));
         assert_eq!(events[3].payoff, dec!(5500));
-        assert_eq!(events[3].state.notional_principal, Decimal::ZERO);
+        assert!(events
+            .iter()
+            .all(|e| e.state.notional_principal == Decimal::ZERO));
         assert_eq!(events[3].state.contract_status, ContractStatus::Terminated);
     }
 
@@ -408,7 +442,7 @@ mod tests {
         assert_eq!(events.len(), 3);
     }
 
-    /// `RPL` (short position) mirrors the payoffs and the notional state.
+    /// `RPL` (short position) mirrors the payoffs.
     #[test]
     fn rpl_mirrors_the_payoff_orientation() {
         let mut raw = base_terms();
@@ -417,10 +451,8 @@ mod tests {
             .evaluate(&terms(raw), &StateProvider::new())
             .expect("events");
         assert_eq!(events[0].payoff, dec!(5000));
-        assert_eq!(events[0].state.notional_principal, dec!(-5000));
         assert_eq!(events[1].payoff, dec!(-250));
         assert_eq!(events[3].payoff, dec!(-5500));
-        assert_eq!(events[3].state.notional_principal, Decimal::ZERO);
     }
 
     /// `IED` and `PRD` on different dates: the exchange emits as a
@@ -448,7 +480,6 @@ mod tests {
             ]
         );
         assert_eq!(events[0].payoff, Decimal::ZERO);
-        assert_eq!(events[0].state.notional_principal, dec!(5000));
         assert_eq!(events[1].payoff, dec!(-5000));
     }
 
@@ -470,13 +501,24 @@ mod tests {
         );
     }
 
-    /// Missing required attributes are reported.
+    /// A purchase without its price, or a sale without any price, is
+    /// reported. A position entered before the status date (no `IED`, no
+    /// `PRD`) and without dividends or a sale has no events.
     #[test]
     fn missing_required_attributes_are_reported() {
         let empty = ContractTerms::new(ContractType::Stk);
+        assert!(StkEngine
+            .evaluate(&empty, &StateProvider::new())
+            .expect("no events")
+            .is_empty());
+        let mut unpriced_sale = base_terms();
+        unpriced_sale
+            .as_object_mut()
+            .unwrap()
+            .remove("priceAtTerminationDate");
         assert!(matches!(
-            StkEngine.evaluate(&empty, &StateProvider::new()),
-            Err(EngineError::MissingAttribute("quantity"))
+            StkEngine.evaluate(&terms(unpriced_sale), &StateProvider::new()),
+            Err(EngineError::MissingAttribute("priceAtTerminationDate"))
         ));
         let mut raw = base_terms();
         raw.as_object_mut().unwrap().remove("priceAtPurchaseDate");
@@ -484,5 +526,82 @@ mod tests {
             StkEngine.evaluate(&terms(raw), &StateProvider::new()),
             Err(EngineError::MissingAttribute("priceAtPurchaseDate"))
         ));
+    }
+
+    /// The STK testbed shape (stk10): no quantity (one unit), no entry
+    /// event, yearly dividends observed on `marketObjectCodeOfDividends`
+    /// (the testbed's `...DividendPayment` spellings), each date shifted
+    /// under `SCF`/`MF`, up to and including the analysis horizon.
+    #[test]
+    fn observed_dividends_roll_to_the_horizon_on_business_days() {
+        let terms = terms(json!({
+            "contractType": "STK",
+            "contractID": "stk10",
+            "contractRole": "RPA",
+            "statusDate": "2012-12-30T00:00:00",
+            "calendar": "MF",
+            "businessDayConvention": "SCF",
+            "cycleAnchorDateOfDividendPayment": "2013-01-01T00:00:00",
+            "cycleOfDividendPayment": "P1YL1",
+            "marketObjectCodeOfDividends": "DIV"
+        }));
+        let risk = StateProvider::new()
+            .with_index("DIV", t("2013-01-01T00:00:00"), dec!(10))
+            .with_index("DIV", t("2014-01-01T00:00:00"), dec!(15))
+            .with_index("DIV", t("2015-01-01T00:00:00"), dec!(5))
+            .with_analysis_horizon(t("2015-01-01T00:00:00"));
+        let events = StkEngine.evaluate(&terms, &risk).expect("events");
+        let dividends: Vec<(NaiveDateTime, Decimal)> =
+            events.iter().map(|e| (e.time, e.payoff)).collect();
+        assert_eq!(
+            dividends,
+            vec![
+                (t("2013-01-01T00:00:00"), dec!(10)),
+                (t("2014-01-01T00:00:00"), dec!(15)),
+                // 2015-01-01 is a Thursday; the horizon element is included.
+                (t("2015-01-01T00:00:00"), dec!(5)),
+            ]
+        );
+        // A Sunday anchor moves to the following Monday under `SCF`.
+        let mut sunday = terms.clone();
+        sunday.cycle_anchor_date_of_dividend = Some(t("2017-01-01T00:00:00"));
+        sunday.cycle_of_dividend = None;
+        let events = StkEngine
+            .evaluate(&sunday, &StateProvider::new())
+            .expect("events");
+        assert_eq!(events[0].time, t("2017-01-02T00:00:00"));
+    }
+
+    /// Without a horizon an open dividend schedule rolls ten years past the
+    /// status date, and the dividend falls back to the techspec `CID-DV`
+    /// series, then to `nextDividendPaymentAmount`.
+    #[test]
+    fn open_dividends_without_a_horizon_roll_ten_years() {
+        let mut raw = base_terms();
+        raw.as_object_mut().unwrap().remove("terminationDate");
+        raw["contractID"] = json!("ACME");
+        raw["cycleOfDividend"] = json!("P1YL1");
+        let risk = StateProvider::new().with_rate("ACME-DV", t("2016-02-15T00:00:00"), dec!(1));
+        let events = StkEngine.evaluate(&terms(raw), &risk).expect("events");
+        let dividends: Vec<&ContractEvent> = events
+            .iter()
+            .filter(|e| e.event_type == EventType::DividendPayment)
+            .collect();
+        // 2016-02-15 to 2025-02-15: strictly within ten years of 2016-01-01.
+        assert_eq!(dividends.len(), 10);
+        assert_eq!(dividends[0].payoff, dec!(100));
+        assert_eq!(
+            dividends.last().expect("last").time,
+            t("2025-02-15T00:00:00")
+        );
+        let mut fixed = base_terms();
+        fixed.as_object_mut().unwrap().remove("terminationDate");
+        let events = StkEngine
+            .evaluate(&terms(fixed), &StateProvider::new())
+            .expect("events");
+        assert!(events
+            .iter()
+            .filter(|e| e.event_type == EventType::DividendPayment)
+            .all(|e| e.payoff == dec!(250)));
     }
 }
