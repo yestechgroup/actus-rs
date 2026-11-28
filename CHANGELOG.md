@@ -39,7 +39,7 @@ Everything since the crates were imported from `onboarding-os`.
     (`tests/never_panics.rs`).
   - A contract-role-sign property test (`tests/properties.rs`).
 - `EngineError::Arithmetic` for decimal overflow and division by zero.
-- `docs/spec-interpretations.md` (SI-001 to SI-007).
+- `docs/spec-interpretations.md` (SI-001 to SI-008).
 - The v1.0 roadmap (`ROADMAP.md`), plus `CONTRIBUTING.md` and `SECURITY.md`.
 - The 11 remaining official testbeds of the pinned `actus-tests` commit
   (STK, COM, FXOUT, SWPPV, CAPFL, OPTNS, FUTUR, CEG, UMP, LAX and the ANN
@@ -61,6 +61,9 @@ Everything since the crates were imported from `onboarding-os`.
   (`marketObjectCodeOfDividends`), and the aliases
   `cycleAnchorDateOfDividendPayment` and `cycleOfDividendPayment` (vendor
   README known quirk 9).
+- `actus_engine::sort_events_of` and `event::sequence_rank_for`: the
+  per-contract-type event order `EngineRegistry` uses. OPTNS and FUTUR keep
+  the dictionary rank of `XD`.
 
 ### Changed
 
@@ -124,6 +127,14 @@ Everything since the crates were imported from `onboarding-os`.
     `CID-DV`, and are business-day shifted.
   - An open dividend schedule rolls to the analysis horizon instead of
     paying only its anchor.
+- OPTNS (23/23, was 0/23) and FUTUR (14/14, was 0/14) pass their official
+  testbeds (SI-008).
+  - Both emit `PRD`, `MD`, `XD` and a settlement `STD` at the exercise date
+    plus `settlementPeriod`. They used to emit a single `MD` payoff.
+  - Payoffs are per unit; `notionalPrincipal` is no longer required.
+  - The underlying is read from the `contractStructure` `UDL`/`MOC`
+    reference.
+  - FUTUR's `deliverySettlement` was inverted: `S` is cash settlement.
 - A CAPFL seller (`SEL`), and other roles in several engines, had the wrong
   role sign (#38).
 - STK, UMP and CLM silently cut schedules after 20,000 rolls (#39).

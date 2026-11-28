@@ -61,7 +61,7 @@ pub mod swppv;
 pub mod ump;
 
 pub use engine::{evaluate, ContractEngine, EngineRegistry};
-pub use event::{sort_events, ContractEvent};
+pub use event::{sort_events, sort_events_of, ContractEvent};
 pub use num::ArithmeticFailure;
 pub use risk::{ObservedCreditEvent, ObservedEvent, RiskFactorProvider, StateProvider};
 pub use state::{ContractState, ContractStatus};

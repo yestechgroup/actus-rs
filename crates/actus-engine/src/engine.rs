@@ -3,7 +3,7 @@
 
 use actus_model::{ContractTerms, ContractType};
 
-use crate::event::{sort_events, ContractEvent};
+use crate::event::{sort_events_of, ContractEvent};
 use crate::risk::RiskFactorProvider;
 use crate::EngineError;
 
@@ -90,7 +90,7 @@ impl EngineRegistry {
         for engine in &self.engines {
             if engine.contract_type() == terms.contract_type {
                 let mut events = engine.evaluate(terms, risk)?;
-                sort_events(&mut events);
+                sort_events_of(terms.contract_type, &mut events);
                 return Ok(events);
             }
         }

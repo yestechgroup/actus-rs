@@ -346,3 +346,64 @@ partly agrees with the testbeds:
 Flipping the notional state breaks every case. Requiring the quantity
 breaks every STK case; ignoring it breaks com03 and com04.
 
+---
+
+## SI-008: OPTNS and FUTUR: the `PRD, MD, XD, STD` stream, per unit
+
+**Section.** OPTNS schedule, states and functions (techspec l. 2395–2475);
+FUTUR (l. 2476 onwards, the OPTNS machinery with `Xa = S − PFUT`).
+
+**Question.** The engines paid a single `MD` of `sgn · NT · intrinsic`.
+They required `notionalPrincipal` and read the underlying from
+`marketObjectCode`, and FUTUR rejected `deliverySettlement = S` as
+physical delivery. The vendored testbeds (`actus-tests-optns.json`,
+`actus-tests-futur.json`) set none of `notionalPrincipal` or
+`marketObjectCode`. They name the underlying in `contractStructure`
+(`UDL`, `MOC`), set `deliverySettlement = S`, and expect four events. The
+testbed also departs from the techspec in three places:
+
+- **`XD` at maturity.** The techspec schedules `XD` from the `Xd` state, or
+  from observed exercise events for non-European options. The testbed
+  emits `XD` at the maturity of every European case (option01).
+- **`STD` from the computed `XD`.** The techspec puts `STD` at
+  `attr XD + STD`, undefined without the `XD` attribute. The testbed puts
+  it at the computed `XD` plus `settlementPeriod`, business-day shifted
+  (option06: 09-30 + 3 days = Saturday 10-03, shifted to Monday 10-05
+  under `CSF`; option07: Friday 10-02 under `CSP`).
+- **Signed `PRD`.** The techspec OPTNS `PRD` is `(−1) · PPRD`, unsigned.
+  The testbed signs it (option04, `SEL`: `+10`).
+
+**Readings.**
+
+1. Keep the single `MD` payoff.
+2. Follow the techspec rows literally.
+3. Follow the testbeds.
+
+**Chosen.** Reading 3, implemented once in `optns::evaluate_exercised`:
+- `PRD` pays `−sgn · PPRD`; `MD` and `XD` at the maturity pay 0.
+- `STD` at `XD + settlementPeriod`, shifted, pays `sgn · Xa`.
+- The option `Xa` is the per-unit intrinsic value at `XD`. The future `Xa`
+  is `S − PFUT`, which can be negative (future01: `−16.3`).
+- An `exerciseDate` attribute is an exercise that already happened: its
+  `exerciseAmount` is paid without an observation (option13/14,
+  future13/14). Events at or before the status date are not reported.
+- The underlying is the `UDL`/`MOC` reference, else `marketObjectCode`.
+- Payoffs are per unit, and every event reports `notionalPrincipal = 0`.
+
+**Event order.** The testbeds order the same-day events `MD, XD, STD`,
+which is the dictionary order (19, 20, 21). `event::sequence_rank` ranks
+`XD` just before `IP` for the CLM exercise notice. The new
+`event::sequence_rank_for` keeps the dictionary rank of `XD` for OPTNS and
+FUTUR, and `EngineRegistry` sorts with it. Every other type orders exactly
+as before.
+
+**Delivery settlement.** The dictionary defines `S` as cash settlement and
+`D` as physical delivery; FUTUR had the two inverted. Only cash settlement
+is implemented. `D` reports an invalid transition, and an unset value
+settles in cash, although the dictionary's default is `D`, so that terms
+without the attribute still evaluate.
+
+**Evidence.** OPTNS 23/23 and FUTUR 14/14 at the pinned commit `f7a8064`.
+The dictionary rank of `XD` is needed by every case with `XD` and `STD` at
+the maturity, for example option02.
+
