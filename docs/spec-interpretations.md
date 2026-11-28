@@ -749,3 +749,124 @@ following:
 - that a reducing prepayment at the maturity is not an error.
 
 The testbed counts are unchanged.
+
+---
+
+## SI-015: Contract performance, credit events and default in the loan family
+
+**Section.**
+- PAM states table (techspec l. 871): `Prf(t0) = PRF`.
+- PAM schedule `CE` row (l. 839): `t^CE = t(e^k) | Prf(t⁻) ≠ Prf(t⁺)`.
+- PAM functions table `CE` row (l. 1026): `POF = 0.0`, `STF_AD_PAM`. LAM,
+  NAM, ANN, LAX and UMP repeat it ("Same as PAM", `POF_CE_PAM`, which is 0).
+- Revision history (l. 218): v1.0 "Removed default convention and updated
+  POF accordingly". That is the former `D(Prf)` payoff factor, and its macro
+  `\dfl` (l. 120) is no longer used.
+- States dictionary `contractPerformance` (`PF`, `DL` "delayed according
+  to the Grace Period", `DQ` "delinquent according to the Delinquency
+  Period", `DF` "defaulted … according to Delinquency Period", `MA`, `TE`)
+  and `nonPerformingDate` ("the date of the (uncovered) payment event
+  responsible for the current value of the Contract Performance state").
+- Terms `gracePeriod`, `delinquencyPeriod` and `delinquencyRate`.
+
+**Question.** The loan family read none of these (#4). Only CEC and CEG
+consumed observed credit events, to trigger their own payout, and the
+covered contract never reacted. The techspec makes `Prf` a state and
+reports its changes as `CE` events. It defines no transition that sets
+`Prf`, and since v1.0 no payoff depends on it. Open points:
+- which observations move `Prf`;
+- what `GRP` and `DQP` do;
+- whether a default changes the cash flows.
+
+**Readings.**
+1. Literal: `CE` events record the changes, and every payoff and later event
+   stays as scheduled, even after `DF`.
+2. Restore `D(Prf)`: payoffs are zero from `DF` on, the schedule continues
+   and the states keep accruing.
+3. Default is absorbing: the schedule stops at the `CE` to `DF`, and its
+   state is the exposure at default.
+
+**Chosen.** Reading 3, with escalation from the grace and delinquency
+periods:
+
+- **States.**
+  - `ContractState::contract_performance` (`Prf`) starts from
+    `contractPerformance`. The default is `PF`. `MA` and `TE` count as `PF`:
+    the lifecycle stays with `ContractStatus`, which `MD` and `TD` drive.
+  - `ContractState::non_performing_date` (`NPD`) starts from
+    `nonPerformingDate`, and is kept only when `Prf` is not `PF`.
+- **Observations.** An observed credit event applies when its
+  `contract_id` equals the terms' `contractID` and it carries `PF`, `DL`,
+  `DQ` or `DF`. An event without an identifier, or naming another
+  contract, is ignored, as are `MA` and `TE`. Observations at or before
+  the status date are history: the terms give the state at `t0`.
+- **`CE` event.**
+  - A `CE` is emitted only when `Prf` changes (`t^CE`). A repeated stage is
+    no change.
+  - The payoff is 0. The transition is the engine's `AD` transition: the
+    period accrual on its accrual base joins `IPAC`, and `Sd = t`.
+  - `Prf⁺` is the new stage. `NPD⁺` is `t` when the contract leaves `PF`,
+    is kept from `DL` through `DQ` to `DF`, and is cleared on a cure to `PF`.
+  - A `CE` keeps its time as given and joins the schedule like a replayed
+    observation (SI-012). It sorts by the dictionary sequence (`CE` = 10:
+    after `IP` and `PR`, before `MD`) and passes the same status date,
+    purchase, termination and after-maturity filters.
+- **Escalation.** Escalation runs from `NPD`:
+  - a `DL` contract becomes `DQ` at `NPD + GRP`;
+  - a `DL` or `DQ` contract becomes `DF` at `NPD + DQP`. A default wins a
+    tie, and a `DL` contract without `GRP` defaults directly.
+  - An escalation is a `CE` like an observed one. An observation earlier
+    than the escalation changes the stage first. A cure cancels the
+    escalation, and a new delay re-anchors `NPD`. An observation at the
+    same time as an escalation applies first.
+  - From an initial non-performing stage, escalation needs the
+    `nonPerformingDate` term, and only escalations after `t0` take effect.
+  - `GRP` and `DQP` are ISO periods (`PnD`, `PnW`, `PnM`, `PnY`), added as
+    the CLM `xDayNotice` is (`common::add_period`).
+- **Default.**
+  - After the `CE` to `DF`, no later slot is applied or reported. That covers
+    scheduled `IP`, `PR`, `RR`, `MD` and `TD`, same-time events later in the
+    sequence, and later observations.
+  - `Nt` and `IPAC` in the `DF` event's state are the outstanding principal
+    and the accrued interest at default. Recovery and loss given default
+    are left to the consumer.
+  - A contract whose terms are `DF` at `t0` reports no events.
+- **`DL` and `DQ`.** These stages leave the schedule and the payoffs
+  unchanged. A payoff is the contractual obligation, which stays due, and
+  every post-event state carries the stage and `NPD`. The `CE` only moves
+  the accrual into `IPAC` earlier, which changes later payoffs by at most
+  the decimal rounding of a split period.
+- **`delinquencyRate`.** No techspec function uses it, so it stays unread.
+- **Scope.** PAM, LAM, NAM, ANN and LAX go through
+  `fixed_income::evaluate_schedule`, and UMP through its own loop. CLM and
+  the other types carry `Prf` from the terms but do not react. CEC and CEG
+  keep reading the same observations. When they evaluate a covered loan,
+  its exposure at the trigger time is unchanged: the `CE`'s accrual equals
+  the projected accrual (`credit_enhancement::covered_contract_value`).
+
+**Evidence.**
+- *Testbeds.* No testbed sets a non-`PF` `contractPerformance`, a grace or
+  delinquency period or a non-performing date. Only CEC and CEG observe
+  credit events. The reading is therefore a design decision, not a
+  testbed-attested one.
+- *Snapshot.* The behaviour snapshot is byte-identical once the two new
+  state fields are stripped from its `Debug` output. The testbed counts are
+  unchanged: CEC and CEG stay green, including their covered-loan
+  exposures.
+- *Techspec.* The techspec attests the `Prf` state, the `t^CE` rule and
+  the zero-payoff `AD` transition.
+- *Reference.* The actus-core mirror cited at the top could not be reached
+  for this entry.
+- *Choice of reading.* Reading 1 was rejected: it gives consumers no
+  default-driven cash-flow change. Reading 2 was rejected because it
+  reverses the v1.0 removal of `D(Prf)` and keeps accruing interest on a
+  defaulted loan.
+- *Tests.* `crates/actus-engine/tests/credit_performance.rs` pins:
+  - the exposure at default for all six types, under both role signs;
+  - unchanged `DL` and `DQ` payoffs;
+  - the cure, the escalation, the cancelled escalation and the escalation
+    from the terms;
+  - the same-time order at an `IP` and at the maturity;
+  - the ignored observations and the initial default.
+
+  The unit tests in `performance.rs` pin the change list itself.

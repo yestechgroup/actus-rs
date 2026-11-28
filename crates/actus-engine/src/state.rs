@@ -5,14 +5,15 @@
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 
-use actus_model::{ContractTerms, ScalingEffect};
+use actus_model::{ContractPerformance, ContractTerms, ScalingEffect};
 /// Lifetime status of a contract under evaluation.
 ///
-/// Derived from the Contract Performance state (`PRF`) of the states
-/// dictionary: the performing, delayed, delinquent and default stages map to
-/// [`ContractStatus::Active`], `MA` (matured) to
-/// [`ContractStatus::Matured`] and `TE` (terminated) to
-/// [`ContractStatus::Terminated`].
+/// The lifecycle half of the states dictionary's Contract Performance
+/// (`PRF`): `MA` (matured) maps to [`ContractStatus::Matured`] and `TE`
+/// (terminated) to [`ContractStatus::Terminated`]. The credit stages
+/// (performing, delayed, delinquent, default) are all
+/// [`ContractStatus::Active`]; they are carried in
+/// [`ContractState::contract_performance`] (SI-015).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ContractStatus {
     /// Contract is within its lifetime and performing its schedule.
@@ -59,6 +60,14 @@ pub struct ContractState {
     pub status_date: NaiveDateTime,
     /// Lifetime status of the contract.
     pub contract_status: ContractStatus,
+    /// Contract performance `PRF`: the credit stage (`PF`, `DL`, `DQ`,
+    /// `DF`), moved by observed credit events and the grace and delinquency
+    /// periods (SI-015). Matured and terminated contracts are reported
+    /// through [`ContractState::contract_status`] instead.
+    pub contract_performance: ContractPerformance,
+    /// Non-performing date `NPD`: the date of the uncovered payment behind
+    /// the current non-performing stage; `None` while performing.
+    pub non_performing_date: Option<NaiveDateTime>,
 }
 
 impl ContractState {
@@ -72,7 +81,9 @@ impl ContractState {
     /// principal redemption payment is taken from the terms when present.
     /// Contract-type specific initialisation (e.g. interest accrued between
     /// `IPANX` and `IED`) is applied by the evaluation implementations of
-    /// the contract types themselves.
+    /// the contract types themselves. The contract performance and the
+    /// non-performing date come from the `contractPerformance` (default
+    /// `PF`) and `nonPerformingDate` terms.
     pub fn initial(terms: &ContractTerms) -> ContractState {
         let (interest_scaling_multiplier, notional_scaling_multiplier) = scaling_multipliers(terms);
         ContractState {
@@ -89,6 +100,8 @@ impl ContractState {
             last_interest_payment_date: None,
             status_date: initial_status_date(terms),
             contract_status: ContractStatus::Active,
+            contract_performance: terms.contract_performance.unwrap_or_default(),
+            non_performing_date: terms.non_performing_date,
         }
     }
 }

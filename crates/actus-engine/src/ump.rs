@@ -53,7 +53,8 @@ use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 
 use actus_model::{
-    ContractTerms, ContractType, DayCountConvention, EndOfMonthConvention, EventType,
+    ContractPerformance, ContractTerms, ContractType, DayCountConvention, EndOfMonthConvention,
+    EventType,
 };
 
 use crate::common::{open_schedule_end, reset_rate, role_sign, rolls_before};
@@ -62,6 +63,7 @@ use crate::engine::ContractEngine;
 use crate::event::{sequence_rank, ContractEvent};
 use crate::fixed_income::{self, Observation};
 use crate::num::ck;
+use crate::performance::{self, PerformanceChange};
 use crate::risk::RiskFactorProvider;
 use crate::state::{ContractState, ContractStatus};
 use crate::EngineError;
@@ -81,6 +83,8 @@ enum Kind {
     InterestCapitalization,
     RateReset,
     Monitoring,
+    /// `CE`: a change of the contract performance (SI-015).
+    CreditEvent(PerformanceChange),
     Termination,
 }
 
@@ -93,6 +97,7 @@ impl Kind {
             Kind::PrincipalIncrease(_) => EventType::PrincipalIncrease,
             Kind::PrincipalPrepayment(_) => EventType::PrincipalPrepayment,
             Kind::Monitoring => EventType::Monitoring,
+            Kind::CreditEvent(_) => EventType::CreditEvent,
             Kind::InterestPayment => EventType::InterestPayment,
             Kind::InterestCapitalization => EventType::InterestCapitalization,
             Kind::RateReset => EventType::RateResetVariable,
@@ -136,6 +141,9 @@ impl ContractEngine for UmpEngine {
             .day_count_convention
             .ok_or(EngineError::MissingAttribute("dayCountConvention"))?;
         let t0 = ContractState::initial(terms).status_date;
+        if performance::defaulted_at_start(terms) {
+            return Ok(Vec::new());
+        }
         let termination = terms.termination_date.map(normalize_timestamp);
         let sgn = role_sign(terms);
         let window_end = termination.unwrap_or_else(|| open_schedule_end(risk, t0));
@@ -181,6 +189,18 @@ impl ContractEngine for UmpEngine {
             };
             slots.push(Slot { kind, time });
         }
+        // Performance changes join like observed events; a `CE` keeps its
+        // time as given, as an analysis date does.
+        for change in performance::performance_changes(terms, risk, t0)? {
+            let time = normalize_timestamp(change.time);
+            if time <= ied || termination.is_some_and(|td| time > td) {
+                continue;
+            }
+            slots.push(Slot {
+                kind: Kind::CreditEvent(change),
+                time: change.time,
+            });
+        }
         if let Some(td) = termination {
             if td > t0 && td > ied {
                 slots.push(Slot {
@@ -201,6 +221,13 @@ impl ContractEngine for UmpEngine {
         let mut events = Vec::new();
         for slot in slots {
             let payoff = ctx.apply(&mut state, slot, terms, risk)?;
+            let defaulted = match slot.kind {
+                Kind::CreditEvent(change) => {
+                    performance::apply_performance(&mut state, &change);
+                    change.performance == ContractPerformance::Default
+                }
+                _ => false,
+            };
             events.push(ContractEvent {
                 event_type: slot.kind.event_type(),
                 time: slot.time,
@@ -208,6 +235,10 @@ impl ContractEngine for UmpEngine {
                 currency: terms.currency.clone(),
                 state: state.clone(),
             });
+            // A default is absorbing (SI-015).
+            if defaulted {
+                break;
+            }
         }
         Ok(events)
     }
@@ -317,7 +348,9 @@ impl Context {
             Kind::PrincipalPrepayment(amount) => {
                 fixed_income::apply_prepayment(state, accrual, amount, self.sgn, false)?
             }
-            Kind::Monitoring => fixed_income::apply_analysis(state, accrual)?,
+            Kind::Monitoring | Kind::CreditEvent(_) => {
+                fixed_income::apply_analysis(state, accrual)?
+            }
             Kind::InterestPayment => {
                 let payoff = (state.interest_scaling_multiplier
                     * (ck(state.accrued_interest) + accrual))

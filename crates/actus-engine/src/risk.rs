@@ -52,6 +52,9 @@ impl ObservedEvent {
 /// Guarantee" and "CEC: Credit Enhancement Collateral") are triggered by
 /// credit events observed on their covered contracts: the observation names
 /// the affected contract and the contract performance state it entered.
+/// The named contract itself reacts as well when it is a PAM, LAM, NAM,
+/// ANN, LAX or UMP: the change is a `CE` event, and `DF` ends its schedule
+/// (SI-015).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservedCreditEvent {
     /// Observation time of the credit event; the `XD` exercise time.
@@ -95,8 +98,9 @@ pub trait RiskFactorProvider {
     }
 
     /// The externally observed credit events (`CE`), triggering the credit
-    /// enhancement contract types (CEC). The default environment observes
-    /// none.
+    /// enhancement contract types (CEC, CEG) and moving the contract
+    /// performance of the loan family contract they name (SI-015). The
+    /// default environment observes none.
     fn observed_credit_events(&self) -> Vec<ObservedCreditEvent> {
         Vec::new()
     }

@@ -39,15 +39,15 @@
 //!   still carries the full frozen accrual plus the pre-notice `IPAC`
 //!   (clm07, clm08). No interest accrues across the notice window.
 
-use chrono::{Duration, NaiveDateTime};
+use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 
 use actus_model::{
-    BusinessDayConvention, Calendar, ContractTerms, ContractType, Cycle, CyclePeriod, CycleStub,
-    DayCountConvention, EndOfMonthConvention, EventType,
+    BusinessDayConvention, Calendar, ContractTerms, ContractType, Cycle, DayCountConvention,
+    EndOfMonthConvention, EventType,
 };
 
-use crate::common::rolls_before;
+use crate::common::{add_period, rolls_before};
 use crate::common::{calculate_first, reset_rate, role_sign, stub_series};
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::engine::ContractEngine;
@@ -55,7 +55,7 @@ use crate::event::{sequence_rank, ContractEvent};
 use crate::fixed_income;
 use crate::num::ck;
 use crate::risk::RiskFactorProvider;
-use crate::schedule::{cycle_step, shift_business_day};
+use crate::schedule::shift_business_day;
 use crate::state::{ContractState, ContractStatus};
 use crate::EngineError;
 
@@ -203,7 +203,7 @@ impl Context {
                     .x_day_notice
                     .as_deref()
                     .ok_or(EngineError::MissingAttribute("xDayNotice"))?;
-                (exercise, notice_period(exercise, raw, terms)?)
+                (exercise, add_period(exercise, raw, terms, "xDayNotice")?)
             }
         };
         let same_day_settlement = settlement_date == exercise;
@@ -585,52 +585,6 @@ impl Context {
         };
         state.status_date = slot.calc;
         Ok(payoff)
-    }
-}
-
-/// Adds the `XDN` notice period to the exercise time (techspec states
-/// table, settlement sup of the observed event set).
-///
-/// Day and week periods shift by whole days (the testbed uses `P0D` and
-/// `P31D`); month and year periods roll one cycle step with the End Of Month
-/// Shift Convention of the terms.
-fn notice_period(
-    exercise: NaiveDateTime,
-    raw: &str,
-    terms: &ContractTerms,
-) -> Result<NaiveDateTime, EngineError> {
-    let upper = raw.trim().to_ascii_uppercase();
-    let body = upper
-        .strip_prefix('P')
-        .ok_or_else(|| EngineError::InvalidTransition(format!("invalid xDayNotice: {raw}")))?;
-    let digits: String = body.chars().take_while(|c| c.is_ascii_digit()).collect();
-    let period = &body[digits.len()..];
-    let n: i64 = digits
-        .parse()
-        .map_err(|_| EngineError::InvalidTransition(format!("invalid xDayNotice: {raw}")))?;
-    match period {
-        "D" => exercise
-            .checked_add_signed(Duration::days(n))
-            .ok_or_else(|| EngineError::InvalidTransition("xDayNotice overflow".into())),
-        "W" => exercise
-            .checked_add_signed(Duration::weeks(n))
-            .ok_or_else(|| EngineError::InvalidTransition("xDayNotice overflow".into())),
-        "M" | "Y" => {
-            let cycle_period = if period == "M" {
-                CyclePeriod::Month
-            } else {
-                CyclePeriod::Year
-            };
-            let cycle = Cycle::new(n.max(1) as u32, cycle_period, CycleStub::Short, 0)
-                .map_err(|e| EngineError::InvalidTransition(e.to_string()))?;
-            let eomc = terms
-                .end_of_month_convention
-                .unwrap_or(EndOfMonthConvention::Sd);
-            Ok(cycle_step(exercise, 1, &cycle, eomc)?)
-        }
-        _ => Err(EngineError::InvalidTransition(format!(
-            "invalid xDayNotice period: {raw}"
-        ))),
     }
 }
 

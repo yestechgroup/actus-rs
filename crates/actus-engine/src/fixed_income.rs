@@ -24,7 +24,7 @@ use rust_decimal::Decimal;
 
 use actus_model::enums::{PenaltyType, PrepaymentEffect};
 use actus_model::{
-    BusinessDayConvention, Calendar, ContractTerms, Cycle, DayCountConvention,
+    BusinessDayConvention, Calendar, ContractPerformance, ContractTerms, Cycle, DayCountConvention,
     EndOfMonthConvention, EventType, InterestCalculationBase, ScalingEffect,
 };
 
@@ -32,6 +32,7 @@ use crate::common::{anchored_series, calculation_time, stub_series, stub_series_
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::event::ContractEvent;
 use crate::num::ck;
+use crate::performance::{self, PerformanceChange};
 use crate::risk::{ObservedEvent, RiskFactorProvider};
 use crate::state::ContractState;
 use crate::EngineError;
@@ -343,6 +344,44 @@ pub(crate) enum Observation {
     /// Never returned by [`observation`]; [`merge_observed`] adds one per
     /// replayed prepayment when [`penalty_applies`].
     Penalty,
+    /// `CE`: a change of the contract performance (SI-015). Payoff zero; the
+    /// accrual folds into `IPAC` (`STF_AD`), and the shared loop then sets
+    /// `Prf` and `NPD`.
+    Credit,
+}
+
+/// The event kinds an engine replays the [`Observation`]s as. Each
+/// fixed-income engine implements it for its own kind enum.
+pub(crate) trait ObservedKind: Sized {
+    /// The `AD` kind.
+    const MONITORING: Self;
+    /// The `PY` kind.
+    const PENALTY_PAYMENT: Self;
+    /// The `CE` kind.
+    const CREDIT_EVENT: Self;
+    /// The `PP` kind of an unsigned observed amount.
+    fn principal_prepayment(amount: Decimal) -> Self;
+
+    /// The kind `observation` replays as.
+    fn from_observation(observation: Observation) -> Self {
+        match observation {
+            Observation::Analysis => Self::MONITORING,
+            Observation::Prepayment(amount) => Self::principal_prepayment(amount),
+            Observation::Penalty => Self::PENALTY_PAYMENT,
+            Observation::Credit => Self::CREDIT_EVENT,
+        }
+    }
+}
+
+/// How a merged schedule slot came about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// A slot of the contract's own schedule.
+    Scheduled,
+    /// A replayed observed event (`AD`, `PP`, `PY`).
+    Observed,
+    /// A change of the contract performance.
+    Credit(PerformanceChange),
 }
 
 /// Whether a prepayment triggers a penalty payment: `penaltyType` is set
@@ -384,32 +423,45 @@ pub(crate) fn observation(event: &ObservedEvent, terms: &ContractTerms) -> Optio
 /// A replayed prepayment brings its penalty payment (`PY`) at the same time
 /// when [`penalty_applies`]; the dictionary sequence puts it before the `PP`,
 /// so it sees the notional and accrual period before the prepayment.
-/// Returns each slot with whether it replays an observed event.
+/// The performance changes (SI-015) join as `CE` slots under the same
+/// after-maturity rule.
+/// Returns each slot with its origin.
 fn merge_observed<S: ScheduledEvent>(
     slots: Vec<S>,
     observed: &[ObservedEvent],
+    changes: &[PerformanceChange],
     terms: &ContractTerms,
-) -> Vec<(S, bool)> {
+) -> Vec<(S, Origin)> {
     // The schedule ends with the contract (`MD`); later observations
     // concern no outstanding contract.
     let end = slots
         .iter()
         .map(|slot| normalize_timestamp(slot.calc()))
         .max();
-    let mut steps: Vec<(S, bool)> = slots.into_iter().map(|slot| (slot, false)).collect();
+    let mut steps: Vec<(S, Origin)> = slots
+        .into_iter()
+        .map(|slot| (slot, Origin::Scheduled))
+        .collect();
+    let within = |time: NaiveDateTime| end.is_some_and(|end| normalize_timestamp(time) <= end);
     let before = steps.len();
     let penalised = penalty_applies(terms);
-    for event in observed
-        .iter()
-        .filter(|event| end.is_some_and(|end| normalize_timestamp(event.time) <= end))
-    {
+    for event in observed.iter().filter(|event| within(event.time)) {
         let Some(kind) = observation(event, terms) else {
             continue;
         };
         if penalised && matches!(kind, Observation::Prepayment(_)) {
-            steps.push((S::observed(Observation::Penalty, event.time), true));
+            steps.push((
+                S::observed(Observation::Penalty, event.time),
+                Origin::Observed,
+            ));
         }
-        steps.push((S::observed(kind, event.time), true));
+        steps.push((S::observed(kind, event.time), Origin::Observed));
+    }
+    for change in changes.iter().filter(|change| within(change.time)) {
+        steps.push((
+            S::observed(Observation::Credit, change.time),
+            Origin::Credit(*change),
+        ));
     }
     if steps.len() > before {
         steps.sort_by_key(|(slot, _)| (slot.calc(), slot.sequence()));
@@ -533,9 +585,16 @@ pub(crate) fn apply_penalty(
 
 /// The event loop shared by PAM, LAM, NAM, ANN and LAX.
 ///
-/// The `observed_events` the family replays (`AD`, `PP`; see
-/// [`observation`]), with the `PY` penalty a prepayment triggers, are merged into `slots` first, so they pass through the
-/// same status date, purchase and termination filters as scheduled slots.
+/// The observed events the family replays (`AD`, `PP`; see
+/// [`observation`]), with the `PY` penalty a prepayment triggers, and the
+/// contract performance changes (`CE`, SI-015) are merged into `slots`
+/// first, so they pass through the same status date, purchase and
+/// termination filters as scheduled slots.
+///
+/// A `CE` applies the engine's `AD` transition and then sets `Prf` and
+/// `NPD`. A default is absorbing: after the `CE` to `DF` no later slot is
+/// applied or reported, and a contract that is in default at the status
+/// date reports nothing.
 ///
 /// The starting state is `progressed()` for a contract already running at
 /// the status date (`IED` before `t0`), otherwise `pre_ied()`. Every slot is
@@ -555,12 +614,16 @@ pub(crate) fn evaluate_schedule<S: ScheduledEvent>(
     ied: NaiveDateTime,
     t0: NaiveDateTime,
     slots: Vec<S>,
-    observed_events: &[ObservedEvent],
+    risk: &dyn RiskFactorProvider,
     terms: &ContractTerms,
     progressed: impl FnOnce() -> Result<ContractState, EngineError>,
     pre_ied: impl FnOnce() -> Result<ContractState, EngineError>,
     mut apply: impl FnMut(&mut ContractState, S) -> Result<Decimal, EngineError>,
 ) -> Result<Vec<ContractEvent>, EngineError> {
+    if performance::defaulted_at_start(terms) {
+        return Ok(Vec::new());
+    }
+    let changes = performance::performance_changes(terms, risk, t0)?;
     let is_progressed = ied < t0;
     let mut state = if is_progressed {
         progressed()?
@@ -569,26 +632,34 @@ pub(crate) fn evaluate_schedule<S: ScheduledEvent>(
     };
     let mut events = Vec::new();
     let t0 = normalize_timestamp(t0);
-    for (slot, replayed) in merge_observed(slots, observed_events, terms) {
+    for (slot, origin) in merge_observed(slots, &risk.observed_events(), &changes, terms) {
         if normalize_timestamp(slot.calc()) < t0 {
             continue;
         }
         let payoff = apply(&mut state, slot)?;
+        let defaulted = match origin {
+            Origin::Credit(change) => {
+                performance::apply_performance(&mut state, &change);
+                change.performance == ContractPerformance::Default
+            }
+            Origin::Scheduled | Origin::Observed => false,
+        };
         let emit = slot.emit();
-        if emit < ied || !observed(t0, emit, slot.sequence(), terms) {
-            continue;
+        if emit >= ied && observed(t0, emit, slot.sequence(), terms) {
+            events.push(ContractEvent {
+                event_type: slot.event_type(),
+                time: match origin {
+                    Origin::Scheduled => normalize_timestamp(emit),
+                    Origin::Observed | Origin::Credit(_) => emit,
+                },
+                payoff,
+                currency: terms.currency.clone(),
+                state: state.clone(),
+            });
         }
-        events.push(ContractEvent {
-            event_type: slot.event_type(),
-            time: if replayed {
-                emit
-            } else {
-                normalize_timestamp(emit)
-            },
-            payoff,
-            currency: terms.currency.clone(),
-            state: state.clone(),
-        });
+        if defaulted {
+            break;
+        }
     }
     Ok(events)
 }

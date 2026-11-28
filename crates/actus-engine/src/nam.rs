@@ -101,7 +101,7 @@ impl ContractEngine for NamEngine {
             ctx.ied,
             ctx.t0,
             amortizer::schedule(&ctx.conventions(), ctx.ied, terms)?,
-            &risk.observed_events(),
+            risk,
             terms,
             || progressed_initial(&ctx, terms),
             || initial_state(&ctx, terms),
@@ -303,7 +303,7 @@ impl Context {
                 state.contract_status = ContractStatus::Terminated;
                 payoff
             }
-            Kind::Monitoring => fixed_income::apply_analysis(state, accrual)?,
+            Kind::Monitoring | Kind::CreditEvent => fixed_income::apply_analysis(state, accrual)?,
             Kind::PenaltyPayment => {
                 fixed_income::apply_penalty(state, accrual, yf, self.sgn, terms, risk, slot.calc)?
             }

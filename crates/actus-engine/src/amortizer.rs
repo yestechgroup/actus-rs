@@ -16,7 +16,7 @@ use actus_model::{ContractTerms, EventType};
 
 use crate::fixed_income::{
     interest_calculation_base_schedule, interest_schedule, principal_redemption_schedule,
-    rate_reset_schedule, scaling_index_schedule, Conventions, Observation, RateReset,
+    rate_reset_schedule, scaling_index_schedule, Conventions, Observation, ObservedKind, RateReset,
     ScheduledEvent, Timing,
 };
 use crate::EngineError;
@@ -49,11 +49,7 @@ impl ScheduledEvent for Slot {
     }
 
     fn observed(observation: Observation, time: NaiveDateTime) -> Slot {
-        let kind = match observation {
-            Observation::Analysis => Kind::Monitoring,
-            Observation::Prepayment(amount) => Kind::PrincipalPrepayment(amount),
-            Observation::Penalty => Kind::PenaltyPayment,
-        };
+        let kind = Kind::from_observation(observation);
         Slot::at(kind, time)
     }
 }
@@ -94,7 +90,18 @@ pub(crate) enum Kind {
     Monitoring,
     PrincipalPrepayment(Decimal),
     PenaltyPayment,
+    CreditEvent,
     Maturity,
+}
+
+impl ObservedKind for Kind {
+    const MONITORING: Kind = Kind::Monitoring;
+    const PENALTY_PAYMENT: Kind = Kind::PenaltyPayment;
+    const CREDIT_EVENT: Kind = Kind::CreditEvent;
+
+    fn principal_prepayment(amount: Decimal) -> Kind {
+        Kind::PrincipalPrepayment(amount)
+    }
 }
 
 impl Kind {
@@ -114,6 +121,7 @@ impl Kind {
             Kind::Monitoring => EventType::Monitoring,
             Kind::PrincipalPrepayment(_) => EventType::PrincipalPrepayment,
             Kind::PenaltyPayment => EventType::PenalytPayment,
+            Kind::CreditEvent => EventType::CreditEvent,
             Kind::Maturity => EventType::Maturity,
         }
     }
