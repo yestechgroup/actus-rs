@@ -628,8 +628,8 @@ and LAX; CLM and UMP `AD` "Same as PAM". UMP schedule `PR` row
   `IPCB = NT`, `Ipcb` follows `Nt`. The payoff is `sgn × f(e)`, so a lender
   receives the prepayment. A `PP` applies unless `prepaymentEffect = N`:
   the techspec makes `t^PP` undefined only for `N`, and most terms leave
-  the attribute out. Penalties (`PY`) and a `PRNXT` recalculation under
-  `PPEF = A` are not modelled.
+  the attribute out. Penalties (`PY`) follow in SI-013. A `PRNXT`
+  recalculation under `PPEF = A` is not modelled.
 - **UMP `PI`.** A principal increase, the token SI-005 attests for the LAX
   `INC` segments. The accrual folds into `IPAC`, `Nt` rises by
   `sgn × f(e)` and the payoff is `−sgn × f(e)`. Observed `IP` events keep
@@ -650,3 +650,56 @@ flipping the order (normalising the reported time) fails it at event 5. No
 testbed observes `PP` or `PI`;
 `crates/actus-engine/tests/observed_events.rs` pins those rows by hand. CSH
 stays 4/4, CLM 15/15 and UMP 9/9.
+
+---
+
+## SI-013: Penalty payments (`PY`) on observed prepayments
+
+**Section.** PAM schedule `PY` row (techspec l. 793–794):
+`t^PY = t^PP` unless `PYTP = 'O'`. PAM functions table, `PY` row
+(l. 915–930): `POF_PY` is `X·sgn·PYRT` for `'A'`, `c·PYRT` for `'N'` and
+`c·max(0, Ipnr⁻ − O^rf(RRMO, t))` for `'I'`, with
+`c = X·sgn·Y(Sd⁻, t)·Nt⁻`; `STF_PY` accrues into `Ipac` and sets `Sd`.
+LAM `STF_PY` (l. 1168–1180) accrues on `Ipcb`; NAM, ANN and LAX reuse
+`POF_PY_PAM` and `STF_PY_LAM`. The dictionary sequence runs `PY` (6)
+before `PP` (7).
+
+**Question.** `penaltyType` and `penaltyRate` are applicable to PAM, LAM,
+NAM, ANN and LAX, but no engine read them (#3). Open points:
+- the techspec codes `O`/`A`/`N`/`I` differ from the dictionary's
+  `N`/`A`/`R`/`I`;
+- `c` multiplies the role sign into `Nt⁻`, which the engines already hold
+  role-signed;
+- what base a relative penalty applies to;
+- what `prepaymentEffect = A` and `M` change.
+
+**Chosen.**
+- **Codes.** The dictionary tokens are the vocabulary (`PenaltyType`).
+  Dictionary `N` (no penalty) is the techspec `'O'`, and dictionary `R`
+  (relative) is the techspec `'N'`. Without `penaltyType`, or with `N`, no
+  `PY` is scheduled. An absent `penaltyRate` is the dictionary default 0.
+- **Schedule.** Each replayed `PP` (SI-012, so not under `PPEF = N`) brings
+  one `PY` at the same time. By the sequence it applies first, so it sees
+  `Nt⁻` and `Sd⁻` before the prepayment, and the `PP` then accrues nothing.
+- **Payoff.** `A`: `sgn × PYRT`. `R`: `Y(Sd⁻, t) × Nt⁻ × PYRT`. `I`:
+  `Y(Sd⁻, t) × Nt⁻ × max(0, Ipnr⁻ − O^rf(RRMO, t))`, observing the rate
+  reset market object at the prepayment time. A missing `RRMO` or rate is
+  an error. `Nt` is role-signed, so `c` takes no second sign. With `sgn`
+  applied twice, a borrower (`RPL`) would receive its own penalty. Read
+  this way, a lender receives the penalty and a borrower pays it, as with
+  every other payoff over `Nt`.
+- **Base.** The techspec base is the outstanding notional over the period
+  since the last event, not the prepaid amount, and the engine follows the
+  techspec.
+- **State.** `STF_PY` is the `AD` transition: the period accrual on the
+  engine's accrual base (`Nt` for PAM, `Ipcb` for the amortisers) joins
+  `IPAC`. The engines track no fee accrual (`Feac`).
+- **`prepaymentEffect`.** The techspec gives `A` and `M` no transition of
+  their own, so both keep the SI-012 behaviour: `PRNXT` stays fixed and the
+  amortisation shortens.
+
+**Evidence.** No testbed sets `penaltyType`.
+`crates/actus-engine/tests/observed_events.rs` pins the three payoffs and
+both role signs. It also pins the `PY`-before-`PP` order, the absence of
+`PY` without a penalty or under `PPEF = N`, and that UMP, which does not
+carry the terms, emits none. The testbed counts are unchanged.

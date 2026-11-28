@@ -71,6 +71,10 @@ Everything since the crates were imported from `onboarding-os`.
   replays `AD`, and UMP replays `AD`, `PP` and principal increases (`PI`).
   The conformance loader supplies ad0's missing analysis date, so ad0 passes
   (#50, #2, #51).
+- Prepayment penalties (SI-013). PAM, LAM, NAM, ANN and LAX emit a `PY`
+  penalty payment with each replayed prepayment when `penaltyType` is `A`
+  (fixed `penaltyRate`), `R` (relative to the outstanding notional) or `I`
+  (rate differential against the rate reset market object) (#3).
 
 ### Changed
 
