@@ -107,6 +107,18 @@ in-Rust oracle only (`crates/actus-conformance/src/oracle.rs`, `tests/differenti
    dictionary lacks (stk06–stk10). `actus-model` accepts the two spellings
    as aliases and carries the third as a dictionary-gap attribute
    applicable to STK, like `fixingDays` (SI-007).
+10. **`actus-tests-ad0.json` expects an event that no input produces.** Its
+    single case `ann01` has the same terms as `actus-tests-ann.json` ann01,
+    and its expected results differ from them only by an `AD` event at
+    `2013-03-31T23:59:59`. The case's `eventsObserved` is empty and its `to`
+    is `""`, so the upstream runner must have injected the analysis date
+    some other way. The engines report nothing they are not given, so the
+    case fails and stays off the `ad0` gate.
+11. **CEG guarantee14's expected `STD` payoff is truncated.** The testbed
+    expects `3508695`, the exposure 3,500,000 plus the pro-rata fee
+    80/92 × 10,000 = 8695.65…, with the fraction dropped. The difference of
+    0.65 exceeds the comparator tolerance, so the case fails and stays off
+    the `ceg` gate (SI-010).
 
 ## Purpose
 

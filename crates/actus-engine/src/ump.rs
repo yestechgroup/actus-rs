@@ -24,10 +24,16 @@
 //!   role-signed (`sgn x NSC x PRNXT`): a lender (`RPA`) receives redemptions.
 //! - An observed `PI` pays `ISC x (IPAC + Y x IPNR x NT)` (the PAM `IP` row)
 //!   and resets `IPAC`, so interest leaves as cash instead of capitalizing.
-//! - Scheduled interest (`IPANX`/`IPCL`) and rate resets (`RRANX`/`RRCL`
-//!   observing `MOCRR` with multiplier and spread, PAM `RR` row) are honored
-//!   only up to the termination date: the contract has no maturity, so the
-//!   series would be unbounded and are not generated without `TD`.
+//! - Scheduled interest (`IPANX`/`IPCL`) is capitalised: the techspec UMP
+//!   interest schedule is `IPCI = S(IPANX, IPCL, Md)`, adding the accrual
+//!   to the notional at a zero payoff (all eight UMP testbed cases with an
+//!   interest cycle; SI-010). Rate resets (`RRANX`/`RRCL` observing `MOCRR`
+//!   with multiplier and spread, PAM `RR` row) roll on the same window.
+//! - The window ends strictly before the termination date, or without one
+//!   strictly before the open schedule end
+//!   ([`crate::common::open_schedule_end`]: the analysis horizon, the
+//!   techspec's `Md = tmax`, else ten years past the status date). ump04
+//!   reports `to` = 2018-01-01 and its last `IPCI` on 2017-01-01.
 //! - Termination: when `terminationDate` is set, a terminal `TD` event pays
 //!   `sgn x (PTD + IPAC + Y x IPNR x NT)` (the PAM `TD` row), zeroes the
 //!   notional states and reports [`ContractStatus::Terminated`]. Without
@@ -42,11 +48,10 @@ use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 
 use actus_model::{
-    ContractTerms, ContractType, Cycle, DayCountConvention, EndOfMonthConvention, EventType,
+    ContractTerms, ContractType, DayCountConvention, EndOfMonthConvention, EventType,
 };
 
-use crate::common::role_sign;
-use crate::common::rolls_before;
+use crate::common::{open_schedule_end, role_sign, rolls_before};
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::engine::ContractEngine;
 use crate::event::{sequence_rank, ContractEvent};
@@ -65,6 +70,7 @@ enum Kind {
     InitialExchange,
     PrincipalRedemption,
     InterestPayment,
+    InterestCapitalization,
     RateReset,
     Termination,
 }
@@ -76,6 +82,7 @@ impl Kind {
             Kind::InitialExchange => EventType::InitialExchange,
             Kind::PrincipalRedemption => EventType::PrincipalRedemption,
             Kind::InterestPayment => EventType::InterestPayment,
+            Kind::InterestCapitalization => EventType::InterestCapitalization,
             Kind::RateReset => EventType::RateResetVariable,
             Kind::Termination => EventType::Termination,
         }
@@ -119,12 +126,13 @@ impl ContractEngine for UmpEngine {
         let t0 = ContractState::initial(terms).status_date;
         let termination = terms.termination_date.map(normalize_timestamp);
         let sgn = role_sign(terms);
+        let window_end = termination.unwrap_or_else(|| open_schedule_end(risk, t0));
         let ctx = Context {
             dcc,
             sgn,
             ied,
             t0,
-            termination,
+            window_end,
         };
 
         let mut slots: Vec<Slot> = Vec::new();
@@ -189,17 +197,17 @@ struct Context {
     sgn: Decimal,
     ied: NaiveDateTime,
     t0: NaiveDateTime,
-    termination: Option<NaiveDateTime>,
+    /// The exclusive end of the scheduled series: the termination date, else
+    /// the open schedule end.
+    window_end: NaiveDateTime,
 }
 
 impl Context {
-    /// The scheduled `IP` and `RR` series (techspec PAM schedule rows IP and
-    /// RR): unrolled from `IPANX`/`RRANX ?? IED` by `IPCL`/`RRCL` while the
-    /// rolled date stays strictly before the termination date, observing
-    /// `MOCRR` at the roll date. The series exist only when `TD` bounds them
-    /// (the contract has no maturity, so they would be unbounded otherwise);
-    /// a schedule point shared with an observed event of the same type is
-    /// dropped in favor of the observed one.
+    /// The scheduled `IPCI` and `RR` series (techspec UMP schedule):
+    /// unrolled from `IPANX`/`RRANX ?? IED` by `IPCL`/`RRCL` while the rolled
+    /// date stays strictly before the window end, observing `MOCRR` at the
+    /// roll date. A schedule point shared with an observed event of the same
+    /// type is dropped in favor of the observed one.
     fn scheduled_slots(
         &self,
         terms: &ContractTerms,
@@ -213,8 +221,8 @@ impl Context {
                     .cycle_anchor_date_of_interest_payment
                     .map(normalize_timestamp)
                     .unwrap_or(self.ied),
-                EventType::InterestPayment,
-                Kind::InterestPayment,
+                EventType::InterestCapitalization,
+                Kind::InterestCapitalization,
             ),
             (
                 terms.cycle_of_rate_reset.as_ref(),
@@ -230,11 +238,9 @@ impl Context {
             let Some(cycle) = cycle else {
                 continue;
             };
-            let Some(termination) = self.termination else {
-                continue;
-            };
-            for time in roll_series(anchor, cycle, Some(termination))? {
-                if time <= self.ied || time <= self.t0 || time >= termination {
+            let end = self.window_end;
+            for time in rolls_before(anchor, cycle, EndOfMonthConvention::Sd, end)? {
+                if time <= self.ied || time <= self.t0 || time >= end {
                     continue;
                 }
                 if observed.contains(&(time, event_type)) {
@@ -287,6 +293,13 @@ impl Context {
                 state.accrued_interest = Decimal::ZERO;
                 payoff
             }
+            Kind::InterestCapitalization => {
+                // PAM `IPCI` row: the accrual joins the notional.
+                state.notional_principal =
+                    (ck(state.notional_principal) + state.accrued_interest + accrual).get()?;
+                state.accrued_interest = Decimal::ZERO;
+                Decimal::ZERO
+            }
             Kind::RateReset => {
                 state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
                 let code = terms
@@ -320,19 +333,6 @@ impl Context {
         state.status_date = slot.time;
         Ok(payoff)
     }
-}
-
-/// Unrolls the anchor plus the cycle rolls strictly before the termination
-/// date, without stub correction and with a runaway guard (the CLM idiom).
-fn roll_series(
-    anchor: NaiveDateTime,
-    cycle: &Cycle,
-    termination: Option<NaiveDateTime>,
-) -> Result<Vec<NaiveDateTime>, EngineError> {
-    let Some(termination) = termination else {
-        return Ok(vec![anchor]);
-    };
-    rolls_before(anchor, cycle, EndOfMonthConvention::Sd, termination)
 }
 
 #[cfg(test)]
@@ -387,8 +387,8 @@ mod tests {
             .expect("events");
         let last_ip = events
             .iter()
-            .rfind(|e| e.event_type == EventType::InterestPayment)
-            .expect("interest payments");
+            .rfind(|e| e.event_type == EventType::InterestCapitalization)
+            .expect("interest capitalizations");
         assert_eq!(last_ip.time, t("2076-01-14T00:00:00"));
     }
 
@@ -533,9 +533,9 @@ mod tests {
         assert_eq!(events[1].state.contract_status, ContractStatus::Terminated);
     }
 
-    /// With `IPANX`/`IPCL` set the scheduled interest series runs up to the
-    /// termination date; the terminal accrual starts from the last schedule
-    /// point.
+    /// With `IPANX`/`IPCL` set the scheduled interest is capitalised (`IPCI`,
+    /// techspec UMP schedule) up to the termination date; the terminal
+    /// accrual runs on the grown notional from the last schedule point.
     #[test]
     fn scheduled_interest_runs_to_the_termination_date() {
         let mut raw = base_terms();
@@ -552,14 +552,51 @@ mod tests {
             types,
             vec![
                 (EventType::InitialExchange, t("2016-01-15T00:00:00")),
-                (EventType::InterestPayment, t("2016-02-15T00:00:00")),
+                (EventType::InterestCapitalization, t("2016-02-15T00:00:00")),
                 (EventType::Termination, t("2016-03-15T00:00:00")),
             ]
         );
-        // 1000 x 0.12 x 31/365.
-        assert_close(events[1].payoff, dec!(10.191780821917808));
-        // 1000 + 1000 x 0.12 x 29/365.
-        assert_close(events[2].payoff, dec!(1009.5342465753425));
+        // The 1000 x 0.12 x 31/365 accrual joins the notional, no payoff.
+        assert_eq!(events[1].payoff, Decimal::ZERO);
+        let grown = dec!(1000) + dec!(1000) * dec!(0.12) * dec!(31) / dec!(365);
+        assert_close(events[1].state.notional_principal, grown);
+        // PTD 1000 + the grown notional x 0.12 x 29/365.
+        assert_close(
+            events[2].payoff,
+            dec!(1000) + grown * dec!(0.12) * dec!(29) / dec!(365),
+        );
+    }
+
+    /// Without a termination date the capitalisation schedule rolls strictly
+    /// before the analysis horizon (ump04: `to` 2018-01-01, last `IPCI` on
+    /// 2017-01-01), or ten years past the status date without one.
+    #[test]
+    fn open_schedules_roll_strictly_before_the_horizon() {
+        let mut raw = base_terms();
+        raw["cycleAnchorDateOfInterestPayment"] = json!("2017-01-15T00:00:00");
+        raw["cycleOfInterestPayment"] = json!("P1YL1");
+        let risk = StateProvider::new().with_analysis_horizon(t("2020-01-15T00:00:00"));
+        let events = UmpEngine
+            .evaluate(&terms(raw.clone()), &risk)
+            .expect("events");
+        let ipci: Vec<NaiveDateTime> = events
+            .iter()
+            .filter(|e| e.event_type == EventType::InterestCapitalization)
+            .map(|e| e.time)
+            .collect();
+        assert_eq!(
+            ipci,
+            vec![
+                t("2017-01-15T00:00:00"),
+                t("2018-01-15T00:00:00"),
+                t("2019-01-15T00:00:00"),
+            ]
+        );
+        let events = UmpEngine
+            .evaluate(&terms(raw), &StateProvider::new())
+            .expect("events");
+        let last = events.last().expect("IPCI");
+        assert_eq!(last.time, t("2025-01-15T00:00:00"));
     }
 
     /// The scheduled rate reset series observes `MOCRR` at the roll date;

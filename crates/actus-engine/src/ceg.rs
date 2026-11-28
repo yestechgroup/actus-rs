@@ -56,7 +56,8 @@ use crate::engine::ContractEngine;
 use crate::event::{sort_events, ContractEvent};
 use crate::num::ck;
 use crate::risk::RiskFactorProvider;
-use crate::state::ContractStatus;
+use crate::schedule::cycle_step;
+use crate::state::{ContractState, ContractStatus};
 use crate::EngineError;
 
 /// Implementation of the CEG contract type.
@@ -86,6 +87,8 @@ impl ContractEngine for CegEngine {
         }
         let sign = contract_role_sign(terms.contract_role);
         let maturity = maturity_date(terms, &covered)?;
+        let t0 = ContractState::initial(terms).status_date;
+        let coverage = terms.coverage_of_credit_enhancement.unwrap_or(Decimal::ONE);
         let trigger = credit_event_trigger(
             risk,
             &covered,
@@ -94,33 +97,45 @@ impl ContractEngine for CegEngine {
                 .unwrap_or(CreditEventType::Default),
             maturity,
         );
+        // The guaranteed notional `CECV x exposure` at `t` (SI-010).
+        let guaranteed = |t: NaiveDateTime| -> Result<Decimal, EngineError> {
+            (ck(coverage) * exposure(terms, &covered, t, risk)?).get()
+        };
 
         let mut events = Vec::new();
+        if let Some(purchase) = terms.purchase_date.map(normalize_timestamp) {
+            if purchase > t0 {
+                let price = terms
+                    .price_at_purchase_date
+                    .ok_or(EngineError::MissingAttribute("priceAtPurchaseDate"))?;
+                events.push(ContractEvent {
+                    event_type: EventType::Purchase,
+                    time: purchase,
+                    payoff: (-ck(sign) * price).get()?,
+                    currency: terms.currency.clone(),
+                    state: event_state((ck(sign) * guaranteed(purchase)?).get()?, purchase),
+                });
+            }
+        }
         let fee_cutoff = trigger.as_ref().map(|t| t.time).unwrap_or(maturity);
-        for (time, notional, fee) in fee_schedule(terms, &covered, maturity, risk)? {
-            if time > fee_cutoff {
+        let fees = fee_schedule(terms, &covered, maturity, coverage, risk)?;
+        for fee in &fees {
+            if fee.time > fee_cutoff || fee.time <= t0 {
                 continue;
             }
             events.push(ContractEvent {
                 event_type: EventType::FeePayment,
-                time,
-                payoff: (ck(sign) * fee).get()?,
+                time: fee.time,
+                payoff: (ck(sign) * fee.amount).get()?,
                 currency: terms.currency.clone(),
-                state: event_state((ck(sign) * notional).get()?, time),
+                state: event_state((ck(sign) * fee.notional).get()?, fee.time),
             });
         }
 
         match trigger {
             Some(credit_event) => {
-                let coverage = terms.coverage_of_credit_enhancement.unwrap_or(Decimal::ONE);
-                let exposure = (ck(coverage)
-                    * covered_exposure(
-                        &covered,
-                        credit_event.time,
-                        terms.guaranteed_exposure,
-                        risk,
-                    )?)
-                .get()?;
+                let exposure = guaranteed(credit_event.time)?;
+                let fee_accrued = accrued_fee(terms, &fees, credit_event.time)?;
                 let settlement_time = settlement_date(terms, credit_event.time)?;
                 events.push(ContractEvent {
                     event_type: EventType::Exercise,
@@ -132,7 +147,7 @@ impl ContractEngine for CegEngine {
                 events.push(ContractEvent {
                     event_type: EventType::Settlement,
                     time: settlement_time,
-                    payoff: (ck(sign) * exposure).get()?,
+                    payoff: (ck(sign) * (ck(exposure) + fee_accrued)).get()?,
                     currency: terms.currency.clone(),
                     state: terminal_state(
                         Decimal::ZERO,
@@ -156,6 +171,75 @@ impl ContractEngine for CegEngine {
     }
 }
 
+/// The covered exposure before coverage at `t`: the guarantee's own
+/// `notionalPrincipal` when set (techspec CEG states, `Nt` initialisation;
+/// the testbed's contract-identifier references, guarantee01 to guarantee08,
+/// carry no contract to evaluate), else the aggregate over the embedded
+/// covered contracts per `guaranteedExposure`.
+fn exposure(
+    terms: &ContractTerms,
+    covered: &[&ContractReference],
+    t: NaiveDateTime,
+    risk: &dyn RiskFactorProvider,
+) -> Result<Decimal, EngineError> {
+    match terms.notional_principal {
+        Some(notional) => Ok(notional),
+        None => covered_exposure(covered, t, terms.guaranteed_exposure, risk),
+    }
+}
+
+/// One fee schedule element: the emission time, the guaranteed notional
+/// (after coverage) and the fee amount.
+#[derive(Debug, Clone, Copy)]
+struct Fee {
+    calc: NaiveDateTime,
+    time: NaiveDateTime,
+    notional: Decimal,
+    amount: Decimal,
+}
+
+/// The fee accrued from the last fee date at or before `at` to `at`, paid
+/// with the settlement (techspec CEG `STD`: `Xa + Feac`). `FEB = A` accrues
+/// `FER` pro rata over the fee period, `Y(t_prev, at) / Y(t_prev, t_next)`
+/// with `t_next` one fee cycle after `t_prev` (guarantee14: 80/92 x 10000);
+/// `FEB = N` accrues `FER x NT x Y(t_prev, at)`. Nothing accrues without a
+/// fee schedule.
+fn accrued_fee(
+    terms: &ContractTerms,
+    fees: &[Fee],
+    at: NaiveDateTime,
+) -> Result<Decimal, EngineError> {
+    let Some(fee_rate) = terms.fee_rate else {
+        return Ok(Decimal::ZERO);
+    };
+    let Some(previous) = fees.iter().rev().find(|fee| fee.calc <= at) else {
+        return Ok(Decimal::ZERO);
+    };
+    let dcc = terms
+        .day_count_convention
+        .unwrap_or(DayCountConvention::A365);
+    let elapsed = day_count_fraction(previous.calc, at, dcc)?;
+    match terms.fee_basis {
+        Some(FeeBasis::AbsoluteValue) => {
+            // The regular next fee date, one cycle after the previous one
+            // (a long stub would otherwise stretch the period).
+            let Some(cycle) = terms.cycle_of_fee.as_ref() else {
+                return Ok(Decimal::ZERO);
+            };
+            let eomc = terms
+                .end_of_month_convention
+                .unwrap_or(EndOfMonthConvention::Sd);
+            let next = cycle_step(previous.calc, 1, cycle, eomc)?;
+            let period = day_count_fraction(previous.calc, next, dcc)?;
+            if period.is_zero() {
+                return Ok(Decimal::ZERO);
+            }
+            (ck(fee_rate) * elapsed / period).get()
+        }
+        _ => (ck(fee_rate) * previous.notional * elapsed).get(),
+    }
+}
+
 /// The covered contract references: `COVE`-tagged entries, else every
 /// embedded `CNT` reference.
 fn covered_contracts(structure: &[ContractReference]) -> Vec<&ContractReference> {
@@ -175,8 +259,8 @@ fn covered_contracts(structure: &[ContractReference]) -> Vec<&ContractReference>
         .collect()
 }
 
-/// The fee schedule `(emission time, guaranteed notional, fee amount)`
-/// triplets (techspec `FP`: `R(CNTRL) x FER x NT x Y` per `FEB`).
+/// The fee schedule (techspec `FP`: `R(CNTRL) x FER x NT x Y` per `FEB`),
+/// with `NT` the guaranteed notional after coverage (SI-010).
 ///
 /// The schedule unrolls from `FEANX` per `FECL` to maturity; `Y` is the day
 /// count fraction from the previous schedule point (the anchor accrues
@@ -187,8 +271,9 @@ fn fee_schedule(
     terms: &ContractTerms,
     covered: &[&ContractReference],
     maturity: NaiveDateTime,
+    coverage: Decimal,
     risk: &dyn RiskFactorProvider,
-) -> Result<Vec<(NaiveDateTime, Decimal, Decimal)>, EngineError> {
+) -> Result<Vec<Fee>, EngineError> {
     let fee_rate = match terms.fee_rate {
         Some(rate) => rate,
         None => return Ok(Vec::new()),
@@ -215,13 +300,18 @@ fn fee_schedule(
     let mut schedule = Vec::new();
     let mut previous = anchor;
     for (calc, emit) in stub_series(anchor, cycle, maturity, eomc, bdc, cal)? {
-        let notional = covered_exposure(covered, emit, terms.guaranteed_exposure, risk)?;
+        let notional = (ck(coverage) * exposure(terms, covered, emit, risk)?).get()?;
         let year_fraction = day_count_fraction(previous, calc, dcc)?;
-        let fee = match basis {
+        let amount = match basis {
             Some(FeeBasis::AbsoluteValue) => fee_rate,
             _ => (ck(fee_rate) * notional * year_fraction).get()?,
         };
-        schedule.push((emit, notional, fee));
+        schedule.push(Fee {
+            calc,
+            time: emit,
+            notional,
+            amount,
+        });
         previous = calc;
     }
     Ok(schedule)
@@ -286,7 +376,7 @@ mod tests {
             "contractID": "ceg01",
             "contractRole": "BUY",
             "currency": "USD",
-            "statusDate": "2025-01-01T00:00:00",
+            "statusDate": "2024-12-31T00:00:00",
             "maturityDate": "2026-01-01T00:00:00",
             "coverageOfCreditEnhancement": "1.0",
             "guaranteedExposure": "NO",
@@ -299,6 +389,13 @@ mod tests {
             "dayCountConvention": "30E360",
             "contractStructure": [covered_bond("loan01"), covered_bond("loan02")]
         }))
+    }
+
+    /// The `N`-basis fee accrued from the July fee date to the 09-20 credit
+    /// event on a guaranteed notional, paid with the settlement (techspec
+    /// CEG `STD`: `Xa + Feac`): `0.005 x notional x 79/360`.
+    fn fee_accrued(notional: Decimal) -> Decimal {
+        dec!(0.005) * notional * dec!(79) / dec!(360)
     }
 
     fn risk_with(events: &[ObservedCreditEvent]) -> StateProvider {
@@ -367,7 +464,7 @@ mod tests {
             .find(|e| e.event_type == EventType::Settlement)
             .expect("STD");
         assert_eq!(std.time, t("2025-09-20T00:00:00"));
-        assert_eq!(std.payoff, dec!(2000000));
+        close(std.payoff, dec!(2000000) + fee_accrued(dec!(2000000)));
         assert_eq!(std.state.contract_status, ContractStatus::Terminated);
         // Fees at or before the trigger only; no maturity event.
         let fee_times: Vec<NaiveDateTime> = events
@@ -400,10 +497,13 @@ mod tests {
             .iter()
             .find(|e| e.event_type == EventType::Settlement)
             .expect("STD");
-        // 2M plus 2 x 0.03 x (79/360) x 1M accrued since the July IP.
+        // 2M plus 2 x 0.03 x (79/360) x 1M accrued since the July IP, plus
+        // the fee accrued on the 2M guaranteed at the July fee date.
         close(
             std.payoff,
-            dec!(2000000) + dec!(2) * dec!(0.03) * dec!(79) / dec!(360) * dec!(1000000),
+            dec!(2000000)
+                + dec!(2) * dec!(0.03) * dec!(79) / dec!(360) * dec!(1000000)
+                + fee_accrued(dec!(2000000)),
         );
     }
 
@@ -426,7 +526,7 @@ mod tests {
             .iter()
             .find(|e| e.event_type == EventType::Settlement)
             .expect("STD");
-        assert_eq!(std.payoff, dec!(-2000000));
+        close(std.payoff, -(dec!(2000000) + fee_accrued(dec!(2000000))));
     }
 
     #[test]
@@ -443,7 +543,9 @@ mod tests {
             .iter()
             .find(|e| e.event_type == EventType::Settlement)
             .expect("STD");
-        assert_eq!(std.payoff, dec!(1000000));
+        // Coverage scales both the protection and the guaranteed notional
+        // the fee accrues on.
+        close(std.payoff, dec!(1000000) + fee_accrued(dec!(1000000)));
     }
 
     #[test]
@@ -502,7 +604,77 @@ mod tests {
             .iter()
             .find(|e| e.event_type == EventType::Settlement)
             .expect("STD");
-        assert_eq!(std.payoff, dec!(2000000));
+        close(std.payoff, dec!(2000000) + fee_accrued(dec!(2000000)));
+    }
+
+    /// The testbed shape (guarantee02, guarantee06): contract-identifier
+    /// references carry no contract, so the guarantee's own notional is the
+    /// exposure; `PRD` pays the signed price and reports the guaranteed
+    /// notional; a covered credit event exercises and settles it.
+    #[test]
+    fn identifier_references_guarantee_the_own_notional() {
+        let guarantee = terms(json!({
+            "contractType": "CEG",
+            "contractID": "guarantee06",
+            "contractRole": "BUY",
+            "currency": "USD",
+            "statusDate": "2020-01-01T00:00:00",
+            "purchaseDate": "2020-01-02T00:00:00",
+            "priceAtPurchaseDate": "10",
+            "maturityDate": "2020-12-31T00:00:00",
+            "notionalPrincipal": "1000000",
+            "coverageOfCreditEnhancement": "0.7",
+            "creditEventTypeCovered": "DF",
+            "contractStructure": [{
+                "object": {"contractIdentifier": "US91282XYZ01"},
+                "referenceType": "CID",
+                "referenceRole": "COVE"
+            }]
+        }));
+        let event = ObservedCreditEvent {
+            time: t("2020-09-20T00:00:00"),
+            contract_id: Some("US91282XYZ01".to_string()),
+            performance: Some(ContractPerformance::Default),
+        };
+        let events = CegEngine
+            .evaluate(&guarantee, &risk_with(&[event]))
+            .expect("events");
+        let stream: Vec<(EventType, Decimal, Decimal)> = events
+            .iter()
+            .map(|e| (e.event_type, e.payoff, e.state.notional_principal))
+            .collect();
+        assert_eq!(
+            stream,
+            vec![
+                (EventType::Purchase, dec!(-10), dec!(700000)),
+                (EventType::Exercise, Decimal::ZERO, dec!(700000)),
+                (EventType::Settlement, dec!(700000), Decimal::ZERO),
+            ]
+        );
+    }
+
+    /// An absolute fee accrues pro rata over its regular period into the
+    /// settlement (guarantee14: 80/92 of the quarterly 10000, the period
+    /// taken as one fee cycle even where a long stub ends the schedule).
+    #[test]
+    fn absolute_fees_accrue_pro_rata_into_the_settlement() {
+        let mut guarantee = golden();
+        guarantee.fee_basis = Some(FeeBasis::AbsoluteValue);
+        guarantee.fee_rate = Some(dec!(9000));
+        guarantee.cycle_anchor_date_of_fee = Some(t("2025-01-02T00:00:00"));
+        guarantee.cycle_of_fee = Some("P3ML1".parse().expect("cycle"));
+        let events = CegEngine
+            .evaluate(
+                &guarantee,
+                &risk_with(&[credit_event("loan01", ContractPerformance::Default)]),
+            )
+            .expect("events");
+        let std = events
+            .iter()
+            .find(|e| e.event_type == EventType::Settlement)
+            .expect("STD");
+        // 30E360: 07-02 to 09-20 is 78 days of a 90-day quarter.
+        close(std.payoff, dec!(2000000) + dec!(9000) * dec!(78) / dec!(90));
     }
 
     #[test]
