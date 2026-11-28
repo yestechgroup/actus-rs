@@ -29,9 +29,11 @@
 //! receives `R(CNTRL) x |IP_uncapped - IP_capped|` — the absolute difference
 //! of the two runs' interest payments (paper §7.14 "takes the absolute
 //! difference"). Non-`IP` flows (principal exchanges, resets) are identical
-//! in both runs and contribute nothing. Unbreached periods pay zero; a
-//! zero-payoff terminal `MD` closes the stream at the underlying maturity.
-//! Post-event states report the *uncapped* run's snapshots.
+//! in both runs and contribute nothing. Unbreached periods pay zero. The
+//! stream is the `IP` events only: the techspec CAPFL schedule has no `MD`,
+//! and the cap or floor holds no principal or interest of its own, so every
+//! state is zero (all four testbed cases; SI-009). The last `IP` reports
+//! the matured status.
 
 use rust_decimal::Decimal;
 
@@ -107,12 +109,13 @@ impl ContractEngine for CapflEngine {
 
         let sign = role_sign(terms);
         let mut events = Vec::new();
-        let mut last_time = None;
         for (uncapped_event, capped_event) in uncapped.iter().zip(capped.iter()) {
-            last_time = Some(uncapped_event.time);
             if uncapped_event.event_type != EventType::InterestPayment {
                 continue;
             }
+            // The cap or floor holds no principal or interest of its own
+            // (techspec CAPFL: no MD event, the testbed reports zero
+            // states on every IP).
             events.push(ContractEvent {
                 event_type: EventType::InterestPayment,
                 time: uncapped_event.time,
@@ -122,23 +125,22 @@ impl ContractEngine for CapflEngine {
                         .abs())
                 .get()?,
                 currency: terms.currency.clone(),
-                state: uncapped_event.state.clone(),
+                state: ContractState {
+                    status_date: uncapped_event.time,
+                    contract_status: ContractStatus::Active,
+                    ..ContractState::default()
+                },
             });
         }
-        let terminal = last_time.ok_or(EngineError::InvalidTransition(
-            "the CAPFL underlying produced no events".to_string(),
-        ))?;
-        events.push(ContractEvent {
-            event_type: EventType::Maturity,
-            time: terminal,
-            payoff: Decimal::ZERO,
-            currency: terms.currency.clone(),
-            state: ContractState {
-                status_date: terminal,
-                contract_status: ContractStatus::Matured,
-                ..ContractState::default()
-            },
-        });
+        if uncapped.is_empty() {
+            return Err(EngineError::InvalidTransition(
+                "the CAPFL underlying produced no events".to_string(),
+            ));
+        }
+        // The last differential payment ends the contract.
+        if let Some(last) = events.last_mut() {
+            last.state.contract_status = ContractStatus::Matured;
+        }
         Ok(events)
     }
 }
@@ -356,11 +358,18 @@ mod tests {
                 (t("2026-01-01T00:00:00"), Decimal::ZERO),
             ]
         );
-        let md = events.last().expect("MD");
-        assert_eq!(md.event_type, EventType::Maturity);
-        assert_eq!(md.payoff, Decimal::ZERO);
-        assert_eq!(md.state.contract_status, ContractStatus::Matured);
-        assert_eq!(events.len(), 6);
+        // No MD (techspec CAPFL schedule); the states are zero and the last
+        // IP reports the matured status.
+        assert_eq!(events.len(), 5);
+        assert!(events
+            .iter()
+            .all(|e| e.state.notional_principal == Decimal::ZERO
+                && e.state.accrued_interest == Decimal::ZERO
+                && e.state.nominal_interest_rate == Decimal::ZERO));
+        assert_eq!(
+            events.last().expect("IP").state.contract_status,
+            ContractStatus::Matured
+        );
     }
 
     #[test]

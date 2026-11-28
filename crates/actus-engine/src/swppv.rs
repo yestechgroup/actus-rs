@@ -38,20 +38,26 @@
 
 use rust_decimal::Decimal;
 
+use chrono::NaiveDateTime;
+
 use actus_model::{
-    ContractReference, ContractReferenceRole, ContractRole, ContractTerms, ContractType,
-    DayCountConvention,
+    BusinessDayConvention, Calendar, ContractReference, ContractReferenceRole, ContractRole,
+    ContractTerms, ContractType, DayCountConvention, DeliverySettlement, EndOfMonthConvention,
+    EventType,
 };
 
 use crate::ann::AnnEngine;
 use crate::clm::ClmEngine;
-use crate::daycount::normalize_timestamp;
+use crate::common::stub_series;
+use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::engine::{ContractEngine, EngineRegistry};
 use crate::event::{sort_events, ContractEvent};
 use crate::lam::LamEngine;
 use crate::nam::NamEngine;
+use crate::num::ck;
 use crate::pam::PamEngine;
 use crate::risk::RiskFactorProvider;
+use crate::state::{ContractState, ContractStatus};
 use crate::swaps::merge_congruent;
 use crate::EngineError;
 
@@ -71,17 +77,14 @@ impl ContractEngine for SwppvEngine {
         terms: &ContractTerms,
         risk: &dyn RiskFactorProvider,
     ) -> Result<Vec<ContractEvent>, EngineError> {
+        let parent_sign = parent_role_sign(terms.contract_role)?;
         let (first, second) = match &terms.contract_structure {
             Some(structure) => (
                 clone_reference_leg(first_leg(structure)?)?,
                 clone_reference_leg(second_leg(structure)?)?,
             ),
-            None => (
-                degenerate_leg(terms, false, risk)?,
-                degenerate_leg(terms, true, risk)?,
-            ),
+            None => return evaluate_native(terms, risk, parent_sign),
         };
-        let parent_sign = parent_role_sign(terms.contract_role)?;
         let mut stream = evaluate_leg(&first, leg_role(parent_sign, true), risk)?;
         stream.extend(evaluate_leg(&second, leg_role(parent_sign, false), risk)?);
         sort_events(&mut stream);
@@ -149,13 +152,15 @@ fn evaluate_leg(
     leg_registry().evaluate(&leg, risk)
 }
 
-/// The role sign of the parent swap (dictionary Table 1): `RFL` receives the
-/// first (fixed) leg (`+1`), `PFL` pays it (`-1`); an unset role defaults to
-/// the receiving orientation.
+/// The role sign of the parent swap (dictionary Table 1): `RF`/`RFL`
+/// receive the fixed leg (`+1`), `PF`/`PFL` pay it (`-1`); an unset role
+/// defaults to the receiving orientation.
 fn parent_role_sign(role: Option<ContractRole>) -> Result<Decimal, EngineError> {
     match role {
-        Some(ContractRole::Rfl) | None => Ok(Decimal::ONE),
-        Some(ContractRole::Pfl) => Ok(-Decimal::ONE),
+        // `RF`/`PF` (receive/pay fixed) are the v1.4 dictionary swap roles
+        // the testbed uses; `RFL`/`PFL` their first-leg spellings.
+        Some(ContractRole::Rfl | ContractRole::Rf) | None => Ok(Decimal::ONE),
+        Some(ContractRole::Pfl | ContractRole::Pf) => Ok(-Decimal::ONE),
         Some(other) => Err(EngineError::InvalidTransition(format!(
             "unsupported SWPPV contract role {other}"
         ))),
@@ -173,22 +178,63 @@ fn leg_role(parent_sign: Decimal, first: bool) -> ContractRole {
     }
 }
 
-/// Builds one synthetic PAM leg of the degenerate two-leg construction.
+/// The kinds of the native (degenerate mode) SWPPV event stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    InitialExchange,
+    /// Fixed leg interest (`IPFX`, delivery settlement `D`).
+    FixedLeg,
+    /// Floating leg interest (`IPFL`, delivery settlement `D`).
+    FloatingLeg,
+    /// Net interest (`IP`, cash settlement `S`).
+    NetInterest,
+    RateReset,
+    Purchase,
+    Termination,
+    Maturity,
+}
+
+impl Kind {
+    fn event_type(self) -> EventType {
+        match self {
+            Kind::InitialExchange => EventType::InitialExchange,
+            Kind::FixedLeg => EventType::InterestPaymentFixedLeg,
+            Kind::FloatingLeg => EventType::InterestPaymentFloatingLeg,
+            Kind::NetInterest => EventType::InterestPayment,
+            Kind::RateReset => EventType::RateResetVariable,
+            Kind::Purchase => EventType::Purchase,
+            Kind::Termination => EventType::Termination,
+            Kind::Maturity => EventType::Maturity,
+        }
+    }
+}
+
+/// Degenerate mode (no `contractStructure`): the swap's own state machine
+/// (techspec SWPPV, l. 2107-2240, with the testbed readings of SI-009).
 ///
-/// Both legs share the parent's schedule attributes (`IED`, `MD`, `NT`,
-/// `IPANX`, `IPCL`, day count and shift conventions). The floating leg
-/// (`floating = true`) resets its rate: from the parent reset schedule
-/// (`RRANX`/`RRCL`) when present, otherwise once per interest period when a
-/// `RRMO` market object code is set; the initial floating rate is `RRNXT`,
-/// else the rate observed at `IED`, else the parent `IPNR`. The fixed leg is
-/// the plain `IPNR` leg. Because both legs carry the same notional, the
-/// merged principal exchanges net to zero (no-principal-exchange
-/// invariant).
-fn degenerate_leg(
+/// States: the signed notional `Nt = sgn x NT` from `IED`, the floating
+/// rate `Ipnr` (from `nominalInterestRate2`, reset by `RR`), and the two
+/// leg accruals. Every event first accrues `Y x IPNR x NT` on the fixed
+/// leg and `Y x Ipnr x NT` on the floating leg.
+///
+/// - Interest dates `S(IPANX, IPCL, MD)` (the maturity included): under
+///   `deliverySettlement = D` they emit `IPFX` paying `sgn x` the fixed
+///   accrual, then `IPFL` paying `-sgn x` the floating accrual; otherwise
+///   one net `IP` paying `sgn x (fixed - floating)`.
+/// - `RR` on `S(RRANX, RRCL, MD)` without the maturity (the anchor alone
+///   without a cycle): `Ipnr = RRMLT x O(RRMO, t) + RRSP`. Without a reset
+///   schedule and with `RRMO` set, the rate resets on every interest date
+///   from `IED`.
+/// - `MD` pays nothing and zeroes the notional; the rate is kept.
+/// - `PRD` pays `-sgn x PPRD`; events before it are not reported.
+/// - `TD` pays the unsigned `PTD`, ends the contract and zeroes the
+///   notional and the accruals.
+/// - The reported accrued interest is the signed fixed-leg accrual.
+fn evaluate_native(
     terms: &ContractTerms,
-    floating: bool,
     risk: &dyn RiskFactorProvider,
-) -> Result<ContractTerms, EngineError> {
+    sgn: Decimal,
+) -> Result<Vec<ContractEvent>, EngineError> {
     let ied = terms
         .initial_exchange_date
         .map(normalize_timestamp)
@@ -203,71 +249,190 @@ fn degenerate_leg(
     let fixed_rate = terms
         .nominal_interest_rate
         .ok_or(EngineError::MissingAttribute("nominalInterestRate"))?;
-    let ipanx = terms
-        .cycle_anchor_date_of_interest_payment
-        .map(normalize_timestamp)
-        .ok_or(EngineError::MissingAttribute(
-            "cycleAnchorDateOfInterestPayment",
-        ))?;
-    let ipcl = terms
-        .cycle_of_interest_payment
-        .as_ref()
-        .ok_or(EngineError::MissingAttribute("cycleOfInterestPayment"))?;
+    let dcc = terms
+        .day_count_convention
+        .unwrap_or(DayCountConvention::A365);
+    let eomc = terms
+        .end_of_month_convention
+        .unwrap_or(EndOfMonthConvention::Sd);
+    let bdc = terms
+        .business_day_convention
+        .unwrap_or(BusinessDayConvention::Nos);
+    let cal = terms.calendar.unwrap_or(Calendar::Nc);
+    let code = terms.market_object_code_of_rate_reset.as_deref();
+    let t0 = ContractState::initial(terms).status_date;
+    let delivered = terms.delivery_settlement == Some(DeliverySettlement::D);
 
-    let mut leg = ContractTerms::new(actus_model::ContractType::Pam);
-    leg.contract_id = terms.contract_id.clone();
-    leg.status_date = terms.status_date;
-    leg.contract_deal_date = terms.contract_deal_date;
-    leg.initial_exchange_date = Some(ied);
-    leg.maturity_date = Some(maturity);
-    leg.notional_principal = Some(notional);
-    leg.currency = terms.currency.clone();
-    leg.cycle_anchor_date_of_interest_payment = Some(ipanx);
-    leg.cycle_of_interest_payment = Some(*ipcl);
-    leg.day_count_convention = Some(
+    // The initial floating rate: `IPNR2`, else `RRNXT`, else the rate
+    // observed at `IED`, else the fixed rate.
+    let initial_floating = terms
+        .nominal_interest_rate2
+        .or(terms.next_reset_rate)
+        .or_else(|| code.and_then(|c| risk.rate(c, ied)))
+        .unwrap_or(fixed_rate);
+
+    let mut slots: Vec<(NaiveDateTime, Kind)> = vec![(ied, Kind::InitialExchange)];
+    let interest_dates: Vec<NaiveDateTime> = match (
         terms
-            .day_count_convention
-            .unwrap_or(DayCountConvention::A365),
-    );
-    leg.end_of_month_convention = terms.end_of_month_convention;
-    leg.business_day_convention = terms.business_day_convention;
-    leg.calendar = terms.calendar;
-
-    if !floating {
-        leg.nominal_interest_rate = Some(fixed_rate);
-        return Ok(leg);
-    }
-
-    let code = terms.market_object_code_of_rate_reset.clone();
-    let initial = match terms.next_reset_rate {
-        Some(nrr) => nrr,
-        None => match code.as_deref().and_then(|c| risk.rate(c, ied)) {
-            Some(observed) => observed,
-            None => fixed_rate,
-        },
+            .cycle_anchor_date_of_interest_payment
+            .map(normalize_timestamp),
+        terms.cycle_of_interest_payment.as_ref(),
+    ) {
+        (Some(anchor), Some(cycle)) => stub_series(anchor, cycle, maturity, eomc, bdc, cal)?
+            .into_iter()
+            .map(|(calc, _)| calc)
+            .collect(),
+        (Some(anchor), None) => vec![anchor, maturity],
+        (None, Some(cycle)) => stub_series(ied, cycle, maturity, eomc, bdc, cal)?
+            .into_iter()
+            .map(|(calc, _)| calc)
+            .collect(),
+        (None, None) => vec![maturity],
     };
-    leg.nominal_interest_rate = Some(initial);
-    match (
+    let mut interest_dates: Vec<NaiveDateTime> = interest_dates
+        .into_iter()
+        .filter(|t| *t > ied && *t <= maturity)
+        .collect();
+    interest_dates.dedup();
+    for t in &interest_dates {
+        if delivered {
+            slots.push((*t, Kind::FixedLeg));
+            slots.push((*t, Kind::FloatingLeg));
+        } else {
+            slots.push((*t, Kind::NetInterest));
+        }
+    }
+    let reset_dates: Vec<NaiveDateTime> = match (
         terms
             .cycle_anchor_date_of_rate_reset
             .map(normalize_timestamp),
         terms.cycle_of_rate_reset.as_ref(),
     ) {
-        (Some(anchor), Some(cycle)) => {
-            leg.cycle_anchor_date_of_rate_reset = Some(anchor);
-            leg.cycle_of_rate_reset = Some(*cycle);
+        (Some(anchor), Some(cycle)) => stub_series(anchor, cycle, maturity, eomc, bdc, cal)?
+            .into_iter()
+            .map(|(calc, _)| calc)
+            .collect(),
+        (Some(anchor), None) => vec![anchor],
+        // No reset schedule: reset on every interest date from `IED` when
+        // a rate market object is named.
+        (None, _) if code.is_some() => std::iter::once(ied)
+            .chain(interest_dates.iter().copied())
+            .collect(),
+        (None, _) => Vec::new(),
+    };
+    for t in reset_dates {
+        if t >= ied && t < maturity {
+            slots.push((t, Kind::RateReset));
         }
-        _ if code.is_some() => {
-            // No explicit reset schedule: reset once per interest period.
-            leg.cycle_anchor_date_of_rate_reset = Some(ied);
-            leg.cycle_of_rate_reset = Some(*ipcl);
-        }
-        _ => {}
     }
-    leg.market_object_code_of_rate_reset = code;
-    leg.rate_multiplier = terms.rate_multiplier;
-    leg.rate_spread = terms.rate_spread;
-    Ok(leg)
+    let purchase = terms.purchase_date.map(normalize_timestamp);
+    if let Some(prd) = purchase {
+        slots.push((prd, Kind::Purchase));
+    }
+    let termination = terms
+        .termination_date
+        .map(normalize_timestamp)
+        .filter(|td| *td < maturity);
+    match termination {
+        Some(td) => {
+            slots.retain(|(t, _)| *t <= td);
+            slots.push((td, Kind::Termination));
+        }
+        None => slots.push((maturity, Kind::Maturity)),
+    }
+    // Stable: same-day IPFX before IPFL (SI-005).
+    slots.sort_by_key(|(t, kind)| (*t, kind.event_type().priority()));
+
+    let mut state = ContractState::initial(terms);
+    let mut floating_rate = initial_floating;
+    let mut fixed_accrued = Decimal::ZERO;
+    let mut floating_accrued = Decimal::ZERO;
+    let mut notional_state = Decimal::ZERO;
+    let mut sd = ied;
+    let mut events = Vec::new();
+    for (t, kind) in slots {
+        // Accrue both legs up to the event (nothing before `IED`).
+        if kind != Kind::InitialExchange && t > sd {
+            let yf = day_count_fraction(sd, t, dcc)?;
+            fixed_accrued = (ck(fixed_accrued) + ck(yf) * fixed_rate * notional).get()?;
+            floating_accrued = (ck(floating_accrued) + ck(yf) * floating_rate * notional).get()?;
+            sd = t;
+        }
+        let payoff = match kind {
+            Kind::InitialExchange => {
+                notional_state = (ck(sgn) * notional).get()?;
+                floating_rate = initial_floating;
+                sd = t;
+                Decimal::ZERO
+            }
+            Kind::FixedLeg => {
+                let payoff = (ck(sgn) * fixed_accrued).get()?;
+                fixed_accrued = Decimal::ZERO;
+                payoff
+            }
+            Kind::FloatingLeg => {
+                let payoff = (-ck(sgn) * floating_accrued).get()?;
+                floating_accrued = Decimal::ZERO;
+                payoff
+            }
+            Kind::NetInterest => {
+                let payoff = (ck(sgn) * (ck(fixed_accrued) - floating_accrued)).get()?;
+                fixed_accrued = Decimal::ZERO;
+                floating_accrued = Decimal::ZERO;
+                payoff
+            }
+            Kind::RateReset => {
+                let code =
+                    code.ok_or(EngineError::MissingAttribute("marketObjectCodeOfRateReset"))?;
+                let observed = risk.rate(code, t).ok_or(EngineError::RiskFactorMissing {
+                    code: code.to_string(),
+                    at: t.to_string(),
+                })?;
+                let multiplier = terms.rate_multiplier.unwrap_or(Decimal::ONE);
+                let spread = terms.rate_spread.unwrap_or(Decimal::ZERO);
+                floating_rate = (ck(observed) * multiplier + spread).get()?;
+                Decimal::ZERO
+            }
+            Kind::Purchase => {
+                let price = terms
+                    .price_at_purchase_date
+                    .ok_or(EngineError::MissingAttribute("priceAtPurchaseDate"))?;
+                (-ck(sgn) * price).get()?
+            }
+            Kind::Termination => {
+                let price = terms
+                    .price_at_termination_date
+                    .ok_or(EngineError::MissingAttribute("priceAtTerminationDate"))?;
+                notional_state = Decimal::ZERO;
+                fixed_accrued = Decimal::ZERO;
+                floating_accrued = Decimal::ZERO;
+                state.contract_status = ContractStatus::Terminated;
+                price
+            }
+            Kind::Maturity => {
+                notional_state = Decimal::ZERO;
+                fixed_accrued = Decimal::ZERO;
+                floating_accrued = Decimal::ZERO;
+                state.contract_status = ContractStatus::Matured;
+                Decimal::ZERO
+            }
+        };
+        state.status_date = t;
+        state.notional_principal = notional_state;
+        state.nominal_interest_rate = floating_rate;
+        state.accrued_interest = (ck(sgn) * fixed_accrued).get()?;
+        let reported = t > t0 && purchase.is_none_or(|prd| t >= prd);
+        if reported {
+            events.push(ContractEvent {
+                event_type: kind.event_type(),
+                time: t,
+                payoff,
+                currency: terms.currency.clone(),
+                state: state.clone(),
+            });
+        }
+    }
+    Ok(events)
 }
 
 #[cfg(test)]
@@ -300,8 +465,8 @@ mod tests {
             "contractID": "swppv01",
             "contractRole": "RFL",
             "currency": "USD",
-            "statusDate": "2025-01-01T00:00:00",
-            "contractDealDate": "2025-01-01T00:00:00",
+            "statusDate": "2024-12-31T00:00:00",
+            "contractDealDate": "2024-12-31T00:00:00",
             "initialExchangeDate": "2025-01-01T00:00:00",
             "maturityDate": "2026-01-01T00:00:00",
             "notionalPrincipal": "10000000",
@@ -330,16 +495,16 @@ mod tests {
         assert_eq!(
             ips,
             vec![
-                (t("2025-01-01T00:00:00"), Decimal::ZERO),
                 (t("2025-04-01T00:00:00"), dec!(12500)),
                 (t("2025-07-01T00:00:00"), dec!(12500)),
                 (t("2025-10-01T00:00:00"), dec!(12500)),
                 (t("2026-01-01T00:00:00"), dec!(12500)),
             ]
         );
-        // IED marker + the five net IPs (the IED IP nets to zero) + the four
-        // zero-payoff floating-leg rate resets + MD marker.
-        assert_eq!(events.len(), 11);
+        // IED + the four net IPs + the four zero-payoff resets (at IED and
+        // on the interest dates before the maturity) + MD. The interest
+        // schedule anchored at IED has no zero-accrual IP at IED.
+        assert_eq!(events.len(), 10);
         assert!(events
             .iter()
             .filter(|e| e.event_type == EventType::RateResetVariable)
@@ -386,13 +551,7 @@ mod tests {
             .collect();
         assert_eq!(
             ips,
-            vec![
-                Decimal::ZERO,
-                dec!(-12500),
-                dec!(-12500),
-                dec!(-12500),
-                dec!(-12500)
-            ]
+            vec![dec!(-12500), dec!(-12500), dec!(-12500), dec!(-12500)]
         );
     }
 
@@ -489,7 +648,7 @@ mod tests {
             .evaluate(
                 &terms(json!({
                     "contractType": "SWPPV",
-                    "contractRole": "RPA",
+                    "contractRole": "RFL",
                     "initialExchangeDate": "2025-01-01T00:00:00"
                 })),
                 &StateProvider::new(),
@@ -525,13 +684,7 @@ mod tests {
         // fixed 3% vs float 2%: 10M x 0.01 x 0.25 = 25,000 per quarter.
         assert_eq!(
             ips,
-            vec![
-                Decimal::ZERO,
-                dec!(25000),
-                dec!(25000),
-                dec!(25000),
-                dec!(25000)
-            ]
+            vec![dec!(25000), dec!(25000), dec!(25000), dec!(25000)]
         );
     }
 

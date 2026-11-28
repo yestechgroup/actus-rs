@@ -1,48 +1,38 @@
-//! FXOUT: Foreign Exchange Outright (paper section 7.11 "FXOUT: Foreign
-//! Exchange Outright"; dictionary applicability `FXOUT_*`).
+//! FXOUT: Foreign Exchange Outright (techspec FXOUT schedule and functions,
+//! paper section 7.11; dictionary applicability `FXOUT_*`).
 //!
-//! An agreement to exchange two currency amounts: `NT` in `CUR` against
-//! `NT2` in `CUR2`, settled at `MD`. Per the paper the settlement payoff is
+//! An agreement to exchange `NT` in `CUR` against `NT2` in `CUR2` at the
+//! maturity `MD`. How it settles depends on `deliverySettlement` (`DS`,
+//! dictionary: `D` delivery, the default, or `S` cash settlement), as the
+//! official testbed shows (SI-009):
 //!
-//! ```text
-//! X_CURS_CUR(t) x R(CNTRL) x (NT - O_rf(i, Md_t) x NT2),  i = concat(CUR2, '/', CUR)
-//! ```
+//! - `D` or unset: two `MD` events at the maturity exchange the gross
+//!   legs, `sgn x NT` in `CUR` and `-sgn x NT2` in `CUR2`, without an fx
+//!   observation (fxout01, fxout02).
+//! - `S`: one `STD` at the maturity plus `settlementPeriod`, business-day
+//!   shifted, pays the net `sgn x (NT - O(CUR2/CUR, MD) x NT2)` in `CUR`.
+//!   The rate is observed at the maturity, not at the settlement date
+//!   (fxout11: observed on 01-10, paid on 01-15). Without an observation
+//!   the `exerciseAmount` (`XA`) is the agreed second-leg amount in `CUR`
+//!   terms; with neither the evaluation reports
+//!   [`EngineError::RiskFactorMissing`] under the code `CUR2/CUR`.
 //!
-//! so the holder with `R(CNTRL) = +1` (`RPA`) receives the `CUR` leg net of
-//! the `CUR2` leg converted into `CUR` at the observed rate.
-//!
-//! Conventions implemented here, resolved against the paper and the
-//! evaluation brief:
-//!
-//! - The fx observation `O_rf(i, MD)` is read through the provider's `rate`
-//!   view under the market object code `concat(CUR2, "/", CUR)` (e.g.
-//!   `USD/EUR` for `CUR = EUR`, `CUR2 = USD`).
-//! - Fallback when the provider has no observation: the required attribute
-//!   `exerciseAmount` (`XA`) is interpreted as the agreed settlement amount
-//!   of the second leg expressed in `CUR` terms, so the payoff is
-//!   `sgn x (NT - XA)` — a forward struck away from the market. With
-//!   neither an observation nor `XA` the evaluation reports
-//!   [`EngineError::RiskFactorMissing`] under the concatenated code.
-//! - `IED` is the agreement: the payoff is zero, or
-//!   `-sgn x premiumDiscountAtIED` when `PDIED` is set (not part of the
-//!   FXOUT applicability list but honored when present).
-//! - `PRD`/`TD` are honored with the PAM idiom (both are in the FXOUT
-//!   applicability): a secondary-market purchase pays `-sgn x PPRD` at
-//!   `purchaseDate`, and a set `terminationDate` emits a terminal `TD`
-//!   paying `sgn x PTD`, zeroing the notional state and reporting
-//!   [`ContractStatus::Terminated`] in place of the `MD` settlement.
-//! - `settlementPeriod` (`STP`, dictionary default `P0D`) and the business
-//!   day convention are out of scope: `MD` emits and observes at the raw
-//!   maturity date, which reproduces the default behaviour.
-//! - Events at or before the status date `t0` are not observed; without a
-//!   maturity at or after `t0` the stream is empty.
+//! - `PRD` pays `-sgn x PPRD` at `purchaseDate` (fxout07, fxout10).
+//! - `TD` pays the unsigned `PTD` at a `terminationDate` before the
+//!   maturity and replaces the settlement (fxout06, fxout10: `+100` under
+//!   both `RPA` and `RPL`; SI-009).
+//! - `IED` is the agreement: zero, or `-sgn x premiumDiscountAtIED`.
+//! - FXOUT has no notional state (techspec states: `Md`, `Prf`, `Sd`), so
+//!   every event reports `notionalPrincipal = 0`.
+//! - Events at or before the status date `t0` are not observed.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 
-use actus_model::{ContractTerms, ContractType, EventType};
+use actus_model::{ContractTerms, ContractType, DeliverySettlement, EventType};
 
 use crate::common::role_sign;
+use crate::credit_enhancement::settlement_date;
 use crate::daycount::normalize_timestamp;
 use crate::engine::ContractEngine;
 use crate::event::{sequence_rank, ContractEvent};
@@ -61,7 +51,12 @@ enum Kind {
     InitialExchange,
     Purchase,
     Termination,
-    Maturity,
+    /// The `CUR` leg of a delivered exchange.
+    FirstLeg,
+    /// The `CUR2` leg of a delivered exchange.
+    SecondLeg,
+    /// The net cash settlement.
+    Settlement,
 }
 
 impl Kind {
@@ -71,7 +66,8 @@ impl Kind {
             Kind::InitialExchange => EventType::InitialExchange,
             Kind::Purchase => EventType::Purchase,
             Kind::Termination => EventType::Termination,
-            Kind::Maturity => EventType::Maturity,
+            Kind::FirstLeg | Kind::SecondLeg => EventType::Maturity,
+            Kind::Settlement => EventType::Settlement,
         }
     }
 
@@ -110,45 +106,38 @@ impl ContractEngine for FxoutEngine {
             .ok_or(EngineError::MissingAttribute("maturityDate"))?;
         let sgn = role_sign(terms);
         let t0 = ContractState::initial(terms).status_date;
+        let cash_settled = terms.delivery_settlement == Some(DeliverySettlement::S);
 
         let mut slots: Vec<Slot> = Vec::new();
-        if let Some(ied) = terms.initial_exchange_date.map(normalize_timestamp) {
-            if ied > t0 {
-                slots.push(Slot {
-                    kind: Kind::InitialExchange,
-                    time: ied,
-                });
+        let mut push = |kind: Kind, time: NaiveDateTime| {
+            if time > t0 {
+                slots.push(Slot { kind, time });
             }
+        };
+        if let Some(ied) = terms.initial_exchange_date.map(normalize_timestamp) {
+            push(Kind::InitialExchange, ied);
         }
         if let Some(prd) = terms.purchase_date.map(normalize_timestamp) {
-            if prd > t0 {
-                slots.push(Slot {
-                    kind: Kind::Purchase,
-                    time: prd,
-                });
-            }
+            push(Kind::Purchase, prd);
         }
-        if let Some(td) = terms.termination_date.map(normalize_timestamp) {
-            if td > t0 && td < maturity {
-                slots.push(Slot {
-                    kind: Kind::Termination,
-                    time: td,
-                });
+        let termination = terms
+            .termination_date
+            .map(normalize_timestamp)
+            .filter(|td| *td < maturity);
+        match termination {
+            Some(td) => push(Kind::Termination, td),
+            None if cash_settled => push(Kind::Settlement, settlement_date(terms, maturity)?),
+            None => {
+                push(Kind::FirstLeg, maturity);
+                push(Kind::SecondLeg, maturity);
             }
-        }
-        let terminated = slots.iter().any(|slot| slot.kind == Kind::Termination);
-        if !terminated && maturity > t0 {
-            slots.push(Slot {
-                kind: Kind::Maturity,
-                time: maturity,
-            });
         }
         slots.sort_by_key(|slot| (slot.time, slot.kind.priority()));
 
         let mut state = ContractState::initial(terms);
-        state.notional_principal = (ck(sgn) * notional).get()?;
         let mut events = Vec::new();
         for slot in slots {
+            let mut currency = terms.currency.clone();
             let payoff = match slot.kind {
                 Kind::InitialExchange => {
                     (-ck(sgn) * terms.premium_discount_at_ied.unwrap_or(Decimal::ZERO)).get()?
@@ -160,21 +149,26 @@ impl ContractEngine for FxoutEngine {
                     (-ck(sgn) * price).get()?
                 }
                 Kind::Termination => {
-                    let price = terms
-                        .price_at_termination_date
-                        .ok_or(EngineError::MissingAttribute("priceAtTerminationDate"))?;
-                    state.notional_principal = Decimal::ZERO;
-                    state.fee_accrued = Decimal::ZERO;
                     state.contract_status = ContractStatus::Terminated;
-                    (ck(sgn) * price).get()?
+                    terms
+                        .price_at_termination_date
+                        .ok_or(EngineError::MissingAttribute("priceAtTerminationDate"))?
                 }
-                Kind::Maturity => {
-                    let rate = settlement_rate(terms, risk, maturity)?;
-                    let payoff = (ck(sgn) * (ck(notional) - ck(rate) * notional2)).get()?;
-                    state.notional_principal = Decimal::ZERO;
-                    state.fee_accrued = Decimal::ZERO;
+                Kind::FirstLeg => (ck(sgn) * notional).get()?,
+                Kind::SecondLeg => {
+                    currency = Some(
+                        terms
+                            .currency2
+                            .clone()
+                            .ok_or(EngineError::MissingAttribute("currency2"))?,
+                    );
                     state.contract_status = ContractStatus::Matured;
-                    payoff
+                    (-ck(sgn) * notional2).get()?
+                }
+                Kind::Settlement => {
+                    let rate = settlement_rate(terms, risk, maturity)?;
+                    state.contract_status = ContractStatus::Matured;
+                    (ck(sgn) * (ck(notional) - ck(rate) * notional2)).get()?
                 }
             };
             state.status_date = slot.time;
@@ -182,7 +176,7 @@ impl ContractEngine for FxoutEngine {
                 event_type: slot.kind.event_type(),
                 time: slot.time,
                 payoff,
-                currency: terms.currency.clone(),
+                currency,
                 state: state.clone(),
             });
         }
@@ -258,28 +252,66 @@ mod tests {
         })
     }
 
-    /// The market-observed settlement: fx `USD/EUR` = 1.08 at `MD` converts
-    /// the USD leg into 1.08 x 920000 = 993600 EUR, so the `RPA` holder
-    /// receives 1000000 - 993600 = 6400 EUR (paper §7.11 payoff, R=+1).
+    /// Cash settlement (`DS = S`) of the base contract.
+    fn cash_settled() -> serde_json::Value {
+        let mut raw = base_terms();
+        raw["deliverySettlement"] = json!("S");
+        raw
+    }
+
+    /// Delivery (`DS = D`, the dictionary default, here unset) exchanges the
+    /// gross legs at the maturity without an fx observation (fxout01).
     #[test]
-    fn market_observed_settlement_pays_the_net_leg() {
-        let risk = StateProvider::new().with_rate("USD/EUR", t("2016-07-15T00:00:00"), dec!(1.08));
+    fn delivery_exchanges_the_gross_legs_at_maturity() {
         let events = FxoutEngine
-            .evaluate(&terms(base_terms()), &risk)
+            .evaluate(&terms(base_terms()), &StateProvider::new())
             .expect("events");
+        let legs: Vec<(EventType, Decimal, Option<String>)> = events
+            .iter()
+            .map(|e| (e.event_type, e.payoff, e.currency.clone()))
+            .collect();
+        assert_eq!(
+            legs,
+            vec![
+                (
+                    EventType::InitialExchange,
+                    Decimal::ZERO,
+                    Some("EUR".into())
+                ),
+                (EventType::Maturity, dec!(1000000), Some("EUR".into())),
+                (EventType::Maturity, dec!(-920000), Some("USD".into())),
+            ]
+        );
+        assert!(events
+            .iter()
+            .all(|e| e.state.notional_principal == Decimal::ZERO));
+        assert_eq!(
+            events.last().expect("MD").state.contract_status,
+            ContractStatus::Matured
+        );
+    }
+
+    /// The cash settlement: fx `USD/EUR` = 1.08 at `MD` converts the USD
+    /// leg into 1.08 x 920000 = 993600 EUR, so the `RPA` holder receives
+    /// 1000000 - 993600 = 6400 EUR in an `STD` five days after `MD`
+    /// (`settlementPeriod` with the testbed's `L0` stub suffix); the rate is
+    /// observed at `MD`, not at the settlement (fxout11).
+    #[test]
+    fn cash_settlement_pays_the_net_leg_after_the_settlement_period() {
+        let mut raw = cash_settled();
+        raw["settlementPeriod"] = json!("P5DL0");
+        let risk = StateProvider::new().with_rate("USD/EUR", t("2016-07-15T00:00:00"), dec!(1.08));
+        let events = FxoutEngine.evaluate(&terms(raw), &risk).expect("events");
         let types: Vec<(EventType, NaiveDateTime)> =
             events.iter().map(|e| (e.event_type, e.time)).collect();
         assert_eq!(
             types,
             vec![
                 (EventType::InitialExchange, t("2016-01-15T00:00:00")),
-                (EventType::Maturity, t("2016-07-15T00:00:00")),
+                (EventType::Settlement, t("2016-07-20T00:00:00")),
             ]
         );
-        assert_eq!(events[0].payoff, Decimal::ZERO);
-        assert_eq!(events[0].state.notional_principal, dec!(1000000));
         assert_close(events[1].payoff, dec!(6400));
-        assert_eq!(events[1].state.notional_principal, Decimal::ZERO);
         assert_eq!(events[1].state.contract_status, ContractStatus::Matured);
     }
 
@@ -287,11 +319,10 @@ mod tests {
     /// function, so a rate quoted before `MD` still applies at `MD`.
     #[test]
     fn rpl_mirrors_the_settlement_payoff() {
-        let mut raw = base_terms();
+        let mut raw = cash_settled();
         raw["contractRole"] = json!("RPL");
         let risk = StateProvider::new().with_rate("USD/EUR", t("2016-01-10T00:00:00"), dec!(1.08));
         let events = FxoutEngine.evaluate(&terms(raw), &risk).expect("events");
-        assert_eq!(events[0].state.notional_principal, dec!(-1000000));
         assert_close(events[1].payoff, dec!(-6400));
     }
 
@@ -300,7 +331,7 @@ mod tests {
     /// `premiumDiscountAtIED` is paid at the agreement.
     #[test]
     fn exercise_amount_fallback_settles_the_agreed_leg() {
-        let mut raw = base_terms();
+        let mut raw = cash_settled();
         raw["exerciseAmount"] = json!("950000");
         raw["premiumDiscountAtIED"] = json!("100");
         let events = FxoutEngine
@@ -316,7 +347,7 @@ mod tests {
     #[test]
     fn missing_observation_and_exercise_amount_is_an_error() {
         let err = FxoutEngine
-            .evaluate(&terms(base_terms()), &StateProvider::new())
+            .evaluate(&terms(cash_settled()), &StateProvider::new())
             .unwrap_err();
         match err {
             EngineError::RiskFactorMissing { code, at } => {
@@ -327,8 +358,9 @@ mod tests {
         }
     }
 
-    /// A secondary-market purchase pays the price, and a termination before
-    /// the maturity supplants the settlement with the termination price.
+    /// A secondary-market purchase pays the signed price, and a termination
+    /// before the maturity supplants the settlement with the unsigned
+    /// termination price (fxout10: `+100` under `RPL`; SI-009).
     #[test]
     fn purchase_and_termination_follow_the_pam_idiom() {
         let mut raw = base_terms();
@@ -337,7 +369,7 @@ mod tests {
         raw["terminationDate"] = json!("2016-06-15T00:00:00");
         raw["priceAtTerminationDate"] = json!("20000");
         let events = FxoutEngine
-            .evaluate(&terms(raw), &StateProvider::new())
+            .evaluate(&terms(raw.clone()), &StateProvider::new())
             .expect("events");
         let types: Vec<EventType> = events.iter().map(|e| e.event_type).collect();
         assert_eq!(
@@ -350,8 +382,14 @@ mod tests {
         );
         assert_eq!(events[1].payoff, dec!(-5000));
         assert_eq!(events[2].payoff, dec!(20000));
-        assert_eq!(events[2].state.notional_principal, Decimal::ZERO);
         assert_eq!(events[2].state.contract_status, ContractStatus::Terminated);
+        let mut short = terms(raw);
+        short.contract_role = Some(actus_model::ContractRole::Rpl);
+        let events = FxoutEngine
+            .evaluate(&short, &StateProvider::new())
+            .expect("events");
+        assert_eq!(events[1].payoff, dec!(5000));
+        assert_eq!(events[2].payoff, dec!(20000));
     }
 
     /// Missing required attributes are reported.

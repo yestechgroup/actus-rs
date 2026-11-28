@@ -55,9 +55,12 @@ pub const CASES: &[(&str, &str, &str, &str)] = &[
         "not redeemable",
     ),
     (
-        // The agreed settlement XA / NT2 divided by a zero second notional.
+        // The agreed settlement XA / NT2 divided by a zero second notional
+        // (cash settlement; delivery exchanges the gross legs and divides
+        // nothing).
         "fxout_zero_second_notional",
         r#"{"contractType":"FXOUT","contractID":"x","contractRole":"RPA",
+            "deliverySettlement":"S",
             "statusDate":"2016-01-01T00:00:00","currency":"EUR","currency2":"USD",
             "notionalPrincipal":"1000000","notionalPrincipal2":"0",
             "exerciseAmount":"950000","initialExchangeDate":"2016-01-15T00:00:00",

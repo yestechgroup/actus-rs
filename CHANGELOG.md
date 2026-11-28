@@ -39,7 +39,7 @@ Everything since the crates were imported from `onboarding-os`.
     (`tests/never_panics.rs`).
   - A contract-role-sign property test (`tests/properties.rs`).
 - `EngineError::Arithmetic` for decimal overflow and division by zero.
-- `docs/spec-interpretations.md` (SI-001 to SI-008).
+- `docs/spec-interpretations.md` (SI-001 to SI-009).
 - The v1.0 roadmap (`ROADMAP.md`), plus `CONTRIBUTING.md` and `SECURITY.md`.
 - The 11 remaining official testbeds of the pinned `actus-tests` commit
   (STK, COM, FXOUT, SWPPV, CAPFL, OPTNS, FUTUR, CEG, UMP, LAX and the ANN
@@ -64,6 +64,7 @@ Everything since the crates were imported from `onboarding-os`.
 - `actus_engine::sort_events_of` and `event::sequence_rank_for`: the
   per-contract-type event order `EngineRegistry` uses. OPTNS and FUTUR keep
   the dictionary rank of `XD`.
+- `ContractTerms::nominal_interest_rate2` (`nominalInterestRate2`, `IPNR2`).
 
 ### Changed
 
@@ -135,6 +136,15 @@ Everything since the crates were imported from `onboarding-os`.
   - The underlying is read from the `contractStructure` `UDL`/`MOC`
     reference.
   - FUTUR's `deliverySettlement` was inverted: `S` is cash settlement.
+- FXOUT (12/12, was 1/12), SWPPV (14/14, was 0/14) and CAPFL (4/4, was
+  0/4) pass their official testbeds (SI-009).
+  - FXOUT delivers two gross `MD` legs, or under `deliverySettlement = S`
+    pays one net `STD` after `settlementPeriod`.
+  - SWPPV without a `contractStructure` runs its own state machine, emitting
+    `IPFX`/`IPFL` under `D`, and accepts the roles `RF`/`PF`.
+  - CAPFL no longer appends an `MD` and reports zero states.
+  - FXOUT and SWPPV pay `TD` unsigned.
+  - Settlement periods with a stub suffix (`P5DL0`) parse.
 - A CAPFL seller (`SEL`), and other roles in several engines, had the wrong
   role sign (#38).
 - STK, UMP and CLM silently cut schedules after 20,000 rolls (#39).
