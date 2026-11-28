@@ -1,6 +1,14 @@
 //! Schedule and state building blocks shared by the fixed-income family
 //! (PAM, LAM, NAM, ANN, LAX).
 //!
+//! The shared event loop [`evaluate_schedule`] also replays the events the
+//! environment observed ([`RiskFactorProvider::observed_events`]): analysis
+//! dates (`AD`, techspec PAM schedule "with `t_i` a custom input") and
+//! principal prepayments (`PP`, the PAM `PP` row), merged into the schedule
+//! at their dictionary sequence (SI-012).
+//!
+//! [`RiskFactorProvider::observed_events`]: crate::RiskFactorProvider::observed_events
+//!
 //! Each engine keeps its own slot and event-kind types; the helpers here
 //! return plain [`Timing`]s that the engines map onto their slots. Where the
 //! engines differ on purpose (for example the sign applied to a carried
@@ -12,6 +20,7 @@ use std::collections::BTreeSet;
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 
+use actus_model::enums::PrepaymentEffect;
 use actus_model::{
     BusinessDayConvention, Calendar, ContractTerms, Cycle, DayCountConvention,
     EndOfMonthConvention, EventType, InterestCalculationBase, ScalingEffect,
@@ -21,6 +30,7 @@ use crate::common::{anchored_series, calculation_time, stub_series, stub_series_
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::event::ContractEvent;
 use crate::num::ck;
+use crate::risk::ObservedEvent;
 use crate::state::ContractState;
 use crate::EngineError;
 
@@ -273,9 +283,114 @@ pub(crate) trait ScheduledEvent: Copy {
     fn emit(&self) -> NaiveDateTime;
     /// The calculation time (the accrual end of the state transition).
     fn calc(&self) -> NaiveDateTime;
+    /// The slot replaying an observed event at its observation time `time`
+    /// (both the calculation and the emission time).
+    fn observed(observation: Observation, time: NaiveDateTime) -> Self;
+}
+
+/// An observed event the fixed-income family replays (SI-012).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Observation {
+    /// `AD`: an analysis date. Payoff zero; the accrual folds into `IPAC`.
+    Analysis,
+    /// `PP`: a principal prepayment of the given unsigned observed amount.
+    Prepayment(Decimal),
+}
+
+/// The observation an observed event stands for, or `None` for event types
+/// the family does not replay. Prepayments are not replayed when the terms
+/// rule them out (`PPEF = N`, the techspec `t^PP` is undefined).
+pub(crate) fn observation(event: &ObservedEvent, terms: &ContractTerms) -> Option<Observation> {
+    match event.event_type {
+        EventType::Monitoring => Some(Observation::Analysis),
+        EventType::PrincipalPrepayment
+            if terms.prepayment_effect != Some(PrepaymentEffect::NoPrepayment) =>
+        {
+            Some(Observation::Prepayment(event.payoff))
+        }
+        _ => None,
+    }
+}
+
+/// Merges the replayed observed events into a schedule sorted by
+/// (calculation time, sequence). The sort is stable, so the schedule's own
+/// order of same-key slots is kept and an observed event follows the
+/// scheduled slots sharing its key.
+///
+/// The observation time is kept as given and the replayed event is reported
+/// at it: an analysis date at `23:59:59` sorts before the next day's `00:00`
+/// events (also after the registry's final sort), while the day count, which
+/// normalises timestamps, accrues it up to that midnight (testbed ad0: the
+/// `AD` at `2013-03-31T23:59:59` precedes the `PR`/`IP` of 2013-04-01 and
+/// carries the full March accrual).
+///
+/// Observations after the last scheduled slot (the maturity) are dropped.
+/// Returns each slot with whether it replays an observed event.
+fn merge_observed<S: ScheduledEvent>(
+    slots: Vec<S>,
+    observed: &[ObservedEvent],
+    terms: &ContractTerms,
+) -> Vec<(S, bool)> {
+    // The schedule ends with the contract (`MD`); later observations
+    // concern no outstanding contract.
+    let end = slots
+        .iter()
+        .map(|slot| normalize_timestamp(slot.calc()))
+        .max();
+    let mut steps: Vec<(S, bool)> = slots.into_iter().map(|slot| (slot, false)).collect();
+    let before = steps.len();
+    steps.extend(
+        observed
+            .iter()
+            .filter(|event| end.is_some_and(|end| normalize_timestamp(event.time) <= end))
+            .filter_map(|event| {
+                observation(event, terms).map(|kind| (S::observed(kind, event.time), true))
+            }),
+    );
+    if steps.len() > before {
+        steps.sort_by_key(|(slot, _)| (slot.calc(), slot.sequence()));
+    }
+    steps
+}
+
+/// `STF_AD` (techspec PAM functions): the period accrual joins `IPAC`; the
+/// payoff is zero. The caller advances `SD`.
+pub(crate) fn apply_analysis(
+    state: &mut ContractState,
+    accrual: Decimal,
+) -> Result<Decimal, EngineError> {
+    state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
+    Ok(Decimal::ZERO)
+}
+
+/// `POF_PP`/`STF_PP` (techspec PAM and LAM functions): the period accrual
+/// joins `IPAC` and the notional falls by the observed amount, role-signed
+/// and capped at the outstanding notional (as the redemptions are); with
+/// `base_tracks_notional` (`IPCB = NT`) the interest calculation base follows
+/// the notional. Returns the role-signed payoff: a lender (`RPA`) receives
+/// the prepayment. The caller advances `SD`.
+pub(crate) fn apply_prepayment(
+    state: &mut ContractState,
+    accrual: Decimal,
+    amount: Decimal,
+    sgn: Decimal,
+    base_tracks_notional: bool,
+) -> Result<Decimal, EngineError> {
+    state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
+    let amount = amount.abs().min(state.notional_principal.abs());
+    let signed = (ck(sgn) * amount).get()?;
+    state.notional_principal = (ck(state.notional_principal) - signed).get()?;
+    if base_tracks_notional {
+        state.interest_calculation_base_amount = state.notional_principal;
+    }
+    Ok(signed)
 }
 
 /// The event loop shared by PAM, LAM, NAM, ANN and LAX.
+///
+/// The `observed_events` the family replays (`AD`, `PP`; see
+/// [`observation`]) are merged into `slots` first, so they pass through the
+/// same status date, purchase and termination filters as scheduled slots.
 ///
 /// The starting state is `progressed()` for a contract already running at
 /// the status date (`IED` before `t0`), otherwise `pre_ied()`. Every slot is
@@ -290,10 +405,12 @@ pub(crate) trait ScheduledEvent: Copy {
 /// contract and every cyclic schedule element before `t0` when terms are
 /// re-issued mid-life with their original cycle anchors (issue #7); applying
 /// them would accrue over a negative period.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn evaluate_schedule<S: ScheduledEvent>(
     ied: NaiveDateTime,
     t0: NaiveDateTime,
     slots: Vec<S>,
+    observed_events: &[ObservedEvent],
     terms: &ContractTerms,
     progressed: impl FnOnce() -> Result<ContractState, EngineError>,
     pre_ied: impl FnOnce() -> Result<ContractState, EngineError>,
@@ -307,7 +424,7 @@ pub(crate) fn evaluate_schedule<S: ScheduledEvent>(
     };
     let mut events = Vec::new();
     let t0 = normalize_timestamp(t0);
-    for slot in slots {
+    for (slot, replayed) in merge_observed(slots, observed_events, terms) {
         if normalize_timestamp(slot.calc()) < t0 {
             continue;
         }
@@ -318,7 +435,11 @@ pub(crate) fn evaluate_schedule<S: ScheduledEvent>(
         }
         events.push(ContractEvent {
             event_type: slot.event_type(),
-            time: normalize_timestamp(emit),
+            time: if replayed {
+                emit
+            } else {
+                normalize_timestamp(emit)
+            },
             payoff,
             currency: terms.currency.clone(),
             state: state.clone(),

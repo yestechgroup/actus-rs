@@ -91,10 +91,7 @@ mod tests {
     }
 
     fn observed(time: &str) -> ObservedEvent {
-        ObservedEvent {
-            time: t(time),
-            event_type: EventType::Monitoring,
-        }
+        ObservedEvent::new(t(time), EventType::Monitoring)
     }
 
     fn terms(role: &str, currency: &str, notional: &str) -> ContractTerms {

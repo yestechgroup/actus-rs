@@ -112,8 +112,8 @@ in-Rust oracle only (`crates/actus-conformance/src/oracle.rs`, `tests/differenti
     and its expected results differ from them only by an `AD` event at
     `2013-03-31T23:59:59`. The case's `eventsObserved` is empty and its `to`
     is `""`, so the upstream runner must have injected the analysis date
-    some other way. The engines report nothing they are not given, so the
-    case fails and stays off the `ad0` gate.
+    some other way. The conformance loader supplies that one analysis date
+    (`cases::MISSING_OBSERVED_INPUTS`), and the case passes (SI-012).
 11. **CEG guarantee14's expected `STD` payoff is truncated.** The testbed
     expects `3508695`, the exposure 3,500,000 plus the pro-rata fee
     80/92 × 10,000 = 8695.65…, with the fraction dropped. The difference of

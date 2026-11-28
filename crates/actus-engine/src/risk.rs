@@ -19,6 +19,31 @@ pub struct ObservedEvent {
     pub time: NaiveDateTime,
     /// Observed event type, e.g. [`EventType::Monitoring`] (`AD`).
     pub event_type: EventType,
+    /// The observed event's payoff `f(e)` (techspec `O^ev`): the unsigned
+    /// amount of an observed prepayment (`PP`), principal redemption (`PR`)
+    /// or principal increase (`PI`). The engines apply the contract role
+    /// sign. Zero for events that carry no amount, such as analysis dates
+    /// (`AD`); the testbed wire field is `value`.
+    pub payoff: Decimal,
+}
+
+impl ObservedEvent {
+    /// An observed event of `event_type` at `time` with a zero payoff.
+    #[must_use]
+    pub fn new(time: NaiveDateTime, event_type: EventType) -> ObservedEvent {
+        ObservedEvent {
+            time,
+            event_type,
+            payoff: Decimal::ZERO,
+        }
+    }
+
+    /// The same observation with the observed payoff `payoff`.
+    #[must_use]
+    pub fn with_payoff(mut self, payoff: Decimal) -> ObservedEvent {
+        self.payoff = payoff;
+        self
+    }
 }
 
 /// An externally observed credit event (`CE`) on a referenced contract.

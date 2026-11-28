@@ -542,8 +542,7 @@ to 1009.88 over a year) and ends the series strictly before its `to`
   before the analysis horizon (`RiskFactorProvider::analysis_horizon`, else
   ten years past the status date).
 - Observed `IP` and `PR` events are unchanged. The techspec also reads an
-  observed `PI` as a principal increase, which the engine does not yet
-  replay; no testbed case observes one.
+  observed `PI` as a principal increase; SI-012 adds its replay.
 
 **Evidence.** CEG 13/14 and UMP 9/9 at the pinned commit `f7a8064`. CEC
 stays 15/15 under the shared credit event matching.
@@ -593,3 +592,61 @@ testbed output: the snapshot is byte-identical before and after, and CAPFL
 stays 4/4. The readings above therefore rest on the techspec rows cited.
 `crates/actus-engine/tests/rate_reset_caps.rs` pins the transition for all
 seven engines.
+
+
+## SI-012: Observed `AD`, `PP` and `PI` events in the loan family
+
+**Section.** PAM schedule (techspec l. 778–794): `t^AD` "with `t_i` a
+custom input", and `t^PP = O^ev(CID, PP, t)` unless `PPEF = 'N'`. PAM
+functions table, `AD` (l. 879) and `PP` (l. 903–912) rows; LAM `PP` row
+(l. 1154–1164, adds `Ipcb = Nt` under `IPCB = NT`), repeated by NAM, ANN
+and LAX; CLM and UMP `AD` "Same as PAM". UMP schedule `PR` row
+(l. 1856): `t^PR = O^ev(CID, i, t0)` with `i ∈ {PR, PI}`.
+
+**Question.** The engines received observed events
+(`RiskFactorProvider::observed_events`) but only CSH, CLM (`XD`) and UMP
+(`PR`, `IP`) read them (#50, #2, #51). Several details are open:
+- what amount an observed `PP` or `PI` carries, and with which sign;
+- whether a `PP` applies when `prepaymentEffect` is absent;
+- where an analysis date at `23:59:59` sorts against the next day's events;
+- what UMP's observed `PI` means.
+
+**Chosen.**
+- **Payoff.** `ObservedEvent::payoff` is the observed event's `f(e)`,
+  unsigned (testbed field `value`, wasm `payoff`). The engines apply the
+  contract role sign, as they do for the terms amounts.
+- **One loop.** `fixed_income::evaluate_schedule` merges the observations
+  into the PAM, LAM, NAM, ANN and LAX schedules at (time, dictionary
+  sequence). Replayed events pass the same status date, purchase and
+  termination filters as scheduled slots, and observations after the
+  maturity are dropped.
+- **`AD`.** The period accrual on the engine's accrual base (`Nt` for PAM,
+  `Ipcb` for the amortisers) folds into `IPAC`. The payoff is zero. The
+  same applies in CLM up to the maturity or call notice, and in UMP.
+- **`PP`.** The accrual folds into `IPAC`, and `Nt` falls by `sgn × f(e)`,
+  capped at the outstanding notional (as the redemptions are). Under
+  `IPCB = NT`, `Ipcb` follows `Nt`. The payoff is `sgn × f(e)`, so a lender
+  receives the prepayment. A `PP` applies unless `prepaymentEffect = N`:
+  the techspec makes `t^PP` undefined only for `N`, and most terms leave
+  the attribute out. Penalties (`PY`) and a `PRNXT` recalculation under
+  `PPEF = A` are not modelled.
+- **UMP `PI`.** A principal increase, the token SI-005 attests for the LAX
+  `INC` segments. The accrual folds into `IPAC`, `Nt` rises by
+  `sgn × f(e)` and the payoff is `−sgn × f(e)`. Observed `IP` events keep
+  paying out the accrual (SI-010), and observed `PR` events keep
+  redeeming `PRNXT`.
+- **Time.** An observation keeps its time as given. An analysis date at
+  `23:59:59` sorts before the next day's `00:00` events and is reported at
+  `23:59:59`. The day count normalises it, so it accrues up to midnight.
+  The conformance comparator normalises reported times before matching,
+  as it already does for expected ones.
+
+**Evidence.** Testbed `ad0` (`ann01`) expects an `AD` at
+`2013-03-31T23:59:59` with `accruedInterest` 28.4857…, the full March
+accrual on `Nt` 4192.464…, ordered before the 2013-04-01 `PR` and `IP`.
+Its `eventsObserved` is empty (vendor README known quirk 10), so the
+harness supplies that one analysis date. With it, ad0 passes 1/1, and
+flipping the order (normalising the reported time) fails it at event 5. No
+testbed observes `PP` or `PI`;
+`crates/actus-engine/tests/observed_events.rs` pins those rows by hand. CSH
+stays 4/4, CLM 15/15 and UMP 9/9.

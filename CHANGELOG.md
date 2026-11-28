@@ -39,7 +39,7 @@ Everything since the crates were imported from `onboarding-os`.
     (`tests/never_panics.rs`).
   - A contract-role-sign property test (`tests/properties.rs`).
 - `EngineError::Arithmetic` for decimal overflow and division by zero.
-- `docs/spec-interpretations.md` (SI-001 to SI-010).
+- `docs/spec-interpretations.md` (SI-001 to SI-012).
 - The v1.0 roadmap (`ROADMAP.md`), plus `CONTRIBUTING.md` and `SECURITY.md`.
 - The 11 remaining official testbeds of the pinned `actus-tests` commit
   (STK, COM, FXOUT, SWPPV, CAPFL, OPTNS, FUTUR, CEG, UMP, LAX and the ANN
@@ -65,9 +65,21 @@ Everything since the crates were imported from `onboarding-os`.
   per-contract-type event order `EngineRegistry` uses. OPTNS and FUTUR keep
   the dictionary rank of `XD`.
 - `ContractTerms::nominal_interest_rate2` (`nominalInterestRate2`, `IPNR2`).
+- Observed events in the loan family (SI-012). PAM, LAM, NAM, ANN and LAX
+  replay observed analysis dates (`AD`) and principal prepayments (`PP`,
+  unless `prepaymentEffect = N`) through the shared event loop. CLM
+  replays `AD`, and UMP replays `AD`, `PP` and principal increases (`PI`).
+  The conformance loader supplies ad0's missing analysis date, so ad0 passes
+  (#50, #2, #51).
 
 ### Changed
 
+- `ObservedEvent` gains a `payoff` field, the observed amount (breaking for
+  struct literals; use `ObservedEvent::new(..).with_payoff(..)`). The
+  conformance `eventsObserved` times are kept as given rather than
+  normalised.
+- UMP reads an observed `PI` as a principal increase, not an interest
+  payment (#51).
 - Licensed under MIT (root `LICENSE`).
 - Shared fixed-income helpers and the fixed-income event loop moved into
   `actus-engine::fixed_income`.
