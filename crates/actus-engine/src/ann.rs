@@ -682,13 +682,24 @@ impl Context {
             Kind::PenaltyPayment => {
                 fixed_income::apply_penalty(state, accrual, yf, self.sgn, terms, risk, slot.calc)?
             }
-            Kind::PrincipalPrepayment(amount) => fixed_income::apply_prepayment(
-                state,
-                accrual,
-                amount,
-                self.sgn,
-                self.base_tracks_notional,
-            )?,
+            Kind::PrincipalPrepayment(amount) => {
+                let payoff = fixed_income::apply_prepayment(
+                    state,
+                    accrual,
+                    amount,
+                    self.sgn,
+                    self.base_tracks_notional,
+                )?;
+                // `prepaymentEffect = A` (SI-014): the annuity is dimensioned
+                // anew over the remaining schedule, as at a `PRF` fixing.
+                if fixed_income::reduces_redemption(terms)
+                    && self.redemption_times.iter().any(|time| *time > slot.calc)
+                {
+                    state.next_principal_redemption_payment =
+                        self.recalculate_annuity(state, terms, slot.calc)?;
+                }
+                payoff
+            }
             Kind::Maturity => {
                 let payoff = (ck(state.notional_scaling_multiplier) * state.notional_principal
                     + ck(state.interest_scaling_multiplier) * state.accrued_interest

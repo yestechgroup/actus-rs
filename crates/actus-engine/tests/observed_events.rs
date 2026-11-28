@@ -1,7 +1,8 @@
 //! Observed events in the loan family (SI-012): analysis dates (`AD`, #50),
 //! principal prepayments (`PP`, #2) and the UMP principal increase (`PI`,
 //! #51), all supplied through `RiskFactorProvider::observed_events`, and the
-//! penalty payment (`PY`, #3, SI-013) a prepayment triggers.
+//! penalty payment (`PY`, #3, SI-013) a prepayment triggers, and the
+//! redemption reduction under `prepaymentEffect = A` (#64, SI-014).
 //!
 //! No official testbed carries an observed `PP` or `PI`, and only `ad0`
 //! carries an `AD` for a fixed-income type, so these cases pin the techspec
@@ -480,5 +481,125 @@ fn an_absent_penalty_rate_pays_nothing() {
         let events = run(&raw, &prepayment(dec!(200)));
         let py = only(&events, EventType::PenalytPayment, ct);
         assert_eq!(py.payoff, Decimal::ZERO, "{ct}");
+    }
+}
+
+/// Terms with `prepaymentEffect = effect`.
+fn with_effect(ct: &str, effect: &str) -> Value {
+    let mut raw = contract(ct);
+    raw["prepaymentEffect"] = json!(effect);
+    raw
+}
+
+fn redemptions(events: &[ContractEvent]) -> Vec<Decimal> {
+    events
+        .iter()
+        .filter(|e| e.event_type == EventType::PrincipalRedemption)
+        .map(|e| e.payoff)
+        .collect()
+}
+
+/// `prepaymentEffect = A` (SI-014, #64): LAM and LAX scale the remaining
+/// redemptions by `Nt⁺ / Nt⁻` and keep the maturity; under `M` (and
+/// without the attribute) `Prnxt` holds and the amortisation runs ahead.
+#[test]
+fn reducing_prepayments_scale_the_remaining_linear_redemptions() {
+    for ct in ["LAM", "LAX"] {
+        let reduced = run(&with_effect(ct, "A"), &prepayment(dec!(200)));
+        let pp = only(&reduced, EventType::PrincipalPrepayment, ct);
+        assert_eq!(pp.state.next_principal_redemption_payment, dec!(80), "{ct}");
+        assert_eq!(redemptions(&reduced), vec![dec!(80); 3], "{ct}");
+        let md = only(&reduced, EventType::Maturity, ct);
+        assert_eq!(md.time, t("2014-01-01T00:00:00"), "{ct}");
+        assert_eq!(md.payoff, dec!(560), "{ct}");
+
+        for kept in [with_effect(ct, "M"), contract(ct)] {
+            let events = run(&kept, &prepayment(dec!(200)));
+            assert_eq!(redemptions(&events), vec![dec!(100); 3], "{ct} M");
+            assert_eq!(
+                only(&events, EventType::Maturity, ct).payoff,
+                dec!(500),
+                "{ct} M"
+            );
+        }
+
+        // The borrower's mirror image.
+        let mut mirror = with_effect(ct, "A");
+        mirror["contractRole"] = json!("RPL");
+        let events = run(&mirror, &prepayment(dec!(200)));
+        assert_eq!(redemptions(&events), vec![dec!(-80); 3], "{ct} RPL");
+    }
+}
+
+/// NAM: the total payment `Prnxt` (redemption plus interest) scales by the
+/// same ratio, keeping its role sign.
+#[test]
+fn reducing_prepayments_scale_the_nam_payment() {
+    let reduced = run(&with_effect("NAM", "A"), &prepayment(dec!(200)));
+    let pp = only(&reduced, EventType::PrincipalPrepayment, "NAM");
+    assert_eq!(pp.state.next_principal_redemption_payment, dec!(80));
+    let first = at(
+        &reduced,
+        EventType::PrincipalRedemption,
+        "2013-04-01T00:00:00",
+        "NAM",
+    );
+    let interest = accrual(dec!(1000), 45) + accrual(dec!(800), 45);
+    assert_close(first.payoff, dec!(80) - interest, "NAM PR");
+
+    let kept = run(&with_effect("NAM", "M"), &prepayment(dec!(200)));
+    let pp = only(&kept, EventType::PrincipalPrepayment, "NAM M");
+    assert_eq!(pp.state.next_principal_redemption_payment, dec!(100));
+
+    let mut mirror = with_effect("NAM", "A");
+    mirror["contractRole"] = json!("RPL");
+    let events = run(&mirror, &prepayment(dec!(200)));
+    let pp = only(&events, EventType::PrincipalPrepayment, "NAM RPL");
+    assert_eq!(pp.state.next_principal_redemption_payment, dec!(-80));
+}
+
+/// ANN: the annuity is dimensioned anew over the remaining schedule at the
+/// prepayment, as at a `PRF` fixing, so the payments are level up to the
+/// unchanged maturity: the last interest plus the final redemption equal
+/// the recalculated `Prnxt`.
+#[test]
+fn reducing_prepayments_recalculate_the_annuity() {
+    let reduced = run(&with_effect("ANN", "A"), &prepayment(dec!(200)));
+    let pp = only(&reduced, EventType::PrincipalPrepayment, "ANN");
+    let annuity = pp.state.next_principal_redemption_payment;
+    assert_ne!(annuity, dec!(100));
+    let md = only(&reduced, EventType::Maturity, "ANN");
+    assert_eq!(md.time, t("2014-01-01T00:00:00"));
+    let last_ip = at(
+        &reduced,
+        EventType::InterestPayment,
+        "2014-01-01T00:00:00",
+        "ANN",
+    );
+    assert_close(md.payoff + last_ip.payoff, annuity, "ANN level payment");
+    for pr in reduced
+        .iter()
+        .filter(|e| e.event_type == EventType::PrincipalRedemption)
+    {
+        assert_eq!(pr.state.next_principal_redemption_payment, annuity);
+    }
+
+    // Under `M` the carried `PRNXT` of 100 holds.
+    let kept = run(&with_effect("ANN", "M"), &prepayment(dec!(200)));
+    let pp = only(&kept, EventType::PrincipalPrepayment, "ANN M");
+    assert_eq!(pp.state.next_principal_redemption_payment, dec!(100));
+}
+
+/// A prepayment at the maturity leaves no schedule to re-dimension.
+#[test]
+fn a_reducing_prepayment_at_maturity_is_not_an_error() {
+    let at_maturity = [observed(
+        "2014-01-01T00:00:00",
+        EventType::PrincipalPrepayment,
+        dec!(100),
+    )];
+    for ct in ["LAM", "NAM", "ANN", "LAX"] {
+        let events = run(&with_effect(ct, "A"), &at_maturity);
+        only(&events, EventType::PrincipalPrepayment, ct);
     }
 }

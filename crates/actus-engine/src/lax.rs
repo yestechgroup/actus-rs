@@ -44,6 +44,8 @@
 //! inference, the IPCB and SC series, PRD/TD handling, same-timestamp
 //! sequencing, progressed contracts) mirrors the LAM implementation.
 
+use std::cell::Cell;
+
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 
@@ -243,6 +245,9 @@ struct Context {
     rate_array: Option<(Vec<NaiveDateTime>, Vec<Cycle>)>,
     payments: Option<Vec<Decimal>>,
     increase_decrease: Option<Vec<ArrayIncDec>>,
+    /// The product of the prepayment ratios so far under
+    /// `prepaymentEffect = A` (SI-014); scales the `ARPRNXT` redemptions.
+    prepaid: Cell<Decimal>,
 }
 
 impl Context {
@@ -383,6 +388,7 @@ impl Context {
             rate_array,
             payments: terms.array_next_principal_redemption_payment.clone(),
             increase_decrease: terms.array_increase_decrease.clone(),
+            prepaid: Cell::new(Decimal::ONE),
         })
     }
 
@@ -650,6 +656,21 @@ impl Context {
         }
     }
 
+    /// The redemption a `DEC` segment pays: the scheduled amount, scaled by
+    /// the prepayment ratios under `prepaymentEffect = A` (SI-014). The
+    /// carried `PRNXT` fallback is scaled in the state at the prepayment.
+    fn prepaid_redemption(
+        &self,
+        segment: usize,
+        state: &ContractState,
+    ) -> Result<Decimal, EngineError> {
+        let scheduled = self.scheduled_redemption(segment, state);
+        match &self.payments {
+            Some(payments) if !payments.is_empty() => (ck(scheduled) * self.prepaid.get()).get(),
+            _ => Ok(scheduled),
+        }
+    }
+
     /// Whether a segment increases the notional (`ARINCDEC[segment] = INC`);
     /// segments default to `DEC` when the attribute is absent.
     fn segment_increases(&self, segment: usize) -> bool {
@@ -718,7 +739,7 @@ impl Context {
                 // `DEC` segments (and scalar schedules): ordinary linear
                 // redemption, capped at the remaining notional (lam25).
                 state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
-                let scheduled = self.scheduled_redemption(slot.segment, state);
+                let scheduled = self.prepaid_redemption(slot.segment, state)?;
                 let redemption = scheduled.min(state.notional_principal.abs());
                 state.notional_principal =
                     (ck(state.notional_principal) - ck(self.sgn) * redemption).get()?;
@@ -876,13 +897,19 @@ impl Context {
             Kind::PenaltyPayment => {
                 fixed_income::apply_penalty(state, accrual, yf, self.sgn, terms, risk, slot.calc)?
             }
-            Kind::PrincipalPrepayment(amount) => fixed_income::apply_prepayment(
-                state,
-                accrual,
-                amount,
-                self.sgn,
-                self.base_tracks_notional,
-            )?,
+            Kind::PrincipalPrepayment(amount) => {
+                let before = state.notional_principal;
+                let payoff = fixed_income::apply_prepayment(
+                    state,
+                    accrual,
+                    amount,
+                    self.sgn,
+                    self.base_tracks_notional,
+                )?;
+                let ratio = fixed_income::rescale_redemption(state, before, terms)?;
+                self.prepaid.set((ck(self.prepaid.get()) * ratio).get()?);
+                payoff
+            }
             Kind::Maturity => {
                 let payoff = (ck(state.notional_scaling_multiplier) * state.notional_principal
                     + ck(state.interest_scaling_multiplier) * state.accrued_interest
