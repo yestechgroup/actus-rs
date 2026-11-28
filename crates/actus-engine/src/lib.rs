@@ -31,6 +31,7 @@
 // Every Decimal and integer operation in library code must be checked:
 // untrusted terms must produce an EngineError, never a panic (see `num`).
 #![cfg_attr(not(test), deny(clippy::arithmetic_side_effects))]
+pub(crate) mod amortizer;
 pub mod ann;
 pub mod capfl;
 pub mod cec;
