@@ -271,6 +271,8 @@ pub(crate) trait ScheduledEvent: Copy {
     fn sequence(&self) -> u8;
     /// The emission (reported) time.
     fn emit(&self) -> NaiveDateTime;
+    /// The calculation time (the accrual end of the state transition).
+    fn calc(&self) -> NaiveDateTime;
 }
 
 /// The event loop shared by PAM, LAM, NAM, ANN and LAX.
@@ -280,8 +282,14 @@ pub(crate) trait ScheduledEvent: Copy {
 /// then applied in schedule order through `apply` (the engine's state
 /// transition and payoff functions), and the events that are observable are
 /// reported: emitted at or after `IED`, after the status date, and inside
-/// the purchase/termination window. For a progressed contract the `IED`
-/// slot is skipped entirely, since its state already holds the `t0` values.
+/// the purchase/termination window.
+///
+/// Slots whose calculation time precedes the status date are skipped
+/// entirely: the starting state already holds the `t0` values, so those
+/// transitions are history. This covers the `IED` slot of a progressed
+/// contract and every cyclic schedule element before `t0` when terms are
+/// re-issued mid-life with their original cycle anchors (issue #7); applying
+/// them would accrue over a negative period.
 pub(crate) fn evaluate_schedule<S: ScheduledEvent>(
     ied: NaiveDateTime,
     t0: NaiveDateTime,
@@ -298,8 +306,9 @@ pub(crate) fn evaluate_schedule<S: ScheduledEvent>(
         pre_ied()?
     };
     let mut events = Vec::new();
+    let t0 = normalize_timestamp(t0);
     for slot in slots {
-        if is_progressed && slot.event_type() == EventType::InitialExchange {
+        if normalize_timestamp(slot.calc()) < t0 {
             continue;
         }
         let payoff = apply(&mut state, slot)?;

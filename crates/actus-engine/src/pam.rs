@@ -76,6 +76,10 @@ impl ScheduledEvent for Slot {
     fn emit(&self) -> NaiveDateTime {
         self.emit
     }
+
+    fn calc(&self) -> NaiveDateTime {
+        self.calc
+    }
 }
 
 impl Slot {
@@ -750,5 +754,32 @@ mod tests {
             .expect("first IP after purchase");
         assert_eq!(ip.time, t("2013-07-01T00:00:00"));
         assert_close(ip.payoff, dec!(91) / dec!(365) * dec!(0.05) * dec!(1000));
+    }
+
+    #[test]
+    fn progressed_terms_with_original_anchors_start_at_the_status_date() {
+        // Re-issued mid-life with only `statusDate` moved (issue #7): the
+        // quarterly IP points before the status date are history.
+        let terms = terms(json!({
+            "contractType": "PAM",
+            "contractRole": "RPA",
+            "statusDate": "2013-05-15T00:00:00",
+            "initialExchangeDate": "2013-01-01T00:00:00",
+            "maturityDate": "2014-01-01T00:00:00",
+            "notionalPrincipal": "1000",
+            "nominalInterestRate": "0.05",
+            "cycleAnchorDateOfInterestPayment": "2013-04-01T00:00:00",
+            "cycleOfInterestPayment": "P3ML0",
+            "dayCountConvention": "A365"
+        }));
+        let events = PamEngine.evaluate(&terms, &risk()).expect("events");
+        let ip = events.first().expect("first event");
+        assert_eq!(ip.event_type, EventType::InterestPayment);
+        assert_eq!(ip.time, t("2013-07-01T00:00:00"));
+        assert_close(ip.payoff, dec!(91) / dec!(365) * dec!(0.05) * dec!(1000));
+        assert_eq!(
+            events.last().expect("maturity").event_type,
+            EventType::Maturity
+        );
     }
 }
