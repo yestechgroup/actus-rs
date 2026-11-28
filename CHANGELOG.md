@@ -39,7 +39,7 @@ Everything since the crates were imported from `onboarding-os`.
     (`tests/never_panics.rs`).
   - A contract-role-sign property test (`tests/properties.rs`).
 - `EngineError::Arithmetic` for decimal overflow and division by zero.
-- `docs/spec-interpretations.md` (SI-001 to SI-012).
+- `docs/spec-interpretations.md` (SI-001 to SI-015).
 - The v1.0 roadmap (`ROADMAP.md`), plus `CONTRIBUTING.md` and `SECURITY.md`.
 - The 11 remaining official testbeds of the pinned `actus-tests` commit
   (STK, COM, FXOUT, SWPPV, CAPFL, OPTNS, FUTUR, CEG, UMP, LAX and the ANN
@@ -79,8 +79,26 @@ Everything since the crates were imported from `onboarding-os`.
   and LAX scale the remaining redemptions by the notional ratio, and ANN
   recalculates its annuity, so the maturity holds. `M` keeps the
   redemption amount and shortens the amortisation, as before (#64).
+- Contract performance in the loan family (SI-015). PAM, LAM, NAM, ANN,
+  LAX and UMP react to observed credit events that name their
+  `contractID`.
+  - Each change of performance (`PF`, `DL`, `DQ`, `DF`) is a `CE` event:
+    the payoff is zero and the accrual folds into `IPAC`.
+  - `gracePeriod` escalates a delayed contract to `DQ`, and
+    `delinquencyPeriod` escalates a delayed or delinquent one to `DF`. Both
+    run from the non-performing date.
+  - `DL` and `DQ` leave the payoffs unchanged.
+  - `DF` stops the schedule at the `CE`, whose state holds the exposure at
+    default.
+  - A contract whose terms are already `DF` reports no events (#4).
+- `ContractPerformance` implements `Default` (`PF`).
 
 ### Changed
+
+- `ContractState` gains the states `contract_performance` (`PRF`) and
+  `non_performing_date` (`NPD`), initialised from the terms (breaking for
+  struct literals). The wasm `EventDto` carries them as
+  `contractPerformance` and `nonPerformingDate` (#4).
 
 - `ObservedEvent` gains a `payoff` field, the observed amount (breaking for
   struct literals; use `ObservedEvent::new(..).with_payoff(..)`). The

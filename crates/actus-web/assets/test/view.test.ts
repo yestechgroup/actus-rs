@@ -31,6 +31,8 @@ function event(eventDate: string, eventType: string, payoff: string, notional = 
     notionalPrincipal: notional,
     nominalInterestRate: '0.05',
     accruedInterest: '0',
+    contractPerformance: 'PF',
+    nonPerformingDate: null,
   };
 }
 

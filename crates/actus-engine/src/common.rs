@@ -2,13 +2,13 @@
 //! the PAM implementation; the LAM and NAM implementations reuse them
 //! unchanged).
 
-use chrono::NaiveDateTime;
+use chrono::{Duration, NaiveDateTime};
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 
 use actus_model::{
-    BusinessDayConvention, Calendar, ContractRole, ContractTerms, Cycle, EndOfMonthConvention,
-    InterestCalculationBase,
+    BusinessDayConvention, Calendar, ContractRole, ContractTerms, Cycle, CyclePeriod, CycleStub,
+    EndOfMonthConvention, InterestCalculationBase,
 };
 
 use crate::num::ck;
@@ -402,5 +402,52 @@ pub(crate) fn rolls_before(
                  {MAX_SCHEDULE_ROLLS} schedule elements"
             )));
         }
+    }
+}
+
+/// Adds an ISO 8601 period term (`PnD`, `PnW`, `PnM`, `PnY`) to `time`: the
+/// CLM notice period `XDN` and the grace and delinquency periods `GRP` and
+/// `DQP` (SI-015). `attribute` names the term in errors.
+///
+/// Day and week periods shift by whole days (the CLM testbed uses `P0D` and
+/// `P31D`); month and year periods roll one cycle step with the End Of Month
+/// Shift Convention of the terms.
+pub(crate) fn add_period(
+    time: NaiveDateTime,
+    raw: &str,
+    terms: &ContractTerms,
+    attribute: &str,
+) -> Result<NaiveDateTime, EngineError> {
+    let invalid = || EngineError::InvalidTransition(format!("invalid {attribute}: {raw}"));
+    let overflow = || EngineError::InvalidTransition(format!("{attribute} overflow"));
+    let upper = raw.trim().to_ascii_uppercase();
+    let body = upper.strip_prefix('P').ok_or_else(invalid)?;
+    let digits: String = body.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let period = &body[digits.len()..];
+    let n: i64 = digits.parse().map_err(|_| invalid())?;
+    match period {
+        "D" => time
+            .checked_add_signed(Duration::days(n))
+            .ok_or_else(overflow),
+        "W" => time
+            .checked_add_signed(Duration::weeks(n))
+            .ok_or_else(overflow),
+        "M" | "Y" => {
+            let cycle_period = if period == "M" {
+                CyclePeriod::Month
+            } else {
+                CyclePeriod::Year
+            };
+            let steps = u32::try_from(n.max(1)).map_err(|_| overflow())?;
+            let cycle = Cycle::new(steps, cycle_period, CycleStub::Short, 0)
+                .map_err(|e| EngineError::InvalidTransition(e.to_string()))?;
+            let eomc = terms
+                .end_of_month_convention
+                .unwrap_or(EndOfMonthConvention::Sd);
+            Ok(cycle_step(time, 1, &cycle, eomc)?)
+        }
+        _ => Err(EngineError::InvalidTransition(format!(
+            "invalid {attribute} period: {raw}"
+        ))),
     }
 }

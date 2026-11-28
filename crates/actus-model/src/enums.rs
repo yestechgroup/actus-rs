@@ -391,8 +391,9 @@ actus_enum! {
 actus_enum! {
     /// ACTUS state variable `PRF` — Contract Performance (states dictionary
     /// `contractPerformance`). Lifetime credit state of a contract, carried
-    /// by externally observed credit events (`CE`) that trigger credit
-    /// enhancement contracts (CEC/CEG).
+    /// by externally observed credit events (`CE`). They trigger the credit
+    /// enhancement contracts (CEC/CEG) and move the loan family's `Prf`
+    /// state (SI-015).
     pub enum ContractPerformance {
         /// `PF` — contract performs according to its terms.
         Performant => "PF",
@@ -406,6 +407,13 @@ actus_enum! {
         Matured => "MA",
         /// `TE` — contract terminated.
         Terminated => "TE",
+    }
+}
+
+/// The dictionary default of the Contract Performance state: `PF`.
+impl Default for ContractPerformance {
+    fn default() -> ContractPerformance {
+        ContractPerformance::Performant
     }
 }
 

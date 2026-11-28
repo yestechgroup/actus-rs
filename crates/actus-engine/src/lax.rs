@@ -64,7 +64,8 @@ use crate::engine::ContractEngine;
 use crate::event::ContractEvent;
 use crate::fixed_income::{
     self, interest_calculation_base_schedule, interest_schedule, rate_reset_schedule,
-    scaling_index_schedule, Conventions, Observation, RateReset, ScheduledEvent, Timing,
+    scaling_index_schedule, Conventions, Observation, ObservedKind, RateReset, ScheduledEvent,
+    Timing,
 };
 use crate::num::ck;
 use crate::risk::RiskFactorProvider;
@@ -105,11 +106,7 @@ impl ScheduledEvent for Slot {
     }
 
     fn observed(observation: Observation, time: NaiveDateTime) -> Slot {
-        let kind = match observation {
-            Observation::Analysis => Kind::Monitoring,
-            Observation::Prepayment(amount) => Kind::PrincipalPrepayment(amount),
-            Observation::Penalty => Kind::PenaltyPayment,
-        };
+        let kind = Kind::from_observation(observation);
         Slot {
             kind,
             calc: time,
@@ -163,7 +160,18 @@ enum Kind {
     Monitoring,
     PrincipalPrepayment(Decimal),
     PenaltyPayment,
+    CreditEvent,
     Maturity,
+}
+
+impl ObservedKind for Kind {
+    const MONITORING: Kind = Kind::Monitoring;
+    const PENALTY_PAYMENT: Kind = Kind::PenaltyPayment;
+    const CREDIT_EVENT: Kind = Kind::CreditEvent;
+
+    fn principal_prepayment(amount: Decimal) -> Kind {
+        Kind::PrincipalPrepayment(amount)
+    }
 }
 
 impl Kind {
@@ -185,6 +193,7 @@ impl Kind {
             Kind::Monitoring => EventType::Monitoring,
             Kind::PrincipalPrepayment(_) => EventType::PrincipalPrepayment,
             Kind::PenaltyPayment => EventType::PenalytPayment,
+            Kind::CreditEvent => EventType::CreditEvent,
             Kind::Maturity => EventType::Maturity,
         }
     }
@@ -218,7 +227,7 @@ impl ContractEngine for LaxEngine {
             ctx.ied,
             ctx.t0,
             ctx.schedule(terms)?,
-            &risk.observed_events(),
+            risk,
             terms,
             || progressed_initial(&ctx, terms),
             || initial_state(&ctx, terms),
@@ -872,7 +881,7 @@ impl Context {
                 state.contract_status = ContractStatus::Terminated;
                 payoff
             }
-            Kind::Monitoring => fixed_income::apply_analysis(state, accrual)?,
+            Kind::Monitoring | Kind::CreditEvent => fixed_income::apply_analysis(state, accrual)?,
             Kind::PenaltyPayment => {
                 fixed_income::apply_penalty(state, accrual, yf, self.sgn, terms, risk, slot.calc)?
             }

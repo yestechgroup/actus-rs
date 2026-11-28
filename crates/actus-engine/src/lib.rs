@@ -53,6 +53,7 @@ pub mod nam;
 pub(crate) mod num;
 pub mod optns;
 pub mod pam;
+pub(crate) mod performance;
 pub mod risk;
 pub mod schedule;
 pub mod state;
