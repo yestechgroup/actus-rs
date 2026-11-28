@@ -98,6 +98,10 @@ impl ScheduledEvent for Slot {
     fn emit(&self) -> NaiveDateTime {
         self.emit
     }
+
+    fn calc(&self) -> NaiveDateTime {
+        self.calc
+    }
 }
 
 impl Slot {

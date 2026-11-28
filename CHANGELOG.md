@@ -100,6 +100,13 @@ Everything since the crates were imported from `onboarding-os`.
   now return errors.
 - A carried `accruedInterest` is role-signed in PAM, LAM and LAX (#27).
 - PAM no longer reports events that precede the purchase at its date (#28).
+- PAM, LAM, NAM, ANN and LAX evaluate progressed terms (a `statusDate`
+  after `IED` with the original cycle anchors) instead of failing with
+  `InvalidDayCountRange`: schedule slots before the status date are skipped
+  (#7).
+- LAM caps the `PR` payoff at the remaining notional, as LAX, NAM and ANN
+  do, so a carried `nextPrincipalRedemptionPayment` above the outstanding
+  notional no longer over-redeems (#8).
 - Null elements in decimal array attributes are rejected instead of being
   dropped (#26).
 - Calendar events were invisible in browsers outside UTC, plus two other view

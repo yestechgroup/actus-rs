@@ -107,6 +107,10 @@ impl ScheduledEvent for Slot {
     fn emit(&self) -> NaiveDateTime {
         self.emit
     }
+
+    fn calc(&self) -> NaiveDateTime {
+        self.calc
+    }
 }
 
 impl Slot {
@@ -447,7 +451,13 @@ impl Context {
             }
             Kind::PrincipalRedemption => {
                 state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
-                let redemption = state.next_principal_redemption_payment;
+                // A carried `PRNXT` can exceed what is outstanding (terms
+                // re-issued after a partial prepayment, issue #8): the
+                // redemption is capped at the remaining notional, as in
+                // LAX, NAM and ANN.
+                let redemption = state
+                    .next_principal_redemption_payment
+                    .min(state.notional_principal.abs());
                 state.notional_principal =
                     (ck(state.notional_principal) - ck(self.sgn) * redemption).get()?;
                 if self.base_tracks_notional {
@@ -1013,5 +1023,87 @@ mod tests {
             ip.payoff,
             dec!(-10) + dec!(90) / dec!(365) * dec!(0.05) * dec!(-1000),
         );
+    }
+
+    /// A LAM re-issued mid-life (`statusDate` after `IED`, every cycle
+    /// anchor left at its original date): the naive progression workflow.
+    fn progressed_lam(extra: serde_json::Value) -> ContractTerms {
+        let mut raw = json!({
+            "contractType": "LAM",
+            "contractRole": "RPA",
+            "statusDate": "2013-06-15T00:00:00",
+            "initialExchangeDate": "2013-01-01T00:00:00",
+            "maturityDate": "2013-11-01T00:00:00",
+            "notionalPrincipal": "3000",
+            "nominalInterestRate": "0.08",
+            "cycleAnchorDateOfPrincipalRedemption": "2013-02-01T00:00:00",
+            "cycleOfPrincipalRedemption": "P1ML0",
+            "nextPrincipalRedemptionPayment": "500",
+            "cycleAnchorDateOfInterestPayment": "2013-02-01T00:00:00",
+            "cycleOfInterestPayment": "P1ML0",
+            "dayCountConvention": "A365",
+            "interestCalculationBase": "NT"
+        });
+        if let (Some(base), Some(extra)) = (raw.as_object_mut(), extra.as_object()) {
+            base.extend(extra.clone());
+        }
+        terms(raw)
+    }
+
+    #[test]
+    fn progressed_terms_skip_schedule_slots_before_the_status_date() {
+        let terms = progressed_lam(json!({}));
+        let events = LamEngine
+            .evaluate(&terms, &StateProvider::new())
+            .expect("events");
+        let first = events.first().expect("first event");
+        assert!(first.time > t("2013-06-15T00:00:00"));
+        let pr = events
+            .iter()
+            .find(|e| e.event_type == EventType::PrincipalRedemption)
+            .expect("first PR");
+        assert_eq!(pr.time, t("2013-07-01T00:00:00"));
+        assert_eq!(pr.payoff, Decimal::from(500));
+        assert_eq!(pr.state.notional_principal, Decimal::from(2500));
+        // The accrual since the last interest payment (2013-06-01), on the
+        // carried notional.
+        let ip = events
+            .iter()
+            .find(|e| e.event_type == EventType::InterestPayment)
+            .expect("first IP");
+        assert_close(ip.payoff, dec!(30) / dec!(365) * dec!(0.08) * dec!(3000));
+        let maturity = events.last().expect("maturity");
+        assert_eq!(maturity.event_type, EventType::Maturity);
+        assert_eq!(maturity.time, t("2013-11-01T00:00:00"));
+        assert_eq!(maturity.state.notional_principal, Decimal::ZERO);
+    }
+
+    #[test]
+    fn principal_redemption_never_exceeds_the_remaining_notional() {
+        // A partial prepayment re-issued with the pre-prepayment PRNXT
+        // carried verbatim: 700 outstanding against a PRNXT of 1000.
+        let terms = progressed_lam(json!({
+            "notionalPrincipal": "700",
+            "nextPrincipalRedemptionPayment": "1000"
+        }));
+        let events = LamEngine
+            .evaluate(&terms, &StateProvider::new())
+            .expect("events");
+        let prs: Vec<_> = events
+            .iter()
+            .filter(|e| e.event_type == EventType::PrincipalRedemption)
+            .collect();
+        let first = prs.first().expect("first PR");
+        assert_eq!(first.payoff, Decimal::from(700));
+        assert_eq!(first.state.notional_principal, Decimal::ZERO);
+        for pr in &prs[1..] {
+            assert_eq!(pr.payoff, Decimal::ZERO);
+            assert_eq!(pr.state.notional_principal, Decimal::ZERO);
+        }
+        let maturity = events.last().expect("maturity");
+        assert_eq!(maturity.state.notional_principal, Decimal::ZERO);
+        for event in &events {
+            assert!(event.state.notional_principal >= Decimal::ZERO);
+        }
     }
 }
