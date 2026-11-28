@@ -180,9 +180,8 @@ pub struct WireObservedEvent {
     pub event_type: String,
     /// Observation time, `YYYY-MM-DDTHH:MM:SS` (a bare date is accepted).
     pub time: String,
-    /// Observed payoff (informational for the current engines; the
-    /// provider interface carries the observation, engines consume the
-    /// parts they need).
+    /// Observed payoff `f(e)`: the unsigned amount of an observed `PP`,
+    /// `PR` or `PI` (the engines apply the role sign). Absent means zero.
     #[serde(default)]
     pub payoff: Option<WireDecimal>,
 }
@@ -262,7 +261,8 @@ impl ScenarioProvider {
             })?;
             let time = parse_scenario_timestamp(&event.time)
                 .map_err(|e| format!("observedEvents {}: {e}", event.event_type))?;
-            observed_events.push(ObservedEvent { time, event_type });
+            let payoff = event.payoff.as_ref().map_or(Decimal::ZERO, |p| p.0);
+            observed_events.push(ObservedEvent::new(time, event_type).with_payoff(payoff));
         }
         let mut credit_events = Vec::new();
         for event in &scenario.credit_events {

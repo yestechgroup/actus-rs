@@ -9,6 +9,7 @@
 
 use rust_decimal::Decimal;
 
+use actus_engine::daycount::normalize_timestamp;
 use actus_engine::ContractEvent;
 
 use crate::cases::ExpectedEvent;
@@ -85,7 +86,9 @@ pub fn compare(
             continue;
         }
         let label = format!("{label} {} at {}", a.event_type, a.time);
-        if a.time != e.event_date {
+        // Expected times are normalised on load; an observed analysis date
+        // is reported at its `23:59:59` observation time (SI-012).
+        if normalize_timestamp(a.time) != e.event_date {
             report.failures.push(format!(
                 "{label}: time expected {}, actual {}",
                 e.event_date, a.time

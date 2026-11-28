@@ -71,7 +71,7 @@ use crate::engine::ContractEngine;
 use crate::event::ContractEvent;
 use crate::fixed_income::{
     self, interest_calculation_base_schedule, interest_schedule, principal_redemption_schedule,
-    rate_reset_schedule, Conventions, RateReset, ScheduledEvent, Timing,
+    rate_reset_schedule, Conventions, Observation, RateReset, ScheduledEvent, Timing,
 };
 use crate::num::ck;
 use crate::risk::RiskFactorProvider;
@@ -108,6 +108,18 @@ impl ScheduledEvent for Slot {
     fn calc(&self) -> NaiveDateTime {
         self.calc
     }
+
+    fn observed(observation: Observation, time: NaiveDateTime) -> Slot {
+        let kind = match observation {
+            Observation::Analysis => Kind::Monitoring,
+            Observation::Prepayment(amount) => Kind::PrincipalPrepayment(amount),
+        };
+        Slot {
+            kind,
+            calc: time,
+            emit: time,
+        }
+    }
 }
 
 impl Slot {
@@ -133,6 +145,8 @@ enum Kind {
     RateResetFixed,
     Purchase,
     Termination,
+    Monitoring,
+    PrincipalPrepayment(Decimal),
     Maturity,
 }
 
@@ -149,6 +163,8 @@ impl Kind {
             Kind::RateResetFixed => EventType::RateResetFixed,
             Kind::Purchase => EventType::Purchase,
             Kind::Termination => EventType::Termination,
+            Kind::Monitoring => EventType::Monitoring,
+            Kind::PrincipalPrepayment(_) => EventType::PrincipalPrepayment,
             Kind::Maturity => EventType::Maturity,
         }
     }
@@ -182,6 +198,7 @@ impl ContractEngine for NamEngine {
             ctx.ied,
             ctx.t0,
             ctx.schedule(terms)?,
+            &risk.observed_events(),
             terms,
             || progressed_initial(&ctx, terms),
             || initial_state(&ctx, terms),
@@ -491,6 +508,14 @@ impl Context {
                 state.contract_status = ContractStatus::Terminated;
                 payoff
             }
+            Kind::Monitoring => fixed_income::apply_analysis(state, accrual)?,
+            Kind::PrincipalPrepayment(amount) => fixed_income::apply_prepayment(
+                state,
+                accrual,
+                amount,
+                self.sgn,
+                self.base_tracks_notional,
+            )?,
             Kind::Maturity => {
                 let payoff = (ck(state.notional_scaling_multiplier) * state.notional_principal
                     + ck(state.interest_scaling_multiplier) * state.accrued_interest
