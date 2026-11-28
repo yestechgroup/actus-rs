@@ -16,88 +16,110 @@ issues (it needs `gh` with write access).
 
 ---
 
-## Where we are (review, 2026-11-27)
+## Where we are (review, 2026-11-28)
 
 ### Strengths
 
 - **Clean pure core.** `actus-engine` does no I/O, reads no clock and uses no
-  randomness. It has no `unsafe`, uses `rust_decimal` for money and has a
-  single dispatch seam (`ContractEngine` / `EngineRegistry`). Clippy
-  (`-D warnings`) and rustfmt are clean.
-- **Real conformance, not a smoke test.** All 8 official actusfrf testbeds
-  pass at the event level: **154/154 contracts and 3418/3418 events**
-  (`cargo run -p actus-conformance --bin report`).
+  randomness. It is `#![forbid(unsafe_code)]`, uses `rust_decimal` with
+  checked arithmetic for money (`EngineError::Arithmetic`) and has a single
+  dispatch seam (`EngineRegistry::with_all_engines()`, used by `evaluate()`,
+  conformance and wasm).
+- **Official conformance for every engine.** All 19 vendored actusfrf
+  testbeds load, and all 18 engines are gated on them: **275/277 contracts,
+  4266/4267 events** (`cargo run -p actus-conformance --bin report`). Both
+  failures are documented testbed defects:
+  - CEG `guarantee14` expects a truncated amount (vendor README quirk 11);
+  - ANN `ad0` omits its `AD` input. The engine cannot produce custom `AD`
+    events yet (#50).
 - **An independent oracle.** `actus-conformance::oracle` reimplements
-  PAM/LAM/NAM/ANN from the spec text on `i128` fixed point and shares no
-  code with the engine. It is compared against the engine on a pinned,
-  hash-locked corpus of 2048 seeded cases with a derived error bound. This is
-  the most valuable verification asset in the repo.
-- **Generated vocabulary.** Terms, events, contract types and applicability
-  are generated from the vendored ACTUS dictionary v1.4, and tests check that
-  the generated code covers the dictionary exactly.
-- **Engines exist for 18 of the 21 dictionary contract types.**
-- **Tests:** 336, all green in about 1 s. Workspace line coverage is
-  **88.2 %** (cargo-llvm-cov).
+  PAM/LAM/NAM/ANN from the spec text on `i128` fixed point. It is compared
+  against the engine on a hash-locked corpus of 2048 seeded cases.
+- **Generated vocabulary** from the vendored ACTUS dictionary v1.4, plus
+  the testbed-attested extensions `PI`, `IPFX` and `IPFL` (SI-005).
+- **Hygiene is done (v0.2):**
+  - MIT `LICENSE`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`;
+  - a 95 % coverage floor, `cargo-deny`, MSRV 1.88 and a codegen drift
+    check in CI;
+  - cargo-fuzz with a nightly job, and a stable never-panic property test;
+  - `docs/spec-interpretations.md` (SI-001 to SI-010).
 
 ### Gaps and risks
 
 | Area | Finding |
 |------|---------|
-| Verification breadth | All 18 engines now run against official testbeds: 275/277 contracts pass, and the two failures are documented testbed quirks (vendor README 10 and 11). Only the 4 fixed-income types have the oracle; the other 14 have no independent implementation to compare against. |
-| Known defects | Issues #2–#8 are spec-behaviour gaps in the loan family: PP/PY events, contract performance, scaling re-fixing, post-t0 status date crash, LAM over-redemption. |
-| Corpus exclusions | Scaling (`SC`), fees, prepayment/penalty, purchase/termination, progressed contracts (`IED < SD`), the `Aa`/`30E360ISDA`/`28E336` day counts, and non-`NT` interest calculation base are all excluded from differential testing (`corpus.rs` docs). |
-| Missing types | BCS, CDSWP and MAR are in the dictionary as "Implemented" but have no engine. |
-| No formal methods | There are no proofs yet. Schedule and day count code is small, total and bounded, which makes it a natural target for Kani. |
-| Panics in library code | There are 24 `unwrap`/`expect`/`panic!` sites outside test modules in engine, model and wasm, 11 of them in `schedule.rs` and 3 in `daycount.rs`. They look like invariants, but none are documented or proven, and untrusted JSON reaches them through WASM. These are good first targets for Kani. |
-| Public API footgun | `actus_engine::evaluate()` uses an **empty** registry and always returns `UnsupportedContractType`. Its doc comment still says "in this wave". The real registry is copy-pasted in `actus-conformance` and `actus-wasm`. |
-| Coverage holes | `lax.rs` 72 %, `serde_helpers.rs` 47 %, `cycle.rs` 79 %, `actus-wasm/lib.rs` 33 %, `actus-web/lib.rs` 35 %. Neither the generator nor the web UI has tests (no e2e, no TS tests). CI does not measure coverage. |
-| Repo hygiene | There is no `LICENSE` file at the root even though the README says Apache-2.0. There is no CHANGELOG, CONTRIBUTING, SECURITY, MSRV or `cargo-deny`, nothing is published to crates.io, and there are no `#![deny(missing_docs)]` / `#![forbid(unsafe_code)]` crate attributes. |
-| Doc drift | `crates/actus-web/README.md` says 8 engine-backed types, but 18 are wired. The root README "dormant / no new features" doctrine contradicts a v1.0 push and needs rewriting. |
-| Web UI | It works and is hydrated SSR, but it shows every contract type as a fixed-income timeline. There are no per-family visualizations (swap legs, option payoff, state over time), no shareable URLs, no hosted demo and no browser tests. It depends on `microsoft-webui 0.0.29`, a pre-1.0 framework, which is a long-term risk for a flagship demo. |
+| Silent wrong numbers | Rate resets ignore their caps and floors (#43). LAM over-redeems after a prepayment (#8). |
+| Crashes on natural workflows | Progressed terms (`statusDate` after t0) fail with `InvalidDayCountRange` (#7). |
+| Observed events | The loan family ignores observed `PP` (#2), custom `AD` (#50) and UMP `PI` (#51). Penalties never produce `PY` (#3). NAM never re-fixes scaling (#6). Nothing reacts to credit performance (#4). |
+| Corpus exclusions | Fees, PP/PY, scaling, progressed contracts, the `Aa`/`30E360ISDA`/`28E336` day counts and the `NTIED`/`NTL` bases are not differentially tested. |
+| Verification breadth | Only the 4 fixed-income types have an oracle. The other 14 rest on the official testbeds alone (#19). |
+| Explorer | The default terms of 11 of the 18 types fail or produce no events (#42). The Explorer has no per-family views (#14). It depends on the pre-1.0 `microsoft-webui` (#24). |
+| Open decisions | #22, #23, #24, #25 and #32 gate later milestones (see below). |
+| Missing types | BCS, CDSWP and MAR have no engine. |
+
+---
+
+## Priorities
+
+Work is ordered by how badly a defect can hurt a user:
+
+1. Wrong numbers returned silently.
+2. Crashes on natural workflows.
+3. Missing spec features.
+4. Verification depth.
+5. Packaging and showcase.
+
+Any change to a public type, such as new `ContractStatus` variants or the
+date type, must land before the v0.6 API freeze.
+
+## Decisions that gate later work
+
+Settle these in their issues. Each one is cheap, and each one blocks
+something.
+
+| Issue | Recommendation | Blocks |
+|---|---|---|
+| #25 audience | Primary: fintech and risk engineers. The live consumer, exchange-sim, filed most of the correctness issues. Secondary: the ACTUS community. | v0.6 vs v0.8 ordering |
+| #22 breadth vs depth | A tiered 1.0: the fixed-income family plus CSH, SWAPS, SWPPV and STK is *stable*, and the rest is labelled *preview*. It is a label, not a cargo feature. BCS, CDSWP and MAR do not block 1.0. | v0.4 scope, BCS/CDSWP/MAR |
+| #23 "formally verified" | Adopt the wording proposed in the issue. Run the Kani spike on `daycount.rs` at the start of v0.5. | v0.5 |
+| #32 chrono | Stay on chrono 0.4. In the v0.6 API review, put a crate-owned date newtype in the public API, so that a later move to `jiff` is not a breaking change. | v0.6 |
+| #24 microsoft-webui | Decide at the start of v0.8, using the PAM spike. Lean towards a static SPA, which can be deployed to GitHub Pages. | v0.8 |
 
 ---
 
 ## Milestones
 
-### v0.2 — Foundations
+### v0.2 — Foundations ✓
 
-Tracking: [#9](https://github.com/yestechgroup/actus-rs/issues/9)
-
-Fix the cheap and embarrassing things first.
-
-- Add a root `LICENSE` (MIT), plus `CHANGELOG.md`, `CONTRIBUTING.md`
-  and `SECURITY.md`.
-- Add `actus_engine::default_registry()` with all 18 engines and make
-  `evaluate()` use it. Remove the duplicate registries in conformance and wasm.
-- Add `#![forbid(unsafe_code)]` and `#![warn(missing_docs)]` to every crate.
-- CI: coverage with cargo-llvm-cov and an enforced floor (start at 88 %),
-  `cargo-deny` (licenses and advisories), a declared and tested MSRV, and a
-  drift check that regenerates `actus-model/src/generated` and fails on any
-  diff.
-- Rewrite the README status/doctrine section for the v1.0 direction and fix
-  the doc drift in the web README.
-- Cover the holes: `lax.rs`, `serde_helpers.rs`, `cycle.rs` and the wasm
-  `lib.rs` entry points.
+Tracking: [#9](https://github.com/yestechgroup/actus-rs/issues/9). Done:
+licence and project files, one shared registry with a working `evaluate()`,
+crate attributes, CI (coverage floor, cargo-deny, MSRV, drift check),
+README and doc drift fixed, coverage holes closed.
 
 ### v0.3 — Spec completeness
 
 Tracking: [#10](https://github.com/yestechgroup/actus-rs/issues/10)
 
-Close every known gap against the ACTUS techspec.
+Close every known gap against the ACTUS techspec. Issues that touch the
+same code ship together, in this order:
 
-- Fix issues #2–#8.
-- Implement the remaining dictionary types BCS, CDSWP and MAR, or record a
-  decision to defer them with reasons.
-- Close the exclusions: the `SC` scaling event, fees (`FP`), prepayment and
-  penalty (`PP`/`PY`), purchase/termination (`PRD`/`TD`), progressed
-  contracts, the `Aa`/`30E360ISDA`/`28E336` day counts and the `NTIED`/`NTL`
-  interest calculation bases.
-- Error policy: library code must not panic on any input that type-checks.
-  Convert the reachable sites among the 24 `unwrap`/`expect` calls to
-  `EngineError`. Keep only documented invariants, each with an
-  `// INVARIANT:` comment (they are proven in v0.5).
-- Write a spec-reading log (`docs/spec-interpretations.md`) that collects
-  every ambiguity resolution currently scattered across module docs.
+| # | PR | Issues | Depends on | Key files | Notes |
+|---|----|--------|------------|-----------|-------|
+| 1 | Progressed contracts | #7, #8 | — | `fixed_income.rs`, `lam.rs` | Drop pre-`statusDate` slots *before* accruing. Clamp the LAM `PR` payoff to `\|Nt\|` as ANN and NAM do, and audit the other amortisers. Closes the `IED < SD` corpus exclusion. |
+| 2 | Rate-reset caps and floors | #43 | — | `fixed_income.rs`, the FI engines, `capfl.rs` | Write `STF_RR` with RRLC/RRLF/RRPC/RRPF once and share it. Have CAPFL set RRLC/RRLF on its child and delete the clamping provider. Add hand-computed tests and extend the oracle. |
+| 3 | Explorer default terms | #42 | — | `actus-wasm/src/specs.rs` | Independent of 1 and 2; can ship any time. Take the defaults from `actus-testgen/seeds/*.json` and test all 18 types. |
+| 4 | Observed events in the loan family | #50, #51, #2 | 1 | `fixed_income.rs`, `ump.rs` | One change merges `observed_events()` into the shared event loop. `AD` (`STF_AD`) lets `ad0` pass. UMP `PI` becomes a principal increase. `PP` reduces the notional. |
+| 5 | Prepayment penalties | #3 | 4 | the FI engines | `PY` per `penaltyType`, `prepaymentEffect` N/A/M. Closes the PP/PY corpus exclusion. |
+| 6 | NAM scaling | #6 | — | `nam.rs`, `lam.rs`, `fixed_income.rs` | Lift LAM's `SCF` re-fixing into the shared loop. Closes the `SC` exclusion. |
+| 7 | Credit performance | #4 | 4 | `fixed_income.rs`, `ContractStatus` | Write SI-011 (DL/DQ/DF semantics) first. Changes the public API, so it must land before v0.6. |
+| 8 | Remaining corpus exclusions | — | 1, 5 | `daycount.rs`, conformance `corpus.rs` | Fees (`FP`), the `Aa`/`30E360ISDA`/`28E336` day counts and the `NTIED`/`NTL` bases. |
+| 9 | Docs cleanup | #21 | 1–8 | engine module docs, CONTRIBUTING | Do it last, because PRs 1–8 rewrite the same module docs. Move change history into SI entries and the CHANGELOG, and add a doctest per engine. |
+| 10 | BCS, CDSWP, MAR | #22 | #22 | — | Record a deferral unless #22 says otherwise. |
+
+Also part of v0.3: library code must not panic on any input that
+type-checks. Every remaining `unwrap`/`expect` outside tests carries an
+`// INVARIANT:` comment.
+
 
 ### v0.4 — Verification depth
 
@@ -105,22 +127,24 @@ Tracking: [#11](https://github.com/yestechgroup/actus-rs/issues/11)
 
 Every contract type gets a second, independent opinion.
 
-- Extend the oracle (or add sibling oracles) to UMP, CLM, CSH, STK, COM,
-  FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, CEG and CEC, and extend the corpus
-  generator to match.
-- Cross-implementation differential against the reference Java `actus-core`:
-  a one-off recorder produces JSON vectors, which are vendored so the tests
-  stay hermetic. This covers every type without an official testbed.
-- Property tests per contract type, for example: notional conservation,
-  non-negative balances where the spec requires them, payoff sign by role,
-  monotone schedules, idempotent re-evaluation, and parity relationships
-  (cap − floor = swap leg, call − put = forward).
-- Fuzzing with `cargo-fuzz` on terms JSON → `validate` → `evaluate`: it must
-  never panic, never loop forever and always terminate with a bounded number
-  of events. Run it in CI nightly.
-- Mutation testing with `cargo-mutants` on `daycount`, `schedule`, `state`
-  and the fixed-income engines. Target: no surviving mutants in the core.
-- Raise the coverage floor to 95 % for `actus-engine` and `actus-model`.
+Already done early: cargo-fuzz with a nightly CI job, and a 95 % line
+coverage floor.
+
+1. **Verification tiers (#19) first.** Add a machine-readable tier table
+   (`crates/actus-conformance/verification.toml`), check it in CI and show it
+   in the report and the README. Re-tier first: all 18 engines now pass an
+   official testbed, so there is no tier C left. The gap now is between
+   types that have only a testbed and the 4 types that also have an oracle.
+2. Property tests for each type: notional conservation, payoff sign by role,
+   monotone schedules, idempotent re-evaluation, and parity
+   (cap − floor = swap leg, call − put = forward).
+3. Differential tests against the Java `actus-core`, from recorded and
+   vendored JSON vectors. These cover paths the testbeds miss (observed
+   events, caps and floors, penalties).
+4. Sibling oracles for the *stable* set from #22 that lack one: CSH, SWAPS,
+   SWPPV and STK.
+5. `cargo-mutants` on `daycount`, `schedule`, `state` and the fixed-income
+   engines, with no surviving mutants in the core.
 
 ### v0.5 — Formal verification
 
@@ -192,7 +216,7 @@ A web UI that makes ACTUS legible.
   `microsoft-webui` 0.0.x or move to a static SPA build.
 - Playwright e2e tests, visual regression snapshots and TS unit tests for
   `view.ts`.
-- Close #1.
+- Builds on the first Explorer release (#1, delivered).
 
 ### v1.0 — Launch
 
