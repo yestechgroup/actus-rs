@@ -402,8 +402,11 @@ pub fn generate_schedule(
 /// arithmetic; business day adjustment shifts every element except the final
 /// element `T` (the contract maturity is never shifted), including the
 /// intermediate segment terminations, which are ordinary schedule points.
-/// Empty inputs yield an empty schedule; extra cycles beyond the anchors and
-/// anchors beyond the cycles (last cycle reused) are tolerated. The stub
+/// Empty anchors yield an empty schedule. Without any cycle every anchor at
+/// or before `T` is a single schedule element (techspec LAX schedule: an
+/// undefined cycle array makes each anchor one event; lax12, lax14, lax17).
+/// Extra cycles beyond the anchors and anchors beyond the cycles (last cycle
+/// reused) are tolerated. The stub
 /// indicator of each segment's cycle drives the stub correction of that
 /// segment exactly as in [`generate_schedule`].
 ///
@@ -442,14 +445,17 @@ pub fn array_series(
     bdc: BusinessDayConvention,
     cal: Calendar,
 ) -> Result<Vec<(NaiveDateTime, NaiveDateTime)>, EngineError> {
-    let Some(last_cycle) = cycles.last() else {
-        return Ok(Vec::new());
-    };
     if anchors.is_empty() {
         return Ok(Vec::new());
     }
-    let cycle_at = |index: usize| cycles.get(index).unwrap_or(last_cycle);
     let mut unshifted: Vec<NaiveDateTime> = Vec::new();
+    let Some(last_cycle) = cycles.last() else {
+        // No cycle array: every anchor is a single schedule element
+        // (techspec LAX schedule, "if ARPRCL is undefined" rows).
+        unshifted.extend(anchors.iter().copied().filter(|anchor| *anchor <= end));
+        return Ok(shift_all_but_last(unshifted, bdc, cal));
+    };
+    let cycle_at = |index: usize| cycles.get(index).unwrap_or(last_cycle);
     for (index, anchor) in anchors.iter().enumerate() {
         let cycle = cycle_at(index);
         let termination = match anchors.get(index.saturating_add(1)) {
@@ -465,8 +471,18 @@ pub fn array_series(
             cal,
         )?);
     }
+    Ok(shift_all_but_last(unshifted, bdc, cal))
+}
+
+/// Pairs each unshifted array schedule element with its emission time: every
+/// element but the final one (the schedule end) is shifted under `bdc`.
+fn shift_all_but_last(
+    unshifted: Vec<NaiveDateTime>,
+    bdc: BusinessDayConvention,
+    cal: Calendar,
+) -> Vec<(NaiveDateTime, NaiveDateTime)> {
     let last = unshifted.len().saturating_sub(1);
-    Ok(unshifted
+    unshifted
         .into_iter()
         .enumerate()
         .map(|(position, t)| {
@@ -477,7 +493,7 @@ pub fn array_series(
             };
             (t, emitted)
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]
@@ -1139,7 +1155,7 @@ mod tests {
     }
 
     #[test]
-    fn array_empty_inputs_yield_an_empty_schedule() {
+    fn array_without_anchors_is_empty_and_without_cycles_is_the_anchors() {
         let anchor = t("2026-01-01T00:00:00");
         assert!(array_schedule(
             &[],
@@ -1151,16 +1167,19 @@ mod tests {
         )
         .unwrap()
         .is_empty());
-        assert!(array_schedule(
-            &[anchor],
-            &[],
-            t("2026-07-01T00:00:00"),
-            EndOfMonthConvention::Sd,
-            BusinessDayConvention::Nos,
-            Calendar::Nc,
-        )
-        .unwrap()
-        .is_empty());
+        let later = t("2026-09-01T00:00:00");
+        assert_eq!(
+            array_schedule(
+                &[anchor, t("2026-04-01T00:00:00"), later],
+                &[],
+                t("2026-07-01T00:00:00"),
+                EndOfMonthConvention::Sd,
+                BusinessDayConvention::Nos,
+                Calendar::Nc,
+            )
+            .unwrap(),
+            d(&["2026-01-01T00:00:00", "2026-04-01T00:00:00"])
+        );
     }
 
     #[test]

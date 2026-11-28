@@ -39,7 +39,7 @@ Everything since the crates were imported from `onboarding-os`.
     (`tests/never_panics.rs`).
   - A contract-role-sign property test (`tests/properties.rs`).
 - `EngineError::Arithmetic` for decimal overflow and division by zero.
-- `docs/spec-interpretations.md` (SI-001 to SI-004).
+- `docs/spec-interpretations.md` (SI-001 to SI-006).
 - The v1.0 roadmap (`ROADMAP.md`), plus `CONTRIBUTING.md` and `SECURITY.md`.
 - The 11 remaining official testbeds of the pinned `actus-tests` commit
   (STK, COM, FXOUT, SWPPV, CAPFL, OPTNS, FUTUR, CEG, UMP, LAX and the ANN
@@ -98,6 +98,14 @@ Everything since the crates were imported from `onboarding-os`.
 - UMP and CLM did not role-sign a carried `accruedInterest` (#36).
 - LAX `INC` segments redeemed principal instead of increasing it. They now
   emit `PD` events (#37, SI-002).
+- LAX passes its official testbed (18/18, was 3/18).
+  - Without `maturityDate`, the maturity is inferred from the array principal
+    schedule; it used to require the scalar redemption terms.
+  - An array anchor attribute without its cycle array schedules one event per
+    anchor; such arrays used to be dropped.
+  - `INC` segments emit `PI` instead of `PD` (SI-006, superseding SI-002).
+  - `arrayFixedVariable` is applied per rate segment, and an `F` segment
+    emits `RRF` instead of `RR` (#44).
 - A CAPFL seller (`SEL`), and other roles in several engines, had the wrong
   role sign (#38).
 - STK, UMP and CLM silently cut schedules after 20,000 rolls (#39).

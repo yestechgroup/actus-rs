@@ -61,6 +61,9 @@ payoff is not the mirror image of the `RPA` one.
 
 ## SI-002: LAX `INC` segments are principal increases, reported as `PD`
 
+> **Superseded by SI-006.** `INC` elements are now reported as `PI`; the
+> amounts below are unchanged.
+
 **Section.** LAX schedule (techspec l. 1298, `PI` row) and LAX functions
 table (l. 1402):
 
@@ -237,3 +240,50 @@ makes 3 of 18 LAX cases and 10 of 14 SWPPV cases unloadable. Reading 2
 would report a principal *increase* as a drawing and merge legs the
 techspec keeps apart when `DS = 'D'`. Which engines emit the extensions is
 decided per type (SI-002 for LAX `PI`; SWPPV in its own entry).
+
+---
+
+## SI-006: LAX `INC` segments are reported as `PI` (supersedes SI-002)
+
+**Section.** As SI-002: LAX schedule (techspec l. 1298, `PI` row) and LAX
+functions table (l. 1402).
+
+**Question.** SI-002 reported the principal increase of an `ARINCDEC = INC`
+segment as the dictionary's `PD`, because the dictionary has no `PI` and
+no official testbed covered `INC` segments. Both premises changed:
+SI-005 adds `PI` to `EventType` as a testbed extension, and the vendored
+`actus-tests-lax.json` expects `PI` for every `INC` element (lax16 to
+lax18, 18 events).
+
+**Readings.**
+
+1. Keep SI-002: report `PD`.
+2. Report `PI`, as the techspec, actus-core and the testbed do.
+
+**Chosen.** Reading 2. Only the label changes (`Kind::PrincipalIncrease`
+in `lax.rs`). The amounts, the direction and the uncapped drawing are
+SI-002's, and the testbed confirms them: lax16 pays −20 per `PI` and grows
+the notional by 20. SI-002 stays in this file as the record of the earlier
+reading.
+
+**Related LAX readings settled by the same testbed.**
+
+- `arrayFixedVariable` is selected per rate segment (#44). An `F` segment
+  emits `RRF` and sets `ARRATE[i]` as the new rate (lax17: 0.06, 0.07,
+  0.08). A `V` segment emits `RR` and adds `ARRATE[i]` to the observed rate
+  (lax18).
+- An array anchor attribute without its cycle array is one event per
+  anchor (lax12 and lax14 for principal and interest, lax17 and lax18 for
+  rate resets).
+- Without `maturityDate`, `Md` is the first principal schedule element at
+  which the notional, grown by the `INC` elements and reduced by the `DEC`
+  elements, reaches zero. The last segment rolls its cycle
+  `ceil(remaining / ARPRNXT)` times, as the LAM inference does. This
+  matches every expected maturity in lax04 to lax18.
+- Not settled: when the cycle array is shorter than the anchor array, the
+  techspec reuses the first cycle and `schedule::array_series` reuses the
+  last. No testbed case has a shorter cycle array, so the engine keeps
+  reusing the last.
+
+**Evidence.** `actus-tests-lax.json` at the pinned commit `f7a8064`: 18/18
+cases pass. Techspec l. 1298 and l. 1402.

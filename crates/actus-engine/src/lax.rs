@@ -20,9 +20,15 @@
 //! - `INC` segments increase the principal (techspec LAX functions table,
 //!   `PI` row; actus-core schedules `PI` for `INC` segments): each schedule
 //!   element draws `ARPRNXT[i]`, paying `-sgn x Nsc x Prnxt` and growing the
-//!   notional by `sgn x Prnxt`. The v1.4 dictionary has no `PI` event type,
-//!   so these events are reported as `PD` (principal drawing), see SI-002 in
+//!   notional by `sgn x Prnxt`. These events are reported as the testbed
+//!   event `PI` (lax16 to lax18), see SI-005 and SI-006 in
 //!   `docs/spec-interpretations.md`.
+//!
+//! An array attribute without its cycle array makes every anchor a single
+//! schedule element (techspec LAX schedule; lax12, lax14, lax17). Without a
+//! maturity date the maturity is inferred from the array principal schedule:
+//! the first element at which the notional, grown by `INC` and reduced by
+//! `DEC` elements, reaches zero (techspec LAX states, `Md`; lax04 to lax18).
 //!
 //! The `IP` interest series runs on the array interest schedule
 //! (`ARIPANX`/`ARIPCL`) when present, otherwise on the scalar `IPANX`/`IPCL`
@@ -30,8 +36,9 @@
 //! otherwise on the principal redemption schedule dates plus maturity (the
 //! paper §7.4 alignment of interest with principal redemption). The `RR`
 //! rate reset series runs on the array rate schedule (`ARRRANX`/`ARRRCL`)
-//! when present, resolving `ARRATE[i]` per `ARFIXVAR` — `F` sets the fixed
-//! nominal rate, `V` applies a market observation with the segment spread —
+//! when present, resolving `ARRATE[i]` per segment by `ARFIXVAR[i]` (#44) —
+//! an `F` segment emits `RRF` setting the fixed nominal rate, a `V` segment
+//! emits `RR` applying a market observation with the segment spread —
 //! and otherwise on the scalar `RRANX`/`RRCL` schedule with the `RRF`
 //! fixed-reset machinery of LAM. Everything else (IED, MD and its
 //! inference, the IPCB and SC series, PRD/TD handling, same-timestamp
@@ -123,12 +130,13 @@ impl Slot {
 enum Kind {
     InitialExchange,
     PrincipalRedemption,
-    PrincipalDrawing,
+    PrincipalIncrease,
     InterestPayment,
     InterestCapitalization,
     InterestCalculationBaseFixing,
     RateReset,
     ArrayRateReset,
+    ArrayRateResetFixed,
     RateResetFixed,
     ScalingIndexFixing,
     Purchase,
@@ -142,11 +150,12 @@ impl Kind {
         match self {
             Kind::InitialExchange => EventType::InitialExchange,
             Kind::PrincipalRedemption => EventType::PrincipalRedemption,
-            Kind::PrincipalDrawing => EventType::PrincipalDrawing,
+            Kind::PrincipalIncrease => EventType::PrincipalIncrease,
             Kind::InterestPayment => EventType::InterestPayment,
             Kind::InterestCapitalization => EventType::InterestCapitalization,
             Kind::InterestCalculationBaseFixing => EventType::InterestCalculationBaseFixing,
             Kind::RateReset | Kind::ArrayRateReset => EventType::RateResetVariable,
+            Kind::ArrayRateResetFixed => EventType::RateResetFixed,
             Kind::RateResetFixed => EventType::RateResetFixed,
             Kind::ScalingIndexFixing => EventType::ScalingIndexFixing,
             Kind::Purchase => EventType::Purchase,
@@ -246,23 +255,12 @@ impl Context {
             .business_day_convention
             .unwrap_or(BusinessDayConvention::Nos);
         let cal = terms.calendar.unwrap_or(Calendar::Nc);
-        let principal_array = match (
+        let principal_array = array_attributes(
             terms
                 .array_cycle_anchor_date_of_principal_redemption
-                .as_ref()
-                .map(|anchors| {
-                    anchors
-                        .iter()
-                        .map(|anchor| normalize_timestamp(*anchor))
-                        .collect::<Vec<_>>()
-                }),
-            terms.array_cycle_of_principal_redemption.as_ref(),
-        ) {
-            (Some(anchors), Some(cycles)) if !anchors.is_empty() && !cycles.is_empty() => {
-                Some((anchors, cycles.clone()))
-            }
-            _ => None,
-        };
+                .as_deref(),
+            terms.array_cycle_of_principal_redemption.as_deref(),
+        );
         let scalar_anchor = terms
             .cycle_anchor_date_of_principal_redemption
             .map(normalize_timestamp);
@@ -275,9 +273,15 @@ impl Context {
                 .as_ref()
                 .ok_or(EngineError::MissingAttribute("cycleOfPrincipalRedemption"))?;
         }
-        let maturity = match terms.maturity_date.map(normalize_timestamp) {
-            Some(maturity) => maturity,
-            None => {
+        let maturity = match (
+            terms.maturity_date.map(normalize_timestamp),
+            &principal_array,
+        ) {
+            (Some(maturity), _) => maturity,
+            (None, Some((anchors, cycles))) => {
+                infer_array_maturity(terms, notional, anchors, cycles, eomc, cal)?
+            }
+            (None, None) => {
                 let prnxt = terms.next_principal_redemption_payment.ok_or(
                     EngineError::MissingAttribute("nextPrincipalRedemptionPayment"),
                 )?;
@@ -330,40 +334,14 @@ impl Context {
                 (ck(notional) / Decimal::from(elements as u64)).get()?
             }
         };
-        let interest_array = match (
-            terms
-                .array_cycle_anchor_date_of_interest_payment
-                .as_ref()
-                .map(|anchors| {
-                    anchors
-                        .iter()
-                        .map(|anchor| normalize_timestamp(*anchor))
-                        .collect::<Vec<_>>()
-                }),
-            terms.array_cycle_of_interest_payment.as_ref(),
-        ) {
-            (Some(anchors), Some(cycles)) if !anchors.is_empty() && !cycles.is_empty() => {
-                Some((anchors, cycles.clone()))
-            }
-            _ => None,
-        };
-        let rate_array = match (
-            terms
-                .array_cycle_anchor_date_of_rate_reset
-                .as_ref()
-                .map(|anchors| {
-                    anchors
-                        .iter()
-                        .map(|anchor| normalize_timestamp(*anchor))
-                        .collect::<Vec<_>>()
-                }),
-            terms.array_cycle_of_rate_reset.as_ref(),
-        ) {
-            (Some(anchors), Some(cycles)) if !anchors.is_empty() && !cycles.is_empty() => {
-                Some((anchors, cycles.clone()))
-            }
-            _ => None,
-        };
+        let interest_array = array_attributes(
+            terms.array_cycle_anchor_date_of_interest_payment.as_deref(),
+            terms.array_cycle_of_interest_payment.as_deref(),
+        );
+        let rate_array = array_attributes(
+            terms.array_cycle_anchor_date_of_rate_reset.as_deref(),
+            terms.array_cycle_of_rate_reset.as_deref(),
+        );
         Ok(Context {
             t0: ContractState::initial(terms).status_date,
             ied,
@@ -475,7 +453,7 @@ impl Context {
                 }
                 let segment = Self::segment_of(anchors, *unshifted);
                 let kind = if self.segment_increases(segment) {
-                    Kind::PrincipalDrawing
+                    Kind::PrincipalIncrease
                 } else {
                     Kind::PrincipalRedemption
                 };
@@ -589,12 +567,14 @@ impl Context {
                 if calc > self.maturity {
                     continue;
                 }
-                slots.push(Slot::in_segment(
-                    Kind::ArrayRateReset,
-                    calc,
-                    emit,
-                    Self::segment_of(anchors, unshifted),
-                ));
+                let segment = Self::segment_of(anchors, unshifted);
+                let kind = match self.segment_fixed_variable(terms, segment) {
+                    Some(ArrayFixVar::Variable) => Kind::ArrayRateReset,
+                    // `F` and the attribute default: a fixed reset `RRF`
+                    // (techspec LAX schedule, `RRF` row; lax17).
+                    _ => Kind::ArrayRateResetFixed,
+                };
+                slots.push(Slot::in_segment(kind, calc, emit, segment));
             }
             return Ok(());
         }
@@ -658,6 +638,15 @@ impl Context {
         }
     }
 
+    /// The `ARFIXVAR` value of one segment, clamped to the last element
+    /// (`None` when the attribute is absent or empty).
+    fn segment_fixed_variable(&self, terms: &ContractTerms, segment: usize) -> Option<ArrayFixVar> {
+        let values = terms.array_fixed_variable.as_ref()?;
+        values
+            .get(segment.min(values.len().saturating_sub(1)))
+            .copied()
+    }
+
     /// The `ARRATE` value of one segment, clamped to the last element.
     fn array_rate(&self, terms: &ContractTerms, segment: usize) -> Option<Decimal> {
         let rates = terms.array_rate.as_ref()?;
@@ -715,11 +704,11 @@ impl Context {
                     scheduled.min(state.notional_principal.abs());
                 (ck(self.sgn) * state.notional_scaling_multiplier * redemption).get()?
             }
-            Kind::PrincipalDrawing => {
+            Kind::PrincipalIncrease => {
                 // `INC` segments (techspec LAX functions table, `PI` row):
                 // `pof = sgn x (-1) x Nsc x Prnxt`, `Nt+ = Nt- + sgn x
                 // Prnxt`, the accrual and the `IPCB = NT` base follow the
-                // grown notional. Reported as `PD` (SI-002).
+                // grown notional. Reported as `PI` (SI-006).
                 state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
                 let drawn = self.scheduled_redemption(slot.segment, state);
                 state.notional_principal =
@@ -753,16 +742,10 @@ impl Context {
                 state.interest_calculation_base_amount = state.notional_principal;
                 Decimal::ZERO
             }
-            Kind::ArrayRateReset => {
+            Kind::ArrayRateReset | Kind::ArrayRateResetFixed => {
                 state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
-                // Phase-1 reading of the array: its first element applies to
-                // every segment, as the scalar did before #44 (per-segment
-                // selection follows with the LAX testbed).
-                match terms
-                    .array_fixed_variable
-                    .as_ref()
-                    .and_then(|v| v.first().copied())
-                {
+                // `ARFIXVAR[segment]`, clamped to the last element (#44).
+                match self.segment_fixed_variable(terms, slot.segment) {
                     Some(ArrayFixVar::Variable) => {
                         // The segment rate is the spread on top of the
                         // reference rate (the applicable `RRSP`).
@@ -877,6 +860,96 @@ impl Context {
         state.status_date = slot.calc;
         Ok(payoff)
     }
+}
+
+/// The normalized anchors and the cycles of one array schedule, or `None`
+/// without anchors. An absent cycle array is an empty cycle list: every
+/// anchor is then a single schedule element (techspec LAX schedule).
+fn array_attributes(
+    anchors: Option<&[NaiveDateTime]>,
+    cycles: Option<&[Cycle]>,
+) -> Option<(Vec<NaiveDateTime>, Vec<Cycle>)> {
+    let anchors: Vec<NaiveDateTime> = anchors?.iter().copied().map(normalize_timestamp).collect();
+    if anchors.is_empty() {
+        return None;
+    }
+    Some((anchors, cycles.map(<[Cycle]>::to_vec).unwrap_or_default()))
+}
+
+/// Infers the maturity from the array principal schedule (techspec LAX
+/// states table, `Md` row): the first schedule date at which the notional,
+/// increased by `ARPRNXT[i]` on `INC` elements and decreased on `DEC`
+/// elements, reaches zero. The elements of every segment but the last are
+/// walked one by one; the last segment rolls its cycle as often as the
+/// remaining notional needs (`ceil(remaining / ARPRNXT[m])` elements, the
+/// LAM inference), or is its single anchor without a cycle.
+fn infer_array_maturity(
+    terms: &ContractTerms,
+    notional: Decimal,
+    anchors: &[NaiveDateTime],
+    cycles: &[Cycle],
+    eomc: EndOfMonthConvention,
+    cal: Calendar,
+) -> Result<NaiveDateTime, EngineError> {
+    let missing = || EngineError::MissingAttribute("nextPrincipalRedemptionPayment");
+    let payment = |segment: usize| -> Option<Decimal> {
+        match terms.array_next_principal_redemption_payment.as_deref() {
+            Some(payments) if !payments.is_empty() => payments
+                .get(segment.min(payments.len().saturating_sub(1)))
+                .copied(),
+            _ => terms.next_principal_redemption_payment,
+        }
+    };
+    let increases = |segment: usize| match terms.array_increase_decrease.as_deref() {
+        Some(segments) if !segments.is_empty() => {
+            segments.get(segment.min(segments.len().saturating_sub(1))) == Some(&ArrayIncDec::Inc)
+        }
+        _ => false,
+    };
+    let last_segment = anchors.len().saturating_sub(1);
+    let last_anchor = *anchors.last().ok_or_else(missing)?;
+    let mut remaining = notional.abs();
+    // Every element up to the last anchor: the earlier segments in full,
+    // then the last anchor itself (the schedule end).
+    for (t, _) in array_series(
+        anchors,
+        cycles,
+        last_anchor,
+        eomc,
+        BusinessDayConvention::Nos,
+        cal,
+    )? {
+        let segment = Context::segment_of(anchors, t);
+        let amount = payment(segment).ok_or_else(missing)?;
+        remaining = if increases(segment) {
+            (ck(remaining) + amount).get()?
+        } else {
+            (ck(remaining) - amount).get()?
+        };
+        if remaining <= Decimal::ZERO {
+            return Ok(normalize_timestamp(t));
+        }
+    }
+    let unredeemable = || {
+        EngineError::InvalidTransition(
+            "notional principal is not redeemed by the array principal schedule".to_string(),
+        )
+    };
+    if increases(last_segment) {
+        return Err(unredeemable());
+    }
+    let cycle = cycles
+        .get(last_segment)
+        .or(cycles.last())
+        .ok_or_else(unredeemable)?;
+    let amount = payment(last_segment).ok_or_else(missing)?;
+    let steps = redemption_count(remaining, amount).ok_or_else(unredeemable)?;
+    Ok(normalize_timestamp(cycle_step(
+        last_anchor,
+        steps,
+        cycle,
+        eomc,
+    )?))
 }
 
 /// Builds the pre-initial-exchange-date state (techspec LAM states table,
@@ -1103,9 +1176,9 @@ mod tests {
     /// An `INC` segment increases the principal (techspec LAX functions
     /// table, `PI` row: `pof = sgn x (-1) x Nsc x Prnxt`, `Nt+ = Nt- + sgn x
     /// Prnxt`; actus-core `ExoticLinearAmortizer` schedules `PI` for `INC`
-    /// and `PR` for `DEC`). The dictionary v1.4 event vocabulary has no
-    /// `PI`, so the increase is reported as `PD` (principal drawing), see
-    /// SI-002 in docs/spec-interpretations.md. With NT = 5000 at 8% `A365`,
+    /// and `PR` for `DEC`). The increase is reported as the testbed event
+    /// `PI` (SI-005, SI-006 in docs/spec-interpretations.md, lax16 to
+    /// lax18). With NT = 5000 at 8% `A365`,
     /// each of the nine monthly drawings pays out `ARPRNXT = 30`, the
     /// notional grows by 30, and interest accrues on the grown base
     /// (`IPCB = NT`); the maturity repays 5000 + 9 x 30 = 5270.
@@ -1119,7 +1192,7 @@ mod tests {
             .all(|e| e.event_type != EventType::PrincipalRedemption));
         let drawings: Vec<&ContractEvent> = events
             .iter()
-            .filter(|e| e.event_type == EventType::PrincipalDrawing)
+            .filter(|e| e.event_type == EventType::PrincipalIncrease)
             .collect();
         assert_eq!(drawings.len(), 9);
         let first = drawings[0];
@@ -1234,7 +1307,7 @@ mod tests {
             .expect("events");
         let resets: Vec<&ContractEvent> = events
             .iter()
-            .filter(|e| e.event_type == EventType::RateResetVariable)
+            .filter(|e| e.event_type == EventType::RateResetFixed)
             .collect();
         assert_eq!(resets.len(), 4);
         assert_eq!(resets[0].time, t("2026-01-01T00:00:00"));
@@ -1304,6 +1377,133 @@ mod tests {
                 (t("2026-07-01T00:00:00"), dec!(0.13)),
             ]
         );
+    }
+
+    /// #44: `ARFIXVAR` is selected per rate segment. A fixed first segment
+    /// emits `RRF` setting `ARRATE[0]`; a variable second segment emits `RR`
+    /// adding `ARRATE[1]` to the observation. No official testbed case mixes
+    /// the two (lax17 is all `FIX`, lax18 all `VAR`).
+    #[test]
+    fn fixed_variable_is_selected_per_rate_segment() {
+        let terms = array_rate_contract(json!({
+            "arrayFixedVariable": ["F", "V"],
+            "marketObjectCodeOfRateReset": "IDX"
+        }));
+        // Only the variable segment is observed.
+        let risk = StateProvider::new().with_rate("IDX", t("2026-07-01T00:00:00"), dec!(0.02));
+        let events = LaxEngine.evaluate(&terms, &risk).expect("events");
+        let resets: Vec<(EventType, NaiveDateTime, Decimal)> = events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.event_type,
+                    EventType::RateResetFixed | EventType::RateResetVariable
+                )
+            })
+            .map(|e| (e.event_type, e.time, e.state.nominal_interest_rate))
+            .collect();
+        assert_eq!(
+            resets,
+            vec![
+                (
+                    EventType::RateResetFixed,
+                    t("2026-01-01T00:00:00"),
+                    dec!(0.05)
+                ),
+                (
+                    EventType::RateResetFixed,
+                    t("2026-03-01T00:00:00"),
+                    dec!(0.05)
+                ),
+                (
+                    EventType::RateResetFixed,
+                    t("2026-05-01T00:00:00"),
+                    dec!(0.05)
+                ),
+                (
+                    EventType::RateResetVariable,
+                    t("2026-07-01T00:00:00"),
+                    dec!(0.11)
+                ),
+            ]
+        );
+    }
+
+    /// Without a maturity date the maturity is inferred from the array
+    /// principal schedule (techspec LAX states, `Md`): two `INC` years add
+    /// 2 x 20 to NT = 100, then quarterly `DEC` redemptions of 35 need
+    /// ceil(140 / 35) = 4 elements from 2028-01-01, the last one the
+    /// maturity. Anchor-only rate resets (no cycle array) are single events.
+    #[test]
+    fn maturity_is_inferred_from_the_array_principal_schedule() {
+        let terms = terms(json!({
+            "contractType": "LAX",
+            "contractRole": "RPA",
+            "statusDate": "2025-12-30T00:00:00",
+            "initialExchangeDate": "2026-01-01T00:00:00",
+            "notionalPrincipal": "100",
+            "nominalInterestRate": "0.05",
+            "arrayCycleAnchorDateOfPrincipalRedemption":
+                ["2026-01-01T00:00:00", "2028-01-01T00:00:00"],
+            "arrayCycleOfPrincipalRedemption": ["P1YL1", "P3ML1"],
+            "arrayNextPrincipalRedemptionPayment": [20, 35],
+            "arrayIncreaseDecrease": ["INC", "DEC"],
+            "arrayCycleAnchorDateOfRateReset": ["2027-01-01T00:00:00"],
+            "arrayRate": [0.06],
+            "arrayFixedVariable": ["F"],
+            "dayCountConvention": "30E360"
+        }));
+        let events = LaxEngine
+            .evaluate(&terms, &StateProvider::new())
+            .expect("events");
+        let md = events.last().expect("MD");
+        assert_eq!(md.event_type, EventType::Maturity);
+        assert_eq!(md.time, t("2028-10-01T00:00:00"));
+        let kinds: Vec<(EventType, NaiveDateTime)> = events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.event_type,
+                    EventType::PrincipalIncrease
+                        | EventType::PrincipalRedemption
+                        | EventType::RateResetFixed
+                )
+            })
+            .map(|e| (e.event_type, e.time))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (EventType::PrincipalIncrease, t("2026-01-01T00:00:00")),
+                (EventType::PrincipalIncrease, t("2027-01-01T00:00:00")),
+                (EventType::RateResetFixed, t("2027-01-01T00:00:00")),
+                (EventType::PrincipalRedemption, t("2028-01-01T00:00:00")),
+                (EventType::PrincipalRedemption, t("2028-04-01T00:00:00")),
+                (EventType::PrincipalRedemption, t("2028-07-01T00:00:00")),
+            ]
+        );
+        assert_eq!(md.payoff, dec!(35));
+    }
+
+    /// An array schedule that never redeems the notional has no maturity.
+    #[test]
+    fn an_unredeemable_array_schedule_is_reported() {
+        let terms = terms(json!({
+            "contractType": "LAX",
+            "contractRole": "RPA",
+            "statusDate": "2025-12-30T00:00:00",
+            "initialExchangeDate": "2026-01-01T00:00:00",
+            "notionalPrincipal": "100",
+            "arrayCycleAnchorDateOfPrincipalRedemption": ["2026-01-01T00:00:00"],
+            "arrayCycleOfPrincipalRedemption": ["P1YL1"],
+            "arrayNextPrincipalRedemptionPayment": [20],
+            "arrayIncreaseDecrease": ["INC"],
+            "dayCountConvention": "30E360"
+        }));
+        assert!(matches!(
+            LaxEngine.evaluate(&terms, &StateProvider::new()),
+            Err(EngineError::InvalidTransition(_))
+        ));
     }
 
     #[test]
