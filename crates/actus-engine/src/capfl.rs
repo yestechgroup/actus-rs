@@ -12,18 +12,15 @@
 //! `IPCL` plus the reset schedule `RRANX`/`RRCL`, `RRMO`, `RRMLT`, `RRSP`,
 //! `RRNXT`).
 //!
-//! **Capped run**: the underlying is re-evaluated through its own engine
-//! with a clamping risk factor observer. Per the PAM `STF_RR` transition
-//! `Ipnr+ = min(max(Ipnr + Δr, RRLF), RRLC)` the reset observation is
-//! clamped into `[RRLF, RRLC]` (the *life cap* `RRLC` / *life floor* `RRLF`
-//! strike rates; the parent's values, falling back to the underlying's own
-//! when the parent carries none). Because the child engine applies
-//! `observed x RRMLT + RRSP` after the observation, the clamp bounds are
-//! inverted through the affine transform; a non-positive `RRMLT` (which has
-//! no inverse) is reported as an invalid transition. The initial `IPNR` and
-//! `RRNXT` of the capped run are clamped directly. Both runs share the
-//! schedule (it depends only on attribute *presence*, not values), so the
-//! event streams pair positionally.
+//! **Capped run** (techspec CAPFL schedule): the underlying is evaluated
+//! once without `RRLC`/`RRLF` and once with the strikes set as its life cap
+//! `RRLC` and life floor `RRLF` (the parent's values, falling back to the
+//! underlying's own when the parent carries none). The underlying engine's
+//! own rate reset transition `Ipnr+ = min(max(Ipnr + Δr, RRLF), RRLC)`
+//! applies them (`common::reset_rate`, #43), after `RRMLT` and `RRSP` and
+//! together with any period cap or floor the underlying carries. Both runs
+//! share the schedule (it depends only on attribute *presence*, not values),
+//! so the event streams pair positionally.
 //!
 //! **Payoff convention**: at each underlying `IP` date the CAPFL holder
 //! receives `R(CNTRL) x |IP_uncapped - IP_capped|` — the absolute difference
@@ -35,8 +32,6 @@
 //! state is zero (all four testbed cases; SI-009). The last `IP` reports
 //! the matured status.
 
-use rust_decimal::Decimal;
-
 use actus_model::{
     ContractReferenceRole, ContractTerms, ContractType, DayCountConvention, EventType,
 };
@@ -46,7 +41,7 @@ use crate::daycount::normalize_timestamp;
 use crate::engine::{ContractEngine, EngineRegistry};
 use crate::event::ContractEvent;
 use crate::num::ck;
-use crate::risk::{ObservedCreditEvent, ObservedEvent, RiskFactorProvider};
+use crate::risk::RiskFactorProvider;
 use crate::state::{ContractState, ContractStatus};
 use crate::EngineError;
 
@@ -75,32 +70,17 @@ impl ContractEngine for CapflEngine {
                 "CAPFL needs a lifeCap (RRLC) or lifeFloor (RRLF) strike".to_string(),
             ));
         }
-        let multiplier = child.rate_multiplier.unwrap_or(Decimal::ONE);
-        if multiplier <= Decimal::ZERO {
-            return Err(EngineError::InvalidTransition(
-                "CAPFL clamping requires a positive rateMultiplier (RRMLT)".to_string(),
-            ));
-        }
-        let spread = child.rate_spread.unwrap_or(Decimal::ZERO);
-
-        let uncapped = child_registry().evaluate(&child, risk)?;
-        let mut clamped_terms = child;
-        if let Some(rate) = clamped_terms.nominal_interest_rate {
-            clamped_terms.nominal_interest_rate = Some(clamp_rate(rate, cap, floor));
-        }
-        if let Some(rate) = clamped_terms.next_reset_rate {
-            clamped_terms.next_reset_rate = Some(clamp_rate(rate, cap, floor));
-        }
-        let capped = child_registry().evaluate(
-            &clamped_terms,
-            &ClampedRiskProvider {
-                inner: risk,
-                cap,
-                floor,
-                multiplier,
-                spread,
-            },
-        )?;
+        // Techspec CAPFL schedule: the underlying evaluated once without
+        // `RRLC`/`RRLF` and once with the strikes as its life cap and floor,
+        // which its own rate reset transition applies (`STF_RR`, #43).
+        let mut uncapped_terms = child;
+        uncapped_terms.life_cap = None;
+        uncapped_terms.life_floor = None;
+        let mut capped_terms = uncapped_terms.clone();
+        capped_terms.life_cap = cap;
+        capped_terms.life_floor = floor;
+        let uncapped = child_registry().evaluate(&uncapped_terms, risk)?;
+        let capped = child_registry().evaluate(&capped_terms, risk)?;
         if capped.len() != uncapped.len() {
             return Err(EngineError::InvalidTransition(
                 "capped and uncapped underlying evaluations diverged".to_string(),
@@ -214,84 +194,13 @@ fn embedded_underlying(terms: &ContractTerms) -> Result<ContractTerms, EngineErr
     Ok(child)
 }
 
-/// Clamps a rate into the strike band `[RRLF, RRLC]` (only the set strikes
-/// apply).
-fn clamp_rate(rate: Decimal, cap: Option<Decimal>, floor: Option<Decimal>) -> Decimal {
-    let mut clamped = rate;
-    if let Some(cap) = cap {
-        if clamped > cap {
-            clamped = cap;
-        }
-    }
-    if let Some(floor) = floor {
-        if clamped < floor {
-            clamped = floor;
-        }
-    }
-    clamped
-}
-
-/// A risk factor observer whose rate observations are pre-clamped into the
-/// strike band (the capped run of the underlying evaluation).
-///
-/// The child engine computes `observed x RRMLT + RRSP` from the observation,
-/// so the strike band is inverted through the affine transform:
-/// `clamp(obs, (floor - spread) / mlt, (cap - spread) / mlt)`. With a
-/// positive multiplier (validated by the engine) this lands the reset rate
-/// inside `[floor, cap]` exactly.
-struct ClampedRiskProvider<'a> {
-    inner: &'a dyn RiskFactorProvider,
-    cap: Option<Decimal>,
-    floor: Option<Decimal>,
-    multiplier: Decimal,
-    spread: Decimal,
-}
-
-impl RiskFactorProvider for ClampedRiskProvider<'_> {
-    fn rate(&self, market_object_code: &str, at: chrono::NaiveDateTime) -> Option<Decimal> {
-        let observed = self.inner.rate(market_object_code, at)?;
-        let mut clamped = observed;
-        // A bound outside the Decimal range (or a zero multiplier, which the
-        // engine rejects up front) leaves no observation: the capped run then
-        // reports the missing risk factor instead of panicking.
-        if let Some(cap) = self.cap {
-            let bound = ((ck(cap) - self.spread) / self.multiplier).get().ok()?;
-            if clamped > bound {
-                clamped = bound;
-            }
-        }
-        if let Some(floor) = self.floor {
-            let bound = ((ck(floor) - self.spread) / self.multiplier).get().ok()?;
-            if clamped < bound {
-                clamped = bound;
-            }
-        }
-        Some(clamped)
-    }
-
-    fn index(&self, market_object_code: &str, at: chrono::NaiveDateTime) -> Option<Decimal> {
-        self.inner.index(market_object_code, at)
-    }
-
-    fn observed_events(&self) -> Vec<ObservedEvent> {
-        self.inner.observed_events()
-    }
-
-    fn observed_credit_events(&self) -> Vec<ObservedCreditEvent> {
-        self.inner.observed_credit_events()
-    }
-
-    fn analysis_horizon(&self) -> Option<chrono::NaiveDateTime> {
-        self.inner.analysis_horizon()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::risk::StateProvider;
     use actus_model::ContractReference;
     use chrono::NaiveDateTime;
+    use rust_decimal::Decimal;
     use rust_decimal_macros::dec;
     use serde_json::json;
 
@@ -478,17 +387,66 @@ mod tests {
     }
 
     #[test]
-    fn missing_strikes_and_non_positive_multiplier_are_reported() {
+    fn missing_strikes_are_reported() {
         let mut capfl = golden();
         capfl.life_cap = None;
         capfl.life_floor = None;
         let error = CapflEngine.evaluate(&capfl, &crossing_risk()).unwrap_err();
         assert!(matches!(error, EngineError::InvalidTransition(_)));
+    }
 
+    #[test]
+    fn non_positive_multipliers_are_bounded_after_the_transform() {
+        // Reset rate = -1 x obs + 0.04: uncapped 2% / -2% / 3% / 2% from
+        // the four resets, inside the [1.5%, 5%] band except the -2%, which
+        // floors to 1.5%: |-5,000 - 3,750| = 8,750 in the period it applies
+        // to. The former clamping observer could not invert a non-positive
+        // multiplier and rejected the contract (#43).
         let mut capfl = golden();
-        capfl.rate_multiplier = Some(Decimal::ZERO);
-        let error = CapflEngine.evaluate(&capfl, &crossing_risk()).unwrap_err();
-        assert!(matches!(error, EngineError::InvalidTransition(_)));
+        capfl.rate_multiplier = Some(dec!(-1));
+        capfl.rate_spread = Some(dec!(0.04));
+        let events = CapflEngine
+            .evaluate(&capfl, &crossing_risk())
+            .expect("events");
+        let ips: Vec<Decimal> = events.iter().map(|e| e.payoff).collect();
+        assert_eq!(
+            ips,
+            vec![
+                Decimal::ZERO,
+                Decimal::ZERO,
+                dec!(8750),
+                Decimal::ZERO,
+                Decimal::ZERO
+            ]
+        );
+    }
+
+    #[test]
+    fn underlying_period_bounds_apply_in_both_runs() {
+        // A period cap of 1% on the underlying limits the 2% -> 6% jump to
+        // 3% in both runs, so the 5% life cap is never breached.
+        let mut capfl = golden();
+        let mut child = embedded_underlying(&capfl).expect("child");
+        child.period_cap = Some(dec!(0.01));
+        capfl.contract_structure = Some(vec![ContractReference::contract(
+            child,
+            ContractReferenceRole::Underlying,
+        )]);
+        let events = CapflEngine
+            .evaluate(&capfl, &crossing_risk())
+            .expect("events");
+        let ips: Vec<Decimal> = events.iter().map(|e| e.payoff).collect();
+        // Uncapped: 2% / 3% / 1% / 2%; capped: 2% / 3% / 1.5% / 2%.
+        assert_eq!(
+            ips,
+            vec![
+                Decimal::ZERO,
+                Decimal::ZERO,
+                Decimal::ZERO,
+                dec!(1250),
+                Decimal::ZERO
+            ]
+        );
     }
 
     #[test]

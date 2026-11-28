@@ -56,8 +56,9 @@
 //! ## Scope (v2, honest)
 //!
 //! Covered: the full fixed-income core event set of PAM, LAM, NAM and ANN —
-//! `IED`, `PR`, `PRF` (ANN, `PRNXT` attribute absent), `IP`, `IPCI`, `RR`,
-//! `RRF`, `MD` — with role signs, the section 3 schedule (stubs, `EOMC`,
+//! `IED`, `PR`, `PRF` (ANN, `PRNXT` attribute absent), `IP`, `IPCI`, `RR`
+//! (with the `RRPF`/`RRPC` period and `RRLF`/`RRLC` life bounds), `RRF`,
+//! `MD` — with role signs, the section 3 schedule (stubs, `EOMC`,
 //! `BDC`, `NC`/`MF` calendars), the `A365`, `A360`, `30E360` day counts,
 //! the LAM redemption machinery (`PRNXT` constant, capped at the remaining
 //! notional), the NAM net-redemption machinery and the ANN annuity amount
@@ -581,7 +582,26 @@ fn evaluate_family(
                 let multiplier = rate_of(terms.rate_multiplier.unwrap_or(Decimal::ONE))?;
                 let spread = rate_of(terms.rate_spread.unwrap_or(Decimal::ZERO))?;
                 let updated = checked_div(checked_mul(observed, multiplier)?, RATE_ONE)?;
-                state.rate = checked_add(updated, spread)?;
+                let target = checked_add(updated, spread)?;
+                // Techspec PAM RR row (l. 991-995):
+                // Δr = min(max(target - Ipnr, RRPF), RRPC) and
+                // Ipnr+ = min(max(Ipnr + Δr, RRLF), RRLC); absent bounds
+                // are unbounded.
+                let mut delta = checked_sub(target, state.rate)?;
+                if let Some(floor) = terms.period_floor {
+                    delta = delta.max(rate_of(floor)?);
+                }
+                if let Some(cap) = terms.period_cap {
+                    delta = delta.min(rate_of(cap)?);
+                }
+                let mut rate = checked_add(state.rate, delta)?;
+                if let Some(floor) = terms.life_floor {
+                    rate = rate.max(rate_of(floor)?);
+                }
+                if let Some(cap) = terms.life_cap {
+                    rate = rate.min(rate_of(cap)?);
+                }
+                state.rate = rate;
                 0
             }
             Kind::ResetFixed => {

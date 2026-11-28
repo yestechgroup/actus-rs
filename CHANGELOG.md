@@ -107,6 +107,14 @@ Everything since the crates were imported from `onboarding-os`.
 - LAM caps the `PR` payoff at the remaining notional, as LAX, NAM and ANN
   do, so a carried `nextPrincipalRedemptionPayment` above the outstanding
   notional no longer over-redeems (#8).
+- Variable rate resets in PAM, LAM, LAX, NAM, ANN, CLM and UMP apply
+  `lifeCap`, `lifeFloor`, `periodCap` and `periodFloor` per the techspec
+  `RR` transition; they were silently ignored (#43, SI-011).
+- CAPFL evaluates its capped run with the strikes as the underlying's
+  `lifeCap`/`lifeFloor`, as the techspec CAPFL schedule states. It no
+  longer rejects a non-positive `rateMultiplier`, it respects period bounds
+  on the underlying, and it no longer clamps the initial `IPNR`/`RRNXT`
+  (#43).
 - Null elements in decimal array attributes are rejected instead of being
   dropped (#26).
 - Calendar events were invisible in browsers outside UTC, plus two other view

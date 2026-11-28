@@ -55,7 +55,7 @@ use actus_model::{
 
 use crate::common::{
     base_is_nt, base_tracks_notional, calculation_time, initial_base_amount, redemption_count,
-    role_sign, stub_series, term_scaling_multipliers,
+    reset_rate, role_sign, stub_series, term_scaling_multipliers,
 };
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::engine::ContractEngine;
@@ -763,11 +763,11 @@ impl Context {
                                     code: code.to_string(),
                                     at: slot.calc.to_string(),
                                 })?;
-                        let multiplier = terms.rate_multiplier.unwrap_or(Decimal::ONE);
                         let spread = self
                             .array_rate(terms, slot.segment)
                             .unwrap_or(terms.rate_spread.unwrap_or(Decimal::ZERO));
-                        state.nominal_interest_rate = (ck(observed) * multiplier + spread).get()?;
+                        state.nominal_interest_rate =
+                            reset_rate(terms, state.nominal_interest_rate, observed, spread)?;
                     }
                     // `F` and the attribute default: the segment rate is the
                     // new fixed nominal interest rate.
@@ -793,9 +793,12 @@ impl Context {
                             code: code.to_string(),
                             at: slot.calc.to_string(),
                         })?;
-                let multiplier = terms.rate_multiplier.unwrap_or(Decimal::ONE);
-                let spread = terms.rate_spread.unwrap_or(Decimal::ZERO);
-                state.nominal_interest_rate = (ck(observed) * multiplier + spread).get()?;
+                state.nominal_interest_rate = reset_rate(
+                    terms,
+                    state.nominal_interest_rate,
+                    observed,
+                    terms.rate_spread.unwrap_or(Decimal::ZERO),
+                )?;
                 Decimal::ZERO
             }
             Kind::RateResetFixed => {

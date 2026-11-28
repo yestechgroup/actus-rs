@@ -48,7 +48,7 @@ use actus_model::{
 };
 
 use crate::common::rolls_before;
-use crate::common::{calculate_first, role_sign, stub_series};
+use crate::common::{calculate_first, reset_rate, role_sign, stub_series};
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::engine::ContractEngine;
 use crate::event::{sequence_rank, ContractEvent};
@@ -499,9 +499,12 @@ impl Context {
                                     code: code.to_string(),
                                     at: slot.obs.to_string(),
                                 })?;
-                        let multiplier = terms.rate_multiplier.unwrap_or(Decimal::ONE);
-                        let spread = terms.rate_spread.unwrap_or(Decimal::ZERO);
-                        (ck(observed) * multiplier + spread).get()?
+                        reset_rate(
+                            terms,
+                            state.nominal_interest_rate,
+                            observed,
+                            terms.rate_spread.unwrap_or(Decimal::ZERO),
+                        )?
                     }
                 };
                 Decimal::ZERO
