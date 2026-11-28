@@ -407,3 +407,82 @@ without the attribute still evaluate.
 The dictionary rank of `XD` is needed by every case with `XD` and `STD` at
 the maturity, for example option02.
 
+---
+
+## SI-009: FXOUT, SWPPV and CAPFL: settlement modes, unsigned `TD`, no derived states
+
+**Section.** FXOUT (techspec, schedule and functions); SWPPV (l. 2107–2240);
+CAPFL. Also SI-005's open SWPPV question about which engines emit `IPFX`
+and `IPFL`.
+
+**Question.** The vendored testbeds (`actus-tests-fxout.json`,
+`actus-tests-swppv.json`, `actus-tests-capfl.json`) disagree with the
+engines, and in places with the techspec:
+
+- **FXOUT** ignored `deliverySettlement` and always paid one net `MD`
+  settlement observed at `MD`. It also reported `sgn · NT` as its notional
+  state. The testbed expects:
+  - two gross `MD` legs for `D` or an unset value (fxout01: `+2000` USD,
+    `−1000` EUR);
+  - for `S`, one `STD` at `MD + settlementPeriod` paying
+    `sgn · (NT − O(CUR2/CUR, MD) · NT2)` (fxout11: observed on 01-10,
+    paid on 01-15);
+  - `notionalPrincipal = 0` throughout.
+
+  The techspec names the delivered legs `STD(1)/STD(2)` at `MD`.
+- **SWPPV** built two synthetic PAM legs and merged them, which netted the
+  `IED` notional to 0 and paid one `IP`. It rejected the dictionary roles
+  `RF`/`PF`, and `ContractTerms` had no `nominalInterestRate2`. The testbed
+  expects:
+  - `Nt = sgn · NT` from `IED`;
+  - the floating rate starting at `IPNR2`;
+  - `IPFX` paying `sgn · Y · IPNR · NT`, then `IPFL` paying
+    `−sgn · Y · Ipnr · NT`, under `D`, and one net `IP` under `S`;
+  - `MD` paying 0 with the rate kept, and `PRD` paying `−sgn · PPRD`;
+  - accrued interest reported as the signed fixed-leg accrual.
+
+  The techspec signs the legs twice (`sgn` times an already signed `Nt`),
+  calls the maturity event `PR` and zeroes `Ipnr` at `PR`/`TD`.
+- **`TD`** pays the unsigned `PTD` in both testbeds: fxout10 (`RPL`) pays
+  `+100`, swppv13 (`PF`) pays `+400`. The techspec's `POF_TD` is
+  `sgn · PTD`, and the STK testbed does sign it (SI-007).
+- **CAPFL** appended a zero-payoff `MD` and copied the uncapped
+  underlying's states. The techspec CAPFL schedule has no `MD`, and every
+  testbed event reports zero states.
+- **Settlement period.** The FXOUT and CEG testbeds write settlement
+  periods with an ACTUS stub suffix (`P1DL0`, `P5DL0`), which the parser
+  rejected.
+
+**Readings.**
+
+1. Keep the engines.
+2. Follow the techspec rows literally.
+3. Follow the testbeds.
+
+**Chosen.** Reading 3.
+- **FXOUT.**
+  - `D` and an unset value deliver the two gross `MD` legs, each in its own
+    currency.
+  - `S` pays the net `STD` at the business-day-shifted `MD + STP`, at the
+    rate observed at `MD`.
+  - No notional state. `TD` pays the unsigned `PTD`.
+- **SWPPV degenerate mode** (no `contractStructure`) is now the swap's own
+  state machine, `swppv::evaluate_native`.
+  - The interest dates are `S(IPANX, IPCL, MD)`; the resets are
+    `S(RRANX, RRCL, MD)` without the maturity, or the anchor alone.
+  - `IPFX` and `IPFL` are emitted under `D`, and one net `IP` under `S` or
+    an unset value, so that existing unset terms keep their net payment.
+  - `TD` pays the unsigned `PTD`. Events before `PRD` are evaluated but not
+    reported.
+  - `RF`/`PF` sign like `RFL`/`PFL`.
+  - The composed mode (`contractStructure` legs) is unchanged.
+- **Model.** `ContractTerms` gains the dictionary attribute
+  `nominalInterestRate2` (`IPNR2`).
+- **CAPFL** reports only the `IP` differences, with zero states. The last
+  `IP` carries the matured status.
+- **Settlement-period parser.** `add_period` accepts and ignores a trailing
+  stub indicator (`L0`, `L1`, `S0`, `S1`).
+
+**Evidence.** FXOUT 12/12, SWPPV 14/14 and CAPFL 4/4 at the pinned commit
+`f7a8064`.
+

@@ -92,6 +92,15 @@ pub struct ContractTerms {
         skip_serializing_if = "Option::is_none"
     )]
     pub nominal_interest_rate: Option<Decimal>,
+    /// ACTUS attribute `IPNR2` — Nominal Interest Rate 2: the initial rate
+    /// of the floating leg of a plain vanilla swap (SWPPV).
+    #[serde(
+        rename = "nominalInterestRate2",
+        default,
+        deserialize_with = "decimal_option::deserialize",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub nominal_interest_rate2: Option<Decimal>,
     /// ACTUS attribute `IPAC` — Accrued Interest.
     #[serde(
         rename = "accruedInterest",
@@ -1067,6 +1076,7 @@ impl ContractTerms {
             maturity_date: None,
             notional_principal: None,
             nominal_interest_rate: None,
+            nominal_interest_rate2: None,
             accrued_interest: None,
             cycle_anchor_date_of_interest_payment: None,
             cycle_of_interest_payment: None,
@@ -1173,7 +1183,7 @@ impl ContractTerms {
     /// Builders use this against the generated applicability tables to enforce
     /// required and applicable sets.
     #[must_use]
-    pub fn presence(&self) -> [(&'static str, bool); 107] {
+    pub fn presence(&self) -> [(&'static str, bool); 108] {
         [
             ("contractType", true),
             ("contractID", self.contract_id.is_some()),
@@ -1184,6 +1194,10 @@ impl ContractTerms {
             ("maturityDate", self.maturity_date.is_some()),
             ("notionalPrincipal", self.notional_principal.is_some()),
             ("nominalInterestRate", self.nominal_interest_rate.is_some()),
+            (
+                "nominalInterestRate2",
+                self.nominal_interest_rate2.is_some(),
+            ),
             ("accruedInterest", self.accrued_interest.is_some()),
             (
                 "cycleAnchorDateOfInterestPayment",

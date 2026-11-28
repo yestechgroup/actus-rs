@@ -197,7 +197,10 @@ pub(crate) fn settlement_date(
 /// Adds an ISO 8601 period (`P<n>D|W|M|Y`) to a timestamp.
 ///
 /// Days and weeks add calendar durations; months and years step through the
-/// cycle machinery with the end of month convention applied.
+/// cycle machinery with the end of month convention applied. A trailing
+/// ACTUS stub indicator (`L0`, `L1`, `S`), which the FXOUT and CEG testbeds
+/// write on settlement periods (`P1DL0`, `P5DL0`), is accepted and has no
+/// effect on a single period.
 pub(crate) fn add_period(
     at: NaiveDateTime,
     raw: &str,
@@ -208,6 +211,12 @@ pub(crate) fn add_period(
     let body = upper.strip_prefix('P').ok_or_else(invalid)?;
     let digits: String = body.chars().take_while(|c| c.is_ascii_digit()).collect();
     let period = &body[digits.len()..];
+    let period = period
+        .strip_suffix("L0")
+        .or_else(|| period.strip_suffix("L1"))
+        .or_else(|| period.strip_suffix("S0"))
+        .or_else(|| period.strip_suffix("S1"))
+        .unwrap_or(period);
     let n: i64 = digits.parse().map_err(|_| invalid())?;
     match period {
         "D" => at

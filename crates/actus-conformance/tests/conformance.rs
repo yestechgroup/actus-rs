@@ -359,17 +359,38 @@ fn com_testbed_gate() {
 
 #[test]
 fn fxout_testbed_gate() {
-    gate("fxout", 12, 20, &["fxout06"]);
+    gate(
+        "fxout",
+        12,
+        20,
+        &[
+            "fxout01", "fxout02", "fxout03", "fxout04", "fxout05", "fxout06", "fxout07", "fxout08",
+            "fxout09", "fxout10", "fxout11", "fxout12",
+        ],
+    );
 }
 
 #[test]
 fn swppv_testbed_gate() {
-    gate("swppv", 14, 197, &[]);
+    gate(
+        "swppv",
+        14,
+        197,
+        &[
+            "swppv01", "swppv02", "swppv03", "swppv04", "swppv05", "swppv06", "swppv07", "swppv08",
+            "swppv09", "swppv10", "swppv11", "swppv12", "swppv13", "swppv14",
+        ],
+    );
 }
 
 #[test]
 fn capfl_testbed_gate() {
-    gate("capfl", 4, 16, &[]);
+    gate(
+        "capfl",
+        4,
+        16,
+        &["capfl01", "capfl02", "capfl03", "capfl04"],
+    );
 }
 
 #[test]
