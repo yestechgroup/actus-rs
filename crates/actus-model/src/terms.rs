@@ -517,21 +517,36 @@ pub struct ContractTerms {
         skip_serializing_if = "Option::is_none"
     )]
     pub cycle_of_fee: Option<Cycle>,
-    /// ACTUS attribute `DVANX` — Cycle Anchor Date Of Dividend.
+    /// ACTUS attribute `DVANX` — Cycle Anchor Date Of Dividend. The STK
+    /// testbed spells it `cycleAnchorDateOfDividendPayment` (accepted as an
+    /// alias, vendor README known quirk 9).
     #[serde(
         rename = "cycleAnchorDateOfDividend",
+        alias = "cycleAnchorDateOfDividendPayment",
         default,
         deserialize_with = "timestamp_option::deserialize",
         skip_serializing_if = "Option::is_none"
     )]
     pub cycle_anchor_date_of_dividend: Option<NaiveDateTime>,
-    /// ACTUS attribute `DVCL` — Cycle Of Dividend.
+    /// ACTUS attribute `DVCL` — Cycle Of Dividend. The STK testbed spells it
+    /// `cycleOfDividendPayment` (accepted as an alias, known quirk 9).
     #[serde(
         rename = "cycleOfDividend",
+        alias = "cycleOfDividendPayment",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub cycle_of_dividend: Option<Cycle>,
+    /// `marketObjectCodeOfDividends` — the market object whose observations
+    /// are the per-unit dividends of an STK position. Carried by the STK
+    /// testbed (stk06 to stk10), absent from dictionary v1.4 (SI-007).
+    #[serde(
+        rename = "marketObjectCodeOfDividends",
+        default,
+        deserialize_with = "crate::serde_helpers::string_option::deserialize",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub market_object_code_of_dividends: Option<String>,
     /// ACTUS attribute `DVEX` — Ex Dividend Date.
     #[serde(
         rename = "exDividendDate",
@@ -1081,6 +1096,7 @@ impl ContractTerms {
             rate_spread: None,
             next_reset_rate: None,
             fixing_days: None,
+            market_object_code_of_dividends: None,
             market_object_code_of_rate_reset: None,
             premium_discount_at_ied: None,
             capitalization_end_date: None,
@@ -1157,7 +1173,7 @@ impl ContractTerms {
     /// Builders use this against the generated applicability tables to enforce
     /// required and applicable sets.
     #[must_use]
-    pub fn presence(&self) -> [(&'static str, bool); 106] {
+    pub fn presence(&self) -> [(&'static str, bool); 107] {
         [
             ("contractType", true),
             ("contractID", self.contract_id.is_some()),
@@ -1340,6 +1356,10 @@ impl ContractTerms {
                 self.cycle_anchor_date_of_dividend.is_some(),
             ),
             ("cycleOfDividend", self.cycle_of_dividend.is_some()),
+            (
+                "marketObjectCodeOfDividends",
+                self.market_object_code_of_dividends.is_some(),
+            ),
             ("exDividendDate", self.ex_dividend_date.is_some()),
             (
                 "nextDividendPaymentAmount",

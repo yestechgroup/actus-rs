@@ -39,7 +39,7 @@ Everything since the crates were imported from `onboarding-os`.
     (`tests/never_panics.rs`).
   - A contract-role-sign property test (`tests/properties.rs`).
 - `EngineError::Arithmetic` for decimal overflow and division by zero.
-- `docs/spec-interpretations.md` (SI-001 to SI-006).
+- `docs/spec-interpretations.md` (SI-001 to SI-007).
 - The v1.0 roadmap (`ROADMAP.md`), plus `CONTRIBUTING.md` and `SECURITY.md`.
 - The 11 remaining official testbeds of the pinned `actus-tests` commit
   (STK, COM, FXOUT, SWPPV, CAPFL, OPTNS, FUTUR, CEG, UMP, LAX and the ANN
@@ -52,6 +52,15 @@ Everything since the crates were imported from `onboarding-os`.
   generated from `crates/actus-model/extensions/event-types.json`, with
   `EventType::DICTIONARY`, `EventType::EXTENSIONS` and `is_dictionary()`
   (SI-005).
+- `RiskFactorProvider::analysis_horizon()` (default `None`), with
+  `StateProvider::with_analysis_horizon` and
+  `ObservedRiskFactors::with_analysis_horizon`. The conformance harness sets
+  it from each case's `to`. Open schedules roll up to it, or ten years past
+  the status date without one.
+- `ContractTerms::market_object_code_of_dividends`
+  (`marketObjectCodeOfDividends`), and the aliases
+  `cycleAnchorDateOfDividendPayment` and `cycleOfDividendPayment` (vendor
+  README known quirk 9).
 
 ### Changed
 
@@ -106,6 +115,15 @@ Everything since the crates were imported from `onboarding-os`.
   - `INC` segments emit `PI` instead of `PD` (SI-006, superseding SI-002).
   - `arrayFixedVariable` is applied per rate segment, and an `F` segment
     emits `RRF` instead of `RR` (#44).
+- STK (10/10, was 0/10) and COM (4/4, was 0/4) pass their official testbeds
+  (SI-007).
+  - Positions carry no notional state.
+  - `quantity` defaults to 1.
+  - `purchaseDate` and `priceAtPurchaseDate` are optional.
+  - STK dividends are observed on `marketObjectCodeOfDividends`, else on
+    `CID-DV`, and are business-day shifted.
+  - An open dividend schedule rolls to the analysis horizon instead of
+    paying only its anchor.
 - A CAPFL seller (`SEL`), and other roles in several engines, had the wrong
   role sign (#38).
 - STK, UMP and CLM silently cut schedules after 20,000 rolls (#39).

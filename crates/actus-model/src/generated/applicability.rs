@@ -10,8 +10,9 @@
 //!   scenario-annotated (`NN(5,1,1)` = mandatory only in a side scenario);
 //! - `applicable`: matrix value starts with `NN` or `x`; working notes on
 //!   unreleased types land in neither table. `fixingDays` is appended to the
-//!   applicable set of `ANN`/`LAM`/`NAM` (the testbeds carry it but the
-//!   dictionary v1.4 matrix and terms do not define it);
+//!   applicable set of `ANN`/`LAM`/`NAM` and `marketObjectCodeOfDividends`
+//!   to that of `STK` (the testbeds carry them but the dictionary v1.4
+//!   matrix and terms do not define them);
 //! - `base_required`: what the applicability-enforcing builders require for
 //!   the base contract.
 
@@ -1363,6 +1364,7 @@ pub const STK_APPLICABLE: &[&str] = &[
     "endOfMonthConvention",
     "exDividendDate",
     "marketObjectCode",
+    "marketObjectCodeOfDividends",
     "marketValueObserved",
     "nextDividendPaymentAmount",
     "nonPerformingDate",

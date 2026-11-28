@@ -311,6 +311,24 @@ pub(crate) fn redemption_count(notional: Decimal, prnxt: Decimal) -> Option<u64>
     (ck(notional) / prnxt).get().ok()?.ceil().to_u64()
 }
 
+/// How far an open schedule (one with no maturity or termination to end
+/// it) rolls past the status date when the environment sets no analysis
+/// horizon: ten years, the actus-core default for open-ended contracts.
+pub(crate) const OPEN_SCHEDULE_CAP_MONTHS: u32 = 120;
+
+/// The inclusive end of an open schedule: the environment's analysis
+/// horizon ([`crate::risk::RiskFactorProvider::analysis_horizon`], a testbed case's
+/// `to`), else the status date plus [`OPEN_SCHEDULE_CAP_MONTHS`].
+pub(crate) fn open_schedule_end(
+    risk: &dyn crate::risk::RiskFactorProvider,
+    t0: NaiveDateTime,
+) -> NaiveDateTime {
+    risk.analysis_horizon().unwrap_or_else(|| {
+        t0.checked_add_months(chrono::Months::new(OPEN_SCHEDULE_CAP_MONTHS))
+            .unwrap_or(NaiveDateTime::MAX)
+    })
+}
+
 /// The anchor followed by every cycle roll strictly before `end`, without
 /// stub correction and without business day shifting (the CLM, UMP and STK
 /// series idiom).
