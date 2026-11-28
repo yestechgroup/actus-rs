@@ -1,34 +1,28 @@
-//! FUTUR: Future (paper §7.16, section 5 "Risk Factor Observer").
+//! FUTUR: Future (techspec FUTUR schedule and functions, paper §7.16).
 //!
-//! A cash-settled future on an observed underlying market object. The
-//! contract holds no schedule of its own beyond maturity: the single `MD`
-//! event pays `R(CNTRL) x NT x (S_t - PFUT)` where `S_t` is the underlying
-//! price observed at maturity via `O_rf(MOC, MD)` — the `marketObjectCode`
-//! attribute names the underlying price series, observed through the *index*
-//! namespace of the risk factor observer (the OPTNS convention).
+//! A cash-settled future on an underlying market object, evaluated by the
+//! shared OPTNS machinery ([`crate::optns::evaluate_exercised`]): `PRD`
+//! pays `-sgn x PPRD`, `MD` and `XD` at the maturity pay nothing, and `STD`
+//! at `XD + settlementPeriod` pays `sgn x Xa`. The exercise amount is
+//! `Xa = S - PFUT`, with `S` the underlying (the `UDL`/`MOC`
+//! `contractStructure` entry) observed at maturity and `PFUT` the
+//! `futuresPrice`; unlike an option it can be negative (future01: `-16.3`).
+//! Payoffs are per unit and every event reports `notionalPrincipal = 0`
+//! (SI-008).
 //!
-//! The agreed futures price comes from the `futuresPrice` (`PFUT`)
-//! attribute. Unlike OPTNS there is no `exerciseAmount` fallback: an
-//! unobserved underlying is reported as `RiskFactorMissing`.
-//!
-//! Delivery settlement (`DS`): only cash settlement (`D`, the default when
-//! unset) is implemented — physical delivery (`S`) reports an invalid
-//! transition.
-//!
-//! Contract role sign (dictionary Table 1): the long roles (`BUY`, `RPA`,
-//! `LG`, `RFL`, `COL`, `CNO`, `UDL`, `UDLP`) carry `+1` and receive
-//! `S_t - PFUT`; the short roles (`SEL`, `RPL`, `ST`/`RF`, `PFL`, `UDLM`)
-//! carry `-1`.
+//! Delivery settlement (`DS`, dictionary: `S` cash, `D` physical): cash
+//! settlement is implemented, physical delivery reports an invalid
+//! transition. Every testbed case sets `S`; an unset value settles in
+//! cash.
 
-use actus_model::{ContractTerms, ContractType, DeliverySettlement, EventType};
+use actus_model::{ContractTerms, ContractType};
 
-use crate::common::contract_role_sign;
 use crate::daycount::normalize_timestamp;
 use crate::engine::ContractEngine;
 use crate::event::ContractEvent;
 use crate::num::ck;
+use crate::optns::evaluate_exercised;
 use crate::risk::RiskFactorProvider;
-use crate::state::{ContractState, ContractStatus};
 use crate::EngineError;
 
 /// Implementation of the FUTUR contract type.
@@ -40,50 +34,22 @@ impl ContractEngine for FuturEngine {
         ContractType::Futur
     }
 
-    /// Evaluates the cash-settled maturity payoff.
+    /// Evaluates the purchase, maturity, exercise and settlement events.
     fn evaluate(
         &self,
         terms: &ContractTerms,
         risk: &dyn RiskFactorProvider,
     ) -> Result<Vec<ContractEvent>, EngineError> {
-        if terms.delivery_settlement == Some(DeliverySettlement::S) {
-            return Err(EngineError::InvalidTransition(
-                "physical delivery is not implemented: FUTUR settles in cash only".to_string(),
-            ));
-        }
-        let sign = contract_role_sign(terms.contract_role);
         let maturity = terms
             .maturity_date
             .map(normalize_timestamp)
             .ok_or(EngineError::MissingAttribute("maturityDate"))?;
-        let notional = terms
-            .notional_principal
-            .ok_or(EngineError::MissingAttribute("notionalPrincipal"))?;
         let futures_price = terms
             .futures_price
             .ok_or(EngineError::MissingAttribute("futuresPrice"))?;
-        let code = terms
-            .market_object_code
-            .clone()
-            .ok_or(EngineError::MissingAttribute("marketObjectCode"))?;
-        let underlying = risk
-            .index(&code, maturity)
-            .ok_or(EngineError::RiskFactorMissing {
-                code,
-                at: maturity.to_string(),
-            })?;
-
-        Ok(vec![ContractEvent {
-            event_type: EventType::Maturity,
-            time: maturity,
-            payoff: (ck(sign) * notional * (ck(underlying) - futures_price)).get()?,
-            currency: terms.currency.clone(),
-            state: ContractState {
-                status_date: maturity,
-                contract_status: ContractStatus::Matured,
-                ..ContractState::default()
-            },
-        }])
+        evaluate_exercised(terms, risk, maturity, |underlying| {
+            (ck(underlying) - futures_price).get()
+        })
     }
 }
 
@@ -91,32 +57,38 @@ impl ContractEngine for FuturEngine {
 mod tests {
     use super::*;
     use crate::risk::StateProvider;
-    use actus_model::ContractRole;
+    use actus_model::{ContractRole, DeliverySettlement, EventType};
     use chrono::NaiveDateTime;
+    use rust_decimal::Decimal;
     use rust_decimal_macros::dec;
     use serde_json::json;
 
+    /// A cash-settled wheat future (the testbed shape): bought for 2 on
+    /// 2025-01-02, futures price 100, maturing 2025-06-30.
     fn terms() -> ContractTerms {
         serde_json::from_value(json!({
             "contractType": "FUTUR",
             "contractID": "futur01",
-            "contractRole": "RPA",
+            "contractRole": "BUY",
             "currency": "USD",
             "statusDate": "2025-01-01T00:00:00",
+            "purchaseDate": "2025-01-02T00:00:00",
+            "priceAtPurchaseDate": "2",
             "maturityDate": "2025-06-30T00:00:00",
-            "notionalPrincipal": "10",
             "futuresPrice": "100",
-            "marketObjectCode": "CM-WHEAT"
+            "settlementPeriod": "P0D",
+            "deliverySettlement": "S",
+            "contractStructure": [{
+                "object": {"marketObjectCode": "CM-WHEAT"},
+                "referenceType": "MOC",
+                "referenceRole": "UDL"
+            }]
         }))
         .expect("terms")
     }
 
-    fn risk(price: &str) -> StateProvider {
-        StateProvider::new().with_index(
-            "CM-WHEAT",
-            t("2025-06-30T00:00:00"),
-            price.parse().unwrap(),
-        )
+    fn risk(price: Decimal) -> StateProvider {
+        StateProvider::new().with_index("CM-WHEAT", t("2025-06-30T00:00:00"), price)
     }
 
     fn t(s: &str) -> NaiveDateTime {
@@ -124,39 +96,52 @@ mod tests {
     }
 
     #[test]
-    fn golden_pays_notional_times_underlying_minus_futures_price() {
+    fn settles_underlying_minus_futures_price() {
         let events = FuturEngine
-            .evaluate(&terms(), &risk("110"))
+            .evaluate(&terms(), &risk(dec!(110)))
             .expect("events");
-        assert_eq!(events.len(), 1);
-        let md = &events[0];
-        assert_eq!(md.event_type, EventType::Maturity);
-        assert_eq!(md.time, t("2025-06-30T00:00:00"));
-        // 10 x (110 - 100) = +100 for the long position.
-        assert_eq!(md.payoff, dec!(100));
-        assert_eq!(md.state.contract_status, ContractStatus::Matured);
+        let stream: Vec<(EventType, Decimal)> =
+            events.iter().map(|e| (e.event_type, e.payoff)).collect();
+        assert_eq!(
+            stream,
+            vec![
+                (EventType::Purchase, dec!(-2)),
+                (EventType::Maturity, Decimal::ZERO),
+                (EventType::Exercise, Decimal::ZERO),
+                (EventType::Settlement, dec!(10)),
+            ]
+        );
+        assert_eq!(events[3].time, t("2025-06-30T00:00:00"));
     }
 
     #[test]
     fn short_position_carries_the_negative_payoff() {
         let mut future = terms();
         future.contract_role = Some(ContractRole::Sel);
-        let events = FuturEngine.evaluate(&future, &risk("110")).expect("events");
-        assert_eq!(events[0].payoff, dec!(-100));
+        let events = FuturEngine
+            .evaluate(&future, &risk(dec!(110)))
+            .expect("events");
+        assert_eq!(events.last().expect("STD").payoff, dec!(-10));
     }
 
+    /// Unlike an option, a losing future settles negative (future01).
     #[test]
-    fn losing_position_pays_negative() {
-        let events = FuturEngine.evaluate(&terms(), &risk("95")).expect("events");
-        assert_eq!(events[0].payoff, dec!(-50));
+    fn losing_position_settles_negative() {
+        let events = FuturEngine
+            .evaluate(&terms(), &risk(dec!(95)))
+            .expect("events");
+        assert_eq!(events.last().expect("STD").payoff, dec!(-5));
     }
 
+    /// Dictionary: `S` is cash settlement, `D` physical delivery.
     #[test]
     fn physical_delivery_is_out_of_scope() {
         let mut future = terms();
-        future.delivery_settlement = Some(DeliverySettlement::S);
-        let error = FuturEngine.evaluate(&future, &risk("110")).unwrap_err();
+        future.delivery_settlement = Some(DeliverySettlement::D);
+        let error = FuturEngine.evaluate(&future, &risk(dec!(110))).unwrap_err();
         assert!(matches!(error, EngineError::InvalidTransition(_)));
+        future.delivery_settlement = None;
+        assert!(FuturEngine.evaluate(&future, &risk(dec!(110))).is_ok());
     }
 
     #[test]
@@ -172,25 +157,16 @@ mod tests {
         let error = FuturEngine
             .evaluate(
                 &serde_json::from_value(json!({"contractType": "FUTUR"})).expect("terms"),
-                &risk("110"),
+                &risk(dec!(110)),
             )
             .unwrap_err();
         assert!(matches!(
             error,
             EngineError::MissingAttribute("maturityDate")
         ));
-
-        let mut future = terms();
-        future.market_object_code = None;
-        let error = FuturEngine.evaluate(&future, &risk("110")).unwrap_err();
-        assert!(matches!(
-            error,
-            EngineError::MissingAttribute("marketObjectCode")
-        ));
-
         let mut future = terms();
         future.futures_price = None;
-        let error = FuturEngine.evaluate(&future, &risk("110")).unwrap_err();
+        let error = FuturEngine.evaluate(&future, &risk(dec!(110))).unwrap_err();
         assert!(matches!(
             error,
             EngineError::MissingAttribute("futuresPrice")

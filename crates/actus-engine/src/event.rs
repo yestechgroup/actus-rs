@@ -4,7 +4,7 @@
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 
-use actus_model::EventType;
+use actus_model::{ContractType, EventType};
 
 use crate::state::ContractState;
 
@@ -37,6 +37,25 @@ pub struct ContractEvent {
 /// the ordering is a deterministic total order for any event list.
 pub fn sort_events(events: &mut [ContractEvent]) {
     events.sort_by_key(|e| (e.time, sequence_rank(e.event_type)));
+}
+
+/// Orders the events of one contract type: [`sort_events`] with the
+/// per-type ranks of [`sequence_rank_for`]. [`crate::EngineRegistry`]
+/// sorts every evaluation this way.
+pub fn sort_events_of(contract_type: ContractType, events: &mut [ContractEvent]) {
+    events.sort_by_key(|e| (e.time, sequence_rank_for(contract_type, e.event_type)));
+}
+
+/// The same-timestamp sequence rank of an event type within one contract
+/// type: [`sequence_rank`], except that OPTNS and FUTUR keep the
+/// dictionary rank of `XD` (20). Their testbeds order the maturity events
+/// `MD, XD, STD` (option02, future02), the dictionary order, while the
+/// CLM exercise notice runs before `IP`.
+pub fn sequence_rank_for(contract_type: ContractType, event_type: EventType) -> u8 {
+    match (contract_type, event_type) {
+        (ContractType::Optns | ContractType::Futur, EventType::Exercise) => event_type.priority(),
+        _ => sequence_rank(event_type),
+    }
 }
 
 /// The effective same-timestamp sequence rank of an event type.

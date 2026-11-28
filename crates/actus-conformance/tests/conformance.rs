@@ -374,12 +374,30 @@ fn capfl_testbed_gate() {
 
 #[test]
 fn optns_testbed_gate() {
-    gate("optns", 23, 86, &[]);
+    gate(
+        "optns",
+        23,
+        86,
+        &[
+            "option01", "option02", "option03", "option04", "option05", "option06", "option07",
+            "option08", "option09", "option10", "option11", "option12", "option13", "option14",
+            "option15", "option16", "option17", "option18", "option19", "option20", "option21",
+            "option22", "option23",
+        ],
+    );
 }
 
 #[test]
 fn futur_testbed_gate() {
-    gate("futur", 14, 50, &[]);
+    gate(
+        "futur",
+        14,
+        50,
+        &[
+            "future01", "future02", "future03", "future04", "future05", "future06", "future07",
+            "future08", "future09", "future10", "future11", "future12", "future13", "future14",
+        ],
+    );
 }
 
 #[test]
