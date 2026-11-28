@@ -408,6 +408,40 @@ pub(crate) fn apply_prepayment(
     Ok(signed)
 }
 
+/// Whether a prepayment keeps the maturity and lowers the redemptions that
+/// follow it (`prepaymentEffect = A`, SI-014). `M` and an absent attribute
+/// keep `Prnxt`, so the amortisation ends early instead.
+pub(crate) fn reduces_redemption(terms: &ContractTerms) -> bool {
+    terms.prepayment_effect == Some(PrepaymentEffect::ReducesRedemptionAmount)
+}
+
+/// The factor `|Nt⁺| / |Nt⁻|` a prepayment lowers the notional by: one when
+/// nothing was outstanding (SI-014).
+pub(crate) fn prepayment_ratio(before: Decimal, after: Decimal) -> Result<Decimal, EngineError> {
+    if before.is_zero() {
+        return Ok(Decimal::ONE);
+    }
+    (ck(after.abs()) / before.abs()).get()
+}
+
+/// Under `prepaymentEffect = A`, scales the carried `Prnxt` by the
+/// prepayment ratio, so the redemption profile keeps its shape at the lower
+/// notional and the maturity holds (LAM, NAM; SI-014). `before` is the
+/// notional before the prepayment. Returns the ratio applied.
+pub(crate) fn rescale_redemption(
+    state: &mut ContractState,
+    before: Decimal,
+    terms: &ContractTerms,
+) -> Result<Decimal, EngineError> {
+    if !reduces_redemption(terms) {
+        return Ok(Decimal::ONE);
+    }
+    let ratio = prepayment_ratio(before, state.notional_principal)?;
+    state.next_principal_redemption_payment =
+        (ck(state.next_principal_redemption_payment) * ratio).get()?;
+    Ok(ratio)
+}
+
 /// `POF_PY`/`STF_PY` (techspec PAM functions, LAM `STF_PY`; SI-013): the
 /// penalty a prepayment at `time` triggers, from the state before the
 /// prepayment. `yf` is `Y(Sd⁻, t)` and `accrual` the period accrual on the
@@ -820,6 +854,30 @@ mod tests {
             initial_accrued(&quarterly_loan(json!({})), &state, ied, dcc, Decimal::ONE).unwrap(),
             Decimal::ZERO
         );
+    }
+
+    #[test]
+    fn prepayment_ratio_is_one_without_an_outstanding_notional() {
+        assert_eq!(prepayment_ratio(dec!(0), dec!(0)).unwrap(), Decimal::ONE);
+        assert_eq!(
+            prepayment_ratio(dec!(-1000), dec!(-800)).unwrap(),
+            dec!(0.8)
+        );
+        let mut state = ContractState::initial(&quarterly_loan(json!({})));
+        state.notional_principal = dec!(800);
+        state.next_principal_redemption_payment = dec!(100);
+        let kept = quarterly_loan(json!({ "prepaymentEffect": "M" }));
+        assert_eq!(
+            rescale_redemption(&mut state, dec!(1000), &kept).unwrap(),
+            Decimal::ONE
+        );
+        assert_eq!(state.next_principal_redemption_payment, dec!(100));
+        let reduced = quarterly_loan(json!({ "prepaymentEffect": "A" }));
+        assert_eq!(
+            rescale_redemption(&mut state, dec!(1000), &reduced).unwrap(),
+            dec!(0.8)
+        );
+        assert_eq!(state.next_principal_redemption_payment, dec!(80));
     }
 
     #[test]

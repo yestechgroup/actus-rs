@@ -515,13 +515,18 @@ impl Context {
             Kind::PenaltyPayment => {
                 fixed_income::apply_penalty(state, accrual, yf, self.sgn, terms, risk, slot.calc)?
             }
-            Kind::PrincipalPrepayment(amount) => fixed_income::apply_prepayment(
-                state,
-                accrual,
-                amount,
-                self.sgn,
-                self.base_tracks_notional,
-            )?,
+            Kind::PrincipalPrepayment(amount) => {
+                let before = state.notional_principal;
+                let payoff = fixed_income::apply_prepayment(
+                    state,
+                    accrual,
+                    amount,
+                    self.sgn,
+                    self.base_tracks_notional,
+                )?;
+                fixed_income::rescale_redemption(state, before, terms)?;
+                payoff
+            }
             Kind::Maturity => {
                 let payoff = (ck(state.notional_scaling_multiplier) * state.notional_principal
                     + ck(state.interest_scaling_multiplier) * state.accrued_interest

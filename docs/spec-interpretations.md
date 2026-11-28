@@ -628,8 +628,8 @@ and LAX; CLM and UMP `AD` "Same as PAM". UMP schedule `PR` row
   `IPCB = NT`, `Ipcb` follows `Nt`. The payoff is `sgn × f(e)`, so a lender
   receives the prepayment. A `PP` applies unless `prepaymentEffect = N`:
   the techspec makes `t^PP` undefined only for `N`, and most terms leave
-  the attribute out. Penalties (`PY`) follow in SI-013. A `PRNXT`
-  recalculation under `PPEF = A` is not modelled.
+  the attribute out. Penalties (`PY`) follow in SI-013, and the `PRNXT`
+  reduction under `PPEF = A` in SI-014.
 - **UMP `PI`.** A principal increase, the token SI-005 attests for the LAX
   `INC` segments. The accrual folds into `IPAC`, `Nt` rises by
   `sgn × f(e)` and the payoff is `−sgn × f(e)`. Observed `IP` events keep
@@ -694,12 +694,58 @@ NAM, ANN and LAX, but no engine read them (#3). Open points:
 - **State.** `STF_PY` is the `AD` transition: the period accrual on the
   engine's accrual base (`Nt` for PAM, `Ipcb` for the amortisers) joins
   `IPAC`. The engines track no fee accrual (`Feac`).
-- **`prepaymentEffect`.** The techspec gives `A` and `M` no transition of
-  their own, so both keep the SI-012 behaviour: `PRNXT` stays fixed and the
-  amortisation shortens.
+- **`prepaymentEffect`.** SI-014 covers what `A` and `M` change.
 
 **Evidence.** No testbed sets `penaltyType`.
 `crates/actus-engine/tests/observed_events.rs` pins the three payoffs and
 both role signs. It also pins the `PY`-before-`PP` order, the absence of
 `PY` without a penalty or under `PPEF = N`, and that UMP, which does not
 carry the terms, emits none. The testbed counts are unchanged.
+
+---
+
+## SI-014: `prepaymentEffect = A` reduces the remaining redemptions
+
+**Section.** Dictionary `prepaymentEffect` (`PPEF`): `A` "Prepayment is
+allowed and reduces the redemption amount for the remaining period up to
+maturity", `M` "Prepayment is allowed and reduces the maturity". The
+techspec's only `PP` transition is `STF_PP_LAM` (l. 1154–1164, repeated by
+NAM, ANN and LAX), and it changes `Nt` and `Ipcb` but not `Prnxt`. The ANN
+`PRF` and `RR` rows recalculate `Prnxt` with the annuity function.
+
+**Question.** The engines treated `A` like `M`, so a prepayment always
+shortened the amortisation (#64). The techspec does not say how `A` lowers
+the redemptions.
+
+**Chosen.**
+- **`M` and an absent attribute.** No change: `Prnxt` holds, so the notional
+  runs out earlier and the `MD` redeems what is left.
+- **`A`, LAM and NAM.** After the `PP` transition, `Prnxt` scales by
+  `|Nt⁺| / |Nt⁻|`. The redemption profile, including any balloon at `MD`,
+  keeps its shape at the lower notional, and the maturity holds. For NAM,
+  `Prnxt` is the total payment and scales in the same way, keeping its role
+  sign.
+- **`A`, LAX.** The engine keeps the product of the prepayment ratios and
+  scales every later `ARPRNXT` redemption of a `DEC` segment by it. A
+  carried `PRNXT` fallback scales in the state, as in LAM. `INC` drawings
+  are not scaled.
+- **`A`, ANN.** At the prepayment the annuity is recalculated over the
+  remaining schedule, the same `A(s, T, n, a, r)` evaluation as at a `PRF`
+  fixing. The payments are then level up to the unchanged maturity. This
+  replaces a carried `PRNXT`, just as the next rate reset would. With no
+  redemption left after the prepayment, nothing is recalculated.
+- **Zero notional.** When nothing is outstanding before the prepayment,
+  the ratio is 1.
+- **PAM** has no redemption schedule. `A` and `M` do not change it.
+
+**Evidence.** No testbed sets `prepaymentEffect = A` together with an
+observed `PP`. `crates/actus-engine/tests/observed_events.rs` pins the
+following:
+- the LAM and LAX redemptions of 80 after a 200 prepayment on 1000, against
+  100 under `M`, with `MD` at the original date;
+- the scaled NAM payment;
+- the level ANN payment (the last `IP` plus the `MD` equals the
+  recalculated `Prnxt`);
+- that a reducing prepayment at the maturity is not an error.
+
+The testbed counts are unchanged.

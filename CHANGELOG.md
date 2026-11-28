@@ -75,6 +75,10 @@ Everything since the crates were imported from `onboarding-os`.
   penalty payment with each replayed prepayment when `penaltyType` is `A`
   (fixed `penaltyRate`), `R` (relative to the outstanding notional) or `I`
   (rate differential against the rate reset market object) (#3).
+- `prepaymentEffect = A` (SI-014). After an observed prepayment, LAM, NAM
+  and LAX scale the remaining redemptions by the notional ratio, and ANN
+  recalculates its annuity, so the maturity holds. `M` keeps the
+  redemption amount and shortens the amortisation, as before (#64).
 
 ### Changed
 
