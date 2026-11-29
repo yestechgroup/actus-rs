@@ -16,7 +16,7 @@ issues (it needs `gh` with write access).
 
 ---
 
-## Where we are (review, 2026-11-28)
+## Where we are (review, 2026-11-29)
 
 ### Strengths
 
@@ -26,34 +26,43 @@ issues (it needs `gh` with write access).
   dispatch seam (`EngineRegistry::with_all_engines()`, used by `evaluate()`,
   conformance and wasm).
 - **Official conformance for every engine.** All 19 vendored actusfrf
-  testbeds load, and all 18 engines are gated on them: **275/277 contracts,
-  4266/4267 events** (`cargo run -p actus-conformance --bin report`). Both
-  failures are documented testbed defects:
-  - CEG `guarantee14` expects a truncated amount (vendor README quirk 11);
-  - ANN `ad0` omits its `AD` input. The engine cannot produce custom `AD`
-    events yet (#50).
+  testbeds load, and all 18 engines are gated on them: **276/277 contracts,
+  4267/4267 events** (`cargo run -p actus-conformance --bin report`). The one
+  failing case is CEG `guarantee14`, which expects a truncated amount (vendor
+  README quirk 11). It differs from the engine by 0.65 in a single payoff
+  and is off the gate.
+- **The loan family is spec-complete for the known gaps.** The following
+  issues have shipped:
+
+  | Issue | What shipped | SI | PR |
+  |---|---|---|---|
+  | #7 | Progressed terms evaluate | — | #60 |
+  | #8 | LAM redemptions are capped at the notional | — | #60 |
+  | #43 | Rate-reset caps and floors, and CAPFL caps through its underlying | SI-011 | #61 |
+  | #50, #51, #2 | Observed `AD`, `PI` and `PP` events are replayed | SI-012 | #62 |
+  | #3 | `PY` penalties and `prepaymentEffect = A` | SI-013, SI-014 | #63, #65 |
+  | #6 | NAM re-fixes its scaling multipliers | — | #66 |
+  | #4 | Contract performance, from DL/DQ through to default | SI-015 | #67 |
 - **An independent oracle.** `actus-conformance::oracle` reimplements
-  PAM/LAM/NAM/ANN from the spec text on `i128` fixed point. It is compared
-  against the engine on a hash-locked corpus of 2048 seeded cases.
-- **Generated vocabulary** from the vendored ACTUS dictionary v1.4, plus
-  the testbed-attested extensions `PI`, `IPFX` and `IPFL` (SI-005).
+  PAM/LAM/NAM/ANN from the spec text on `i128` fixed point, now including
+  rate-reset bounds. It is compared against the engine on a hash-locked
+  corpus of 2048 seeded cases.
+- **Generated vocabulary** comes from the vendored ACTUS dictionary v1.4. It
+  adds the testbed-attested extensions `PI`, `IPFX` and `IPFL` (SI-005).
 - **Hygiene is done (v0.2):**
-  - MIT `LICENSE`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`;
-  - a 95 % coverage floor, `cargo-deny`, MSRV 1.88 and a codegen drift
-    check in CI;
-  - cargo-fuzz with a nightly job, and a stable never-panic property test;
-  - `docs/spec-interpretations.md` (SI-001 to SI-010).
+  - MIT `LICENSE`, `CHANGELOG.md`, `CONTRIBUTING.md` and `SECURITY.md`;
+  - CI with a 95 % coverage floor, `cargo-deny`, an MSRV 1.88 job and a codegen drift check;
+  - cargo-fuzz with a nightly job;
+  - `docs/spec-interpretations.md` (SI-001 to SI-015).
 
 ### Gaps and risks
 
 | Area | Finding |
 |------|---------|
-| Silent wrong numbers | Rate resets ignore their caps and floors (#43). LAM over-redeems after a prepayment (#8). |
-| Crashes on natural workflows | Progressed terms (`statusDate` after t0) fail with `InvalidDayCountRange` (#7). |
-| Observed events | The loan family ignores observed `PP` (#2), custom `AD` (#50) and UMP `PI` (#51). Penalties never produce `PY` (#3). NAM never re-fixes scaling (#6). Nothing reacts to credit performance (#4). |
-| Corpus exclusions | Fees, PP/PY, scaling, progressed contracts, the `Aa`/`30E360ISDA`/`28E336` day counts and the `NTIED`/`NTL` bases are not differentially tested. |
-| Verification breadth | Only the 4 fixed-income types have an oracle. The other 14 rest on the official testbeds alone (#19). |
-| Explorer | The default terms of 11 of the 18 types fail or produce no events (#42). The Explorer has no per-family views (#14). It depends on the pre-1.0 `microsoft-webui` (#24). |
+| Differential coverage of new features | Scaling, fees, PP/PY, PRD/TD, progressed contracts, the `Aa`/`30E360ISDA`/`28E336` day counts and the `NTIED`/`NTL` bases are still excluded from the oracle corpus (`corpus.rs`). Most of these are implemented now, but they are checked only by hand-computed tests. |
+| Verification breadth | Only the 4 fixed-income types have an oracle. The other 14 rest on the official testbeds alone. The tier table for #19 was built in #53, but it was merged into a stacked branch and **never reached main**. |
+| Explorer | The default terms of 11 of the 18 types fail or produce no events (#42). There are no per-family views (#14). The Explorer depends on the pre-1.0 `microsoft-webui` (#24). |
+| Docs | Module docs still carry change history (#21). |
 | Open decisions | #22, #23, #24, #25 and #32 gate later milestones (see below). |
 | Missing types | BCS, CDSWP and MAR have no engine. |
 
@@ -69,8 +78,10 @@ Work is ordered by how badly a defect can hurt a user:
 4. Verification depth.
 5. Packaging and showcase.
 
-Any change to a public type, such as new `ContractStatus` variants or the
-date type, must land before the v0.6 API freeze.
+Any change to a public type must land before the v0.6 API freeze. #67
+already made the `ContractState` performance change, and #62 changed
+`ObservedEvent`. The date newtype (#32) is the only API change still
+queued.
 
 ## Decisions that gate later work
 
@@ -80,7 +91,7 @@ something.
 | Issue | Recommendation | Blocks |
 |---|---|---|
 | #25 audience | Primary: fintech and risk engineers. The live consumer, exchange-sim, filed most of the correctness issues. Secondary: the ACTUS community. | v0.6 vs v0.8 ordering |
-| #22 breadth vs depth | A tiered 1.0: the fixed-income family plus CSH, SWAPS, SWPPV and STK is *stable*, and the rest is labelled *preview*. It is a label, not a cargo feature. BCS, CDSWP and MAR do not block 1.0. | v0.4 scope, BCS/CDSWP/MAR |
+| #22 breadth vs depth | A tiered 1.0. The fixed-income family plus CSH, SWAPS, SWPPV and STK is *stable*, and the rest is labelled *preview*. "Preview" is a label, not a cargo feature. BCS, CDSWP and MAR do not block 1.0. | v0.4 scope, BCS/CDSWP/MAR |
 | #23 "formally verified" | Adopt the wording proposed in the issue. Run the Kani spike on `daycount.rs` at the start of v0.5. | v0.5 |
 | #32 chrono | Stay on chrono 0.4. In the v0.6 API review, put a crate-owned date newtype in the public API, so that a later move to `jiff` is not a breaking change. | v0.6 |
 | #24 microsoft-webui | Decide at the start of v0.8, using the PAM spike. Lean towards a static SPA, which can be deployed to GitHub Pages. | v0.8 |
@@ -92,33 +103,41 @@ something.
 ### v0.2 — Foundations ✓
 
 Tracking: [#9](https://github.com/yestechgroup/actus-rs/issues/9). Done:
-licence and project files, one shared registry with a working `evaluate()`,
-crate attributes, CI (coverage floor, cargo-deny, MSRV, drift check),
-README and doc drift fixed, coverage holes closed.
+- licence and project files;
+- one shared registry with a working `evaluate()`;
+- crate attributes;
+- CI: coverage floor, cargo-deny, MSRV and a drift check;
+- README and doc drift fixed;
+- coverage holes closed.
 
 ### v0.3 — Spec completeness
 
 Tracking: [#10](https://github.com/yestechgroup/actus-rs/issues/10)
 
 Close every known gap against the ACTUS techspec. Issues that touch the
-same code ship together, in this order:
+same code ship together.
+
+**Shipped:**
+
+| Bundle | Issues | PR | Notes |
+|---|---|---|---|
+| Progressed contracts | #7, #8 | #60 | Pre-`statusDate` slots are skipped before accruing. The LAM `PR` payoff is capped at `\|Nt\|`. |
+| Rate-reset caps and floors | #43 | #61 | The bounds are applied once, in a shared `common::reset_rate` transition. CAPFL caps through its underlying, and the clamping provider is gone. The oracle and a differential gate are extended (SI-011). |
+| Observed events in the loan family | #50, #51, #2 | #62 | `AD`, `PP` and UMP `PI` are replayed in the shared loop. `ad0` passes (SI-012). |
+| Prepayment penalties | #3, #64 | #63, #65 | `PY` per `penaltyType`, and `prepaymentEffect = A` (SI-013, SI-014). |
+| NAM scaling | #6 | #66 | Shared `SC` logic and an `amortizer` module. |
+| Credit performance | #4 | #67 | `CE` events, escalation from DL to DQ to DF, and the schedule stops at default (SI-015). |
+
+**Remaining, in this order:**
 
 | # | PR | Issues | Depends on | Key files | Notes |
 |---|----|--------|------------|-----------|-------|
-| 1 | Progressed contracts | #7, #8 | — | `fixed_income.rs`, `lam.rs` | Drop pre-`statusDate` slots *before* accruing. Clamp the LAM `PR` payoff to `\|Nt\|` as ANN and NAM do, and audit the other amortisers. Closes the `IED < SD` corpus exclusion. |
-| 2 | Rate-reset caps and floors | #43 | — | `fixed_income.rs`, the FI engines, `capfl.rs` | Write `STF_RR` with RRLC/RRLF/RRPC/RRPF once and share it. Have CAPFL set RRLC/RRLF on its child and delete the clamping provider. Add hand-computed tests and extend the oracle. |
-| 3 | Explorer default terms | #42 | — | `actus-wasm/src/specs.rs` | Independent of 1 and 2; can ship any time. Take the defaults from `actus-testgen/seeds/*.json` and test all 18 types. |
-| 4 | Observed events in the loan family | #50, #51, #2 | 1 | `fixed_income.rs`, `ump.rs` | One change merges `observed_events()` into the shared event loop. `AD` (`STF_AD`) lets `ad0` pass. UMP `PI` becomes a principal increase. `PP` reduces the notional. |
-| 5 | Prepayment penalties | #3 | 4 | the FI engines | `PY` per `penaltyType`, `prepaymentEffect` N/A/M. Closes the PP/PY corpus exclusion. |
-| 6 | NAM scaling | #6 | — | `nam.rs`, `lam.rs`, `fixed_income.rs` | Lift LAM's `SCF` re-fixing into the shared loop. Closes the `SC` exclusion. |
-| 7 | Credit performance | #4 | 4 | `fixed_income.rs`, `ContractStatus` | Write SI-011 (DL/DQ/DF semantics) first. Changes the public API, so it must land before v0.6. |
-| 8 | Remaining corpus exclusions | — | 1, 5 | `daycount.rs`, conformance `corpus.rs` | Fees (`FP`), the `Aa`/`30E360ISDA`/`28E336` day counts and the `NTIED`/`NTL` bases. |
-| 9 | Docs cleanup | #21 | 1–8 | engine module docs, CONTRIBUTING | Do it last, because PRs 1–8 rewrite the same module docs. Move change history into SI entries and the CHANGELOG, and add a doctest per engine. |
-| 10 | BCS, CDSWP, MAR | #22 | #22 | — | Record a deferral unless #22 says otherwise. |
+| 1 | Explorer default terms | #42 | — | `actus-wasm/src/specs.rs` | A quick, visible win. Take the defaults from `actus-testgen/seeds/*.json` and test all 18 types. |
+| 2 | Oracle and corpus for the new features | — | — | `actus-conformance/src/{oracle,corpus}.rs`, `tests/differential.rs` | Lift the `corpus.rs` exclusions: scaling, PP/PY, PRD/TD, progressed contracts, fees, the `Aa`/`30E360ISDA`/`28E336` day counts and `NTIED`/`NTL`. The oracle stays independent (`i128`, no shared code). Add one differential gate per feature, each with a mutation check like the one in #61. This can be split into several PRs, one per feature. |
+| 3 | Docs cleanup | #21 | 2 | engine module docs, CONTRIBUTING | The shipped PRs grew the module docs. Move the change history into SI entries and the CHANGELOG, and add a doctest per engine. |
+| 4 | BCS, CDSWP, MAR | #22 | #22 | — | Record a deferral unless #22 says otherwise. |
+| 5 | Invariant comments | — | — | engine, model, wasm | Library code must not panic on any input that type-checks. Every remaining `unwrap`/`expect` outside tests gets an `// INVARIANT:` comment. |
 
-Also part of v0.3: library code must not panic on any input that
-type-checks. Every remaining `unwrap`/`expect` outside tests carries an
-`// INVARIANT:` comment.
 
 
 ### v0.4 — Verification depth
@@ -130,11 +149,12 @@ Every contract type gets a second, independent opinion.
 Already done early: cargo-fuzz with a nightly CI job, and a 95 % line
 coverage floor.
 
-1. **Verification tiers (#19) first.** Add a machine-readable tier table
-   (`crates/actus-conformance/verification.toml`), check it in CI and show it
-   in the report and the README. Re-tier first: all 18 engines now pass an
-   official testbed, so there is no tier C left. The gap now is between
-   types that have only a testbed and the 4 types that also have an oracle.
+1. **Verification tiers (#19) first: recover #53's table.** #53 built
+   `crates/actus-conformance/verification.toml`, its CI check
+   (`tests/verification.rs`) and the rendering in the README and `report`.
+   It was merged into a stacked branch that never reached main. Re-apply it
+   on main and update the tiers: A for PAM/LAM/NAM/ANN; B for the other 14,
+   since CEG and SWPPV now pass; C is empty. `ad0` is no longer a defect.
 2. Property tests for each type: notional conservation, payoff sign by role,
    monotone schedules, idempotent re-evaluation, and parity
    (cap − floor = swap leg, call − put = forward).
