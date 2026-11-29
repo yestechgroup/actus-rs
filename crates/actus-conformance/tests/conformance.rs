@@ -473,6 +473,7 @@ fn lax_testbed_gate() {
 
 #[test]
 fn ad0_testbed_gate() {
-    // ann01 is known quirk 10: an AD event no input produces.
-    gate("ad0", 1, 26, &[]);
+    // ann01 is known quirk 10: the harness supplies the analysis date its
+    // expected AD event implies, and the ANN engine replays it (#50).
+    gate("ad0", 1, 26, &["ann01"]);
 }

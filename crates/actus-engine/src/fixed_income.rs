@@ -1,6 +1,16 @@
 //! Schedule and state building blocks shared by the fixed-income family
 //! (PAM, LAM, NAM, ANN, LAX).
 //!
+//! The shared event loop [`evaluate_schedule`] also replays the events the
+//! environment observed ([`RiskFactorProvider::observed_events`]): analysis
+//! dates (`AD`, techspec PAM schedule "with `t_i` a custom input") and
+//! principal prepayments (`PP`, the PAM `PP` row), merged into the schedule
+//! at their dictionary sequence (SI-012). Each replayed prepayment carries a
+//! penalty payment (`PY`, the PAM `PY` row, `t^PY = t^PP`) when the terms set
+//! a `penaltyType` other than `N` (SI-013).
+//!
+//! [`RiskFactorProvider::observed_events`]: crate::RiskFactorProvider::observed_events
+//!
 //! Each engine keeps its own slot and event-kind types; the helpers here
 //! return plain [`Timing`]s that the engines map onto their slots. Where the
 //! engines differ on purpose (for example the sign applied to a carried
@@ -12,8 +22,9 @@ use std::collections::BTreeSet;
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 
+use actus_model::enums::{PenaltyType, PrepaymentEffect};
 use actus_model::{
-    BusinessDayConvention, Calendar, ContractTerms, Cycle, DayCountConvention,
+    BusinessDayConvention, Calendar, ContractPerformance, ContractTerms, Cycle, DayCountConvention,
     EndOfMonthConvention, EventType, InterestCalculationBase, ScalingEffect,
 };
 
@@ -21,6 +32,8 @@ use crate::common::{anchored_series, calculation_time, stub_series, stub_series_
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::event::ContractEvent;
 use crate::num::ck;
+use crate::performance::{self, PerformanceChange};
+use crate::risk::{ObservedEvent, RiskFactorProvider};
 use crate::state::ContractState;
 use crate::EngineError;
 
@@ -214,6 +227,48 @@ pub(crate) fn scaling_index_schedule(
     )
 }
 
+/// The `SC` scaling index fixing (techspec LAM/NAM functions table, SC
+/// row): accrues the period interest into `IPAC` and re-fixes the scaling
+/// multipliers to `index(SCMO, t) / SCCDD`, the notional multiplier when
+/// the scaling effect scales the notional and the interest multiplier when
+/// it scales the interest. The payoff is zero.
+///
+/// A missing index observation is [`EngineError::RiskFactorMissing`], as
+/// for rate resets; a missing `SCMO` or `SCCDD` is
+/// [`EngineError::MissingAttribute`].
+pub(crate) fn apply_scaling_index_fixing(
+    state: &mut ContractState,
+    accrual: Decimal,
+    calc: NaiveDateTime,
+    terms: &ContractTerms,
+    risk: &dyn RiskFactorProvider,
+) -> Result<Decimal, EngineError> {
+    state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
+    let code = terms.market_object_code_of_scaling_index.as_deref().ok_or(
+        EngineError::MissingAttribute("marketObjectCodeOfScalingIndex"),
+    )?;
+    let observed = risk
+        .index(code, calc)
+        .ok_or(EngineError::RiskFactorMissing {
+            code: code.to_string(),
+            at: calc.to_string(),
+        })?;
+    let deal_date_index =
+        terms
+            .scaling_index_at_contract_deal_date
+            .ok_or(EngineError::MissingAttribute(
+                "scalingIndexAtContractDealDate",
+            ))?;
+    let factor = (ck(observed) / deal_date_index).get()?;
+    if scales_notional(terms.scaling_effect) {
+        state.notional_scaling_multiplier = factor;
+    }
+    if scales_interest(terms.scaling_effect) {
+        state.interest_scaling_multiplier = factor;
+    }
+    Ok(Decimal::ZERO)
+}
+
 /// Whether the scaling effect drives the notional scaling multiplier
 /// (techspec `SCEF = [x]N[x]`).
 pub(crate) fn scales_notional(effect: Option<ScalingEffect>) -> bool {
@@ -271,26 +326,304 @@ pub(crate) trait ScheduledEvent: Copy {
     fn sequence(&self) -> u8;
     /// The emission (reported) time.
     fn emit(&self) -> NaiveDateTime;
+    /// The calculation time (the accrual end of the state transition).
+    fn calc(&self) -> NaiveDateTime;
+    /// The slot replaying an observed event at its observation time `time`
+    /// (both the calculation and the emission time).
+    fn observed(observation: Observation, time: NaiveDateTime) -> Self;
+}
+
+/// An observed event the fixed-income family replays (SI-012).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Observation {
+    /// `AD`: an analysis date. Payoff zero; the accrual folds into `IPAC`.
+    Analysis,
+    /// `PP`: a principal prepayment of the given unsigned observed amount.
+    Prepayment(Decimal),
+    /// `PY`: the penalty a prepayment triggers (techspec `t^PY = t^PP`).
+    /// Never returned by [`observation`]; [`merge_observed`] adds one per
+    /// replayed prepayment when [`penalty_applies`].
+    Penalty,
+    /// `CE`: a change of the contract performance (SI-015). Payoff zero; the
+    /// accrual folds into `IPAC` (`STF_AD`), and the shared loop then sets
+    /// `Prf` and `NPD`.
+    Credit,
+}
+
+/// The event kinds an engine replays the [`Observation`]s as. Each
+/// fixed-income engine implements it for its own kind enum.
+pub(crate) trait ObservedKind: Sized {
+    /// The `AD` kind.
+    const MONITORING: Self;
+    /// The `PY` kind.
+    const PENALTY_PAYMENT: Self;
+    /// The `CE` kind.
+    const CREDIT_EVENT: Self;
+    /// The `PP` kind of an unsigned observed amount.
+    fn principal_prepayment(amount: Decimal) -> Self;
+
+    /// The kind `observation` replays as.
+    fn from_observation(observation: Observation) -> Self {
+        match observation {
+            Observation::Analysis => Self::MONITORING,
+            Observation::Prepayment(amount) => Self::principal_prepayment(amount),
+            Observation::Penalty => Self::PENALTY_PAYMENT,
+            Observation::Credit => Self::CREDIT_EVENT,
+        }
+    }
+}
+
+/// How a merged schedule slot came about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// A slot of the contract's own schedule.
+    Scheduled,
+    /// A replayed observed event (`AD`, `PP`, `PY`).
+    Observed,
+    /// A change of the contract performance.
+    Credit(PerformanceChange),
+}
+
+/// Whether a prepayment triggers a penalty payment: `penaltyType` is set
+/// and is not `N` (no penalty; the techspec's `'O'`, SI-013).
+pub(crate) fn penalty_applies(terms: &ContractTerms) -> bool {
+    terms
+        .penalty_type
+        .is_some_and(|kind| kind != PenaltyType::NoPenalty)
+}
+
+/// The observation an observed event stands for, or `None` for event types
+/// the family does not replay. Prepayments are not replayed when the terms
+/// rule them out (`PPEF = N`, the techspec `t^PP` is undefined).
+pub(crate) fn observation(event: &ObservedEvent, terms: &ContractTerms) -> Option<Observation> {
+    match event.event_type {
+        EventType::Monitoring => Some(Observation::Analysis),
+        EventType::PrincipalPrepayment
+            if terms.prepayment_effect != Some(PrepaymentEffect::NoPrepayment) =>
+        {
+            Some(Observation::Prepayment(event.payoff))
+        }
+        _ => None,
+    }
+}
+
+/// Merges the replayed observed events into a schedule sorted by
+/// (calculation time, sequence). The sort is stable, so the schedule's own
+/// order of same-key slots is kept and an observed event follows the
+/// scheduled slots sharing its key.
+///
+/// The observation time is kept as given and the replayed event is reported
+/// at it: an analysis date at `23:59:59` sorts before the next day's `00:00`
+/// events (also after the registry's final sort), while the day count, which
+/// normalises timestamps, accrues it up to that midnight (testbed ad0: the
+/// `AD` at `2013-03-31T23:59:59` precedes the `PR`/`IP` of 2013-04-01 and
+/// carries the full March accrual).
+///
+/// Observations after the last scheduled slot (the maturity) are dropped.
+/// A replayed prepayment brings its penalty payment (`PY`) at the same time
+/// when [`penalty_applies`]; the dictionary sequence puts it before the `PP`,
+/// so it sees the notional and accrual period before the prepayment.
+/// The performance changes (SI-015) join as `CE` slots under the same
+/// after-maturity rule.
+/// Returns each slot with its origin.
+fn merge_observed<S: ScheduledEvent>(
+    slots: Vec<S>,
+    observed: &[ObservedEvent],
+    changes: &[PerformanceChange],
+    terms: &ContractTerms,
+) -> Vec<(S, Origin)> {
+    // The schedule ends with the contract (`MD`); later observations
+    // concern no outstanding contract.
+    let end = slots
+        .iter()
+        .map(|slot| normalize_timestamp(slot.calc()))
+        .max();
+    let mut steps: Vec<(S, Origin)> = slots
+        .into_iter()
+        .map(|slot| (slot, Origin::Scheduled))
+        .collect();
+    let within = |time: NaiveDateTime| end.is_some_and(|end| normalize_timestamp(time) <= end);
+    let before = steps.len();
+    let penalised = penalty_applies(terms);
+    for event in observed.iter().filter(|event| within(event.time)) {
+        let Some(kind) = observation(event, terms) else {
+            continue;
+        };
+        if penalised && matches!(kind, Observation::Prepayment(_)) {
+            steps.push((
+                S::observed(Observation::Penalty, event.time),
+                Origin::Observed,
+            ));
+        }
+        steps.push((S::observed(kind, event.time), Origin::Observed));
+    }
+    for change in changes.iter().filter(|change| within(change.time)) {
+        steps.push((
+            S::observed(Observation::Credit, change.time),
+            Origin::Credit(*change),
+        ));
+    }
+    if steps.len() > before {
+        steps.sort_by_key(|(slot, _)| (slot.calc(), slot.sequence()));
+    }
+    steps
+}
+
+/// `STF_AD` (techspec PAM functions): the period accrual joins `IPAC`; the
+/// payoff is zero. The caller advances `SD`.
+pub(crate) fn apply_analysis(
+    state: &mut ContractState,
+    accrual: Decimal,
+) -> Result<Decimal, EngineError> {
+    state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
+    Ok(Decimal::ZERO)
+}
+
+/// `POF_PP`/`STF_PP` (techspec PAM and LAM functions): the period accrual
+/// joins `IPAC` and the notional falls by the observed amount, role-signed
+/// and capped at the outstanding notional (as the redemptions are); with
+/// `base_tracks_notional` (`IPCB = NT`) the interest calculation base follows
+/// the notional. Returns the role-signed payoff: a lender (`RPA`) receives
+/// the prepayment. The caller advances `SD`.
+pub(crate) fn apply_prepayment(
+    state: &mut ContractState,
+    accrual: Decimal,
+    amount: Decimal,
+    sgn: Decimal,
+    base_tracks_notional: bool,
+) -> Result<Decimal, EngineError> {
+    state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
+    let amount = amount.abs().min(state.notional_principal.abs());
+    let signed = (ck(sgn) * amount).get()?;
+    state.notional_principal = (ck(state.notional_principal) - signed).get()?;
+    if base_tracks_notional {
+        state.interest_calculation_base_amount = state.notional_principal;
+    }
+    Ok(signed)
+}
+
+/// Whether a prepayment keeps the maturity and lowers the redemptions that
+/// follow it (`prepaymentEffect = A`, SI-014). `M` and an absent attribute
+/// keep `Prnxt`, so the amortisation ends early instead.
+pub(crate) fn reduces_redemption(terms: &ContractTerms) -> bool {
+    terms.prepayment_effect == Some(PrepaymentEffect::ReducesRedemptionAmount)
+}
+
+/// The factor `|Nt⁺| / |Nt⁻|` a prepayment lowers the notional by: one when
+/// nothing was outstanding (SI-014).
+pub(crate) fn prepayment_ratio(before: Decimal, after: Decimal) -> Result<Decimal, EngineError> {
+    if before.is_zero() {
+        return Ok(Decimal::ONE);
+    }
+    (ck(after.abs()) / before.abs()).get()
+}
+
+/// Under `prepaymentEffect = A`, scales the carried `Prnxt` by the
+/// prepayment ratio, so the redemption profile keeps its shape at the lower
+/// notional and the maturity holds (LAM, NAM; SI-014). `before` is the
+/// notional before the prepayment. Returns the ratio applied.
+pub(crate) fn rescale_redemption(
+    state: &mut ContractState,
+    before: Decimal,
+    terms: &ContractTerms,
+) -> Result<Decimal, EngineError> {
+    if !reduces_redemption(terms) {
+        return Ok(Decimal::ONE);
+    }
+    let ratio = prepayment_ratio(before, state.notional_principal)?;
+    state.next_principal_redemption_payment =
+        (ck(state.next_principal_redemption_payment) * ratio).get()?;
+    Ok(ratio)
+}
+
+/// `POF_PY`/`STF_PY` (techspec PAM functions, LAM `STF_PY`; SI-013): the
+/// penalty a prepayment at `time` triggers, from the state before the
+/// prepayment. `yf` is `Y(Sd⁻, t)` and `accrual` the period accrual on the
+/// engine's accrual base, which joins `IPAC`. The payoff by `penaltyType`:
+///
+/// - `A` (fixed): `sgn × PYRT`;
+/// - `R` (relative, the techspec's `'N'`): `Y × Nt⁻ × PYRT`;
+/// - `I` (rate differential): `Y × Nt⁻ × max(0, Ipnr⁻ − O^rf(RRMO, t))`.
+///
+/// `Nt` is role-signed, so a lender receives and a borrower pays the
+/// penalty in every case. `PYRT` defaults to 0. The caller advances `SD`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_penalty(
+    state: &mut ContractState,
+    accrual: Decimal,
+    yf: Decimal,
+    sgn: Decimal,
+    terms: &ContractTerms,
+    risk: &dyn RiskFactorProvider,
+    time: NaiveDateTime,
+) -> Result<Decimal, EngineError> {
+    let rate = terms.penalty_rate.unwrap_or(Decimal::ZERO);
+    let payoff = match terms.penalty_type {
+        Some(PenaltyType::FixedPenalty) => (ck(sgn) * rate).get()?,
+        Some(PenaltyType::RelativePenalty) => (ck(yf) * state.notional_principal * rate).get()?,
+        Some(PenaltyType::InterestRateDifferential) => {
+            let code = terms
+                .market_object_code_of_rate_reset
+                .as_deref()
+                .ok_or(EngineError::MissingAttribute("marketObjectCodeOfRateReset"))?;
+            let market = risk
+                .rate(code, time)
+                .ok_or(EngineError::RiskFactorMissing {
+                    code: code.to_string(),
+                    at: time.to_string(),
+                })?;
+            let differential = (ck(state.nominal_interest_rate) - market)
+                .get()?
+                .max(Decimal::ZERO);
+            (ck(yf) * state.notional_principal * differential).get()?
+        }
+        Some(PenaltyType::NoPenalty) | None => Decimal::ZERO,
+    };
+    apply_analysis(state, accrual)?;
+    Ok(payoff)
 }
 
 /// The event loop shared by PAM, LAM, NAM, ANN and LAX.
+///
+/// The observed events the family replays (`AD`, `PP`; see
+/// [`observation`]), with the `PY` penalty a prepayment triggers, and the
+/// contract performance changes (`CE`, SI-015) are merged into `slots`
+/// first, so they pass through the same status date, purchase and
+/// termination filters as scheduled slots.
+///
+/// A `CE` applies the engine's `AD` transition and then sets `Prf` and
+/// `NPD`. A default is absorbing: after the `CE` to `DF` no later slot is
+/// applied or reported, and a contract that is in default at the status
+/// date reports nothing.
 ///
 /// The starting state is `progressed()` for a contract already running at
 /// the status date (`IED` before `t0`), otherwise `pre_ied()`. Every slot is
 /// then applied in schedule order through `apply` (the engine's state
 /// transition and payoff functions), and the events that are observable are
 /// reported: emitted at or after `IED`, after the status date, and inside
-/// the purchase/termination window. For a progressed contract the `IED`
-/// slot is skipped entirely, since its state already holds the `t0` values.
+/// the purchase/termination window.
+///
+/// Slots whose calculation time precedes the status date are skipped
+/// entirely: the starting state already holds the `t0` values, so those
+/// transitions are history. This covers the `IED` slot of a progressed
+/// contract and every cyclic schedule element before `t0` when terms are
+/// re-issued mid-life with their original cycle anchors (issue #7); applying
+/// them would accrue over a negative period.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn evaluate_schedule<S: ScheduledEvent>(
     ied: NaiveDateTime,
     t0: NaiveDateTime,
     slots: Vec<S>,
+    risk: &dyn RiskFactorProvider,
     terms: &ContractTerms,
     progressed: impl FnOnce() -> Result<ContractState, EngineError>,
     pre_ied: impl FnOnce() -> Result<ContractState, EngineError>,
     mut apply: impl FnMut(&mut ContractState, S) -> Result<Decimal, EngineError>,
 ) -> Result<Vec<ContractEvent>, EngineError> {
+    if performance::defaulted_at_start(terms) {
+        return Ok(Vec::new());
+    }
+    let changes = performance::performance_changes(terms, risk, t0)?;
     let is_progressed = ied < t0;
     let mut state = if is_progressed {
         progressed()?
@@ -298,22 +631,35 @@ pub(crate) fn evaluate_schedule<S: ScheduledEvent>(
         pre_ied()?
     };
     let mut events = Vec::new();
-    for slot in slots {
-        if is_progressed && slot.event_type() == EventType::InitialExchange {
+    let t0 = normalize_timestamp(t0);
+    for (slot, origin) in merge_observed(slots, &risk.observed_events(), &changes, terms) {
+        if normalize_timestamp(slot.calc()) < t0 {
             continue;
         }
         let payoff = apply(&mut state, slot)?;
+        let defaulted = match origin {
+            Origin::Credit(change) => {
+                performance::apply_performance(&mut state, &change);
+                change.performance == ContractPerformance::Default
+            }
+            Origin::Scheduled | Origin::Observed => false,
+        };
         let emit = slot.emit();
-        if emit < ied || !observed(t0, emit, slot.sequence(), terms) {
-            continue;
+        if emit >= ied && observed(t0, emit, slot.sequence(), terms) {
+            events.push(ContractEvent {
+                event_type: slot.event_type(),
+                time: match origin {
+                    Origin::Scheduled => normalize_timestamp(emit),
+                    Origin::Observed | Origin::Credit(_) => emit,
+                },
+                payoff,
+                currency: terms.currency.clone(),
+                state: state.clone(),
+            });
         }
-        events.push(ContractEvent {
-            event_type: slot.event_type(),
-            time: normalize_timestamp(emit),
-            payoff,
-            currency: terms.currency.clone(),
-            state: state.clone(),
-        });
+        if defaulted {
+            break;
+        }
     }
     Ok(events)
 }
@@ -621,6 +967,30 @@ mod tests {
             initial_accrued(&quarterly_loan(json!({})), &state, ied, dcc, Decimal::ONE).unwrap(),
             Decimal::ZERO
         );
+    }
+
+    #[test]
+    fn prepayment_ratio_is_one_without_an_outstanding_notional() {
+        assert_eq!(prepayment_ratio(dec!(0), dec!(0)).unwrap(), Decimal::ONE);
+        assert_eq!(
+            prepayment_ratio(dec!(-1000), dec!(-800)).unwrap(),
+            dec!(0.8)
+        );
+        let mut state = ContractState::initial(&quarterly_loan(json!({})));
+        state.notional_principal = dec!(800);
+        state.next_principal_redemption_payment = dec!(100);
+        let kept = quarterly_loan(json!({ "prepaymentEffect": "M" }));
+        assert_eq!(
+            rescale_redemption(&mut state, dec!(1000), &kept).unwrap(),
+            Decimal::ONE
+        );
+        assert_eq!(state.next_principal_redemption_payment, dec!(100));
+        let reduced = quarterly_loan(json!({ "prepaymentEffect": "A" }));
+        assert_eq!(
+            rescale_redemption(&mut state, dec!(1000), &reduced).unwrap(),
+            dec!(0.8)
+        );
+        assert_eq!(state.next_principal_redemption_payment, dec!(80));
     }
 
     #[test]

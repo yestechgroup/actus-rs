@@ -39,22 +39,23 @@
 //!   still carries the full frozen accrual plus the pre-notice `IPAC`
 //!   (clm07, clm08). No interest accrues across the notice window.
 
-use chrono::{Duration, NaiveDateTime};
+use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 
 use actus_model::{
-    BusinessDayConvention, Calendar, ContractTerms, ContractType, Cycle, CyclePeriod, CycleStub,
-    DayCountConvention, EndOfMonthConvention, EventType,
+    BusinessDayConvention, Calendar, ContractTerms, ContractType, Cycle, DayCountConvention,
+    EndOfMonthConvention, EventType,
 };
 
-use crate::common::rolls_before;
-use crate::common::{calculate_first, role_sign, stub_series};
+use crate::common::{add_period, rolls_before};
+use crate::common::{calculate_first, reset_rate, role_sign, stub_series};
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::engine::ContractEngine;
 use crate::event::{sequence_rank, ContractEvent};
+use crate::fixed_income;
 use crate::num::ck;
 use crate::risk::RiskFactorProvider;
-use crate::schedule::{cycle_step, shift_business_day};
+use crate::schedule::shift_business_day;
 use crate::state::{ContractState, ContractStatus};
 use crate::EngineError;
 
@@ -85,6 +86,7 @@ enum Kind {
     Exercise,
     Settlement,
     Maturity,
+    Monitoring,
 }
 
 impl Kind {
@@ -99,6 +101,7 @@ impl Kind {
             Kind::Exercise => EventType::Exercise,
             Kind::Settlement => EventType::Settlement,
             Kind::Maturity => EventType::Maturity,
+            Kind::Monitoring => EventType::Monitoring,
         }
     }
 
@@ -131,14 +134,20 @@ impl ContractEngine for ClmEngine {
         };
         let mut settlement: Option<Decimal> = None;
         let mut events = Vec::new();
-        for slot in ctx.schedule(terms)? {
+        for slot in ctx.schedule(terms, risk)? {
             if !ctx.observed(slot.emit) {
                 continue;
             }
             let payoff = ctx.apply(&mut state, slot, terms, risk, &mut settlement)?;
             events.push(ContractEvent {
                 event_type: slot.kind.event_type(),
-                time: normalize_timestamp(slot.emit),
+                // An analysis date is reported at its observation time
+                // (SI-012); scheduled events at the normalised time.
+                time: if slot.kind == Kind::Monitoring {
+                    slot.emit
+                } else {
+                    normalize_timestamp(slot.emit)
+                },
                 payoff,
                 currency: terms.currency.clone(),
                 state: state.clone(),
@@ -194,7 +203,7 @@ impl Context {
                     .x_day_notice
                     .as_deref()
                     .ok_or(EngineError::MissingAttribute("xDayNotice"))?;
-                (exercise, notice_period(exercise, raw, terms)?)
+                (exercise, add_period(exercise, raw, terms, "xDayNotice")?)
             }
         };
         let same_day_settlement = settlement_date == exercise;
@@ -226,9 +235,29 @@ impl Context {
     }
 
     /// Builds the CLM event skeleton in deterministic (calculation time,
-    /// sequence rank) order.
-    fn schedule(&self, terms: &ContractTerms) -> Result<Vec<Slot>, EngineError> {
+    /// sequence rank) order, with the observed analysis dates (`AD`, techspec
+    /// PAM schedule "a custom input") from the initial exchange up to the
+    /// maturity or the call notice.
+    fn schedule(
+        &self,
+        terms: &ContractTerms,
+        risk: &dyn RiskFactorProvider,
+    ) -> Result<Vec<Slot>, EngineError> {
         let mut slots = Vec::new();
+        for event in risk.observed_events() {
+            let time = normalize_timestamp(event.time);
+            if event.event_type == EventType::Monitoring
+                && time >= self.ied
+                && time <= self.exercise
+            {
+                slots.push(Slot {
+                    kind: Kind::Monitoring,
+                    calc: event.time,
+                    emit: event.time,
+                    obs: event.time,
+                });
+            }
+        }
         if !self.progressed {
             let (calc, emit) = self.point(self.ied);
             slots.push(Slot {
@@ -499,9 +528,12 @@ impl Context {
                                     code: code.to_string(),
                                     at: slot.obs.to_string(),
                                 })?;
-                        let multiplier = terms.rate_multiplier.unwrap_or(Decimal::ONE);
-                        let spread = terms.rate_spread.unwrap_or(Decimal::ZERO);
-                        (ck(observed) * multiplier + spread).get()?
+                        reset_rate(
+                            terms,
+                            state.nominal_interest_rate,
+                            observed,
+                            terms.rate_spread.unwrap_or(Decimal::ZERO),
+                        )?
                     }
                 };
                 Decimal::ZERO
@@ -538,6 +570,7 @@ impl Context {
                 state.contract_status = ContractStatus::Terminated;
                 payoff
             }
+            Kind::Monitoring => fixed_income::apply_analysis(state, accrual)?,
             Kind::Maturity => {
                 let payoff = (ck(state.notional_scaling_multiplier) * state.notional_principal
                     + ck(state.interest_scaling_multiplier) * state.accrued_interest
@@ -552,52 +585,6 @@ impl Context {
         };
         state.status_date = slot.calc;
         Ok(payoff)
-    }
-}
-
-/// Adds the `XDN` notice period to the exercise time (techspec states
-/// table, settlement sup of the observed event set).
-///
-/// Day and week periods shift by whole days (the testbed uses `P0D` and
-/// `P31D`); month and year periods roll one cycle step with the End Of Month
-/// Shift Convention of the terms.
-fn notice_period(
-    exercise: NaiveDateTime,
-    raw: &str,
-    terms: &ContractTerms,
-) -> Result<NaiveDateTime, EngineError> {
-    let upper = raw.trim().to_ascii_uppercase();
-    let body = upper
-        .strip_prefix('P')
-        .ok_or_else(|| EngineError::InvalidTransition(format!("invalid xDayNotice: {raw}")))?;
-    let digits: String = body.chars().take_while(|c| c.is_ascii_digit()).collect();
-    let period = &body[digits.len()..];
-    let n: i64 = digits
-        .parse()
-        .map_err(|_| EngineError::InvalidTransition(format!("invalid xDayNotice: {raw}")))?;
-    match period {
-        "D" => exercise
-            .checked_add_signed(Duration::days(n))
-            .ok_or_else(|| EngineError::InvalidTransition("xDayNotice overflow".into())),
-        "W" => exercise
-            .checked_add_signed(Duration::weeks(n))
-            .ok_or_else(|| EngineError::InvalidTransition("xDayNotice overflow".into())),
-        "M" | "Y" => {
-            let cycle_period = if period == "M" {
-                CyclePeriod::Month
-            } else {
-                CyclePeriod::Year
-            };
-            let cycle = Cycle::new(n.max(1) as u32, cycle_period, CycleStub::Short, 0)
-                .map_err(|e| EngineError::InvalidTransition(e.to_string()))?;
-            let eomc = terms
-                .end_of_month_convention
-                .unwrap_or(EndOfMonthConvention::Sd);
-            Ok(cycle_step(exercise, 1, &cycle, eomc)?)
-        }
-        _ => Err(EngineError::InvalidTransition(format!(
-            "invalid xDayNotice period: {raw}"
-        ))),
     }
 }
 
@@ -740,10 +727,10 @@ mod tests {
             "dayCountConvention": "AA",
             "currency": "CHF"
         }));
-        let risk = StateProvider::new().with_observed_event(ObservedEvent {
-            time: t("2015-09-24T00:00:00"),
-            event_type: EventType::Exercise,
-        });
+        let risk = StateProvider::new().with_observed_event(ObservedEvent::new(
+            t("2015-09-24T00:00:00"),
+            EventType::Exercise,
+        ));
         let events = ClmEngine.evaluate(&terms, &risk).expect("events");
         let types: Vec<(EventType, NaiveDateTime)> =
             events.iter().map(|e| (e.event_type, e.time)).collect();

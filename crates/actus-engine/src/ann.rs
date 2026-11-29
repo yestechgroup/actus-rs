@@ -73,14 +73,14 @@ use actus_model::{
 
 use crate::common::{
     apply_principal_redemption, base_is_nt, base_tracks_notional, initial_base_amount,
-    redemption_count, role_sign, term_scaling_multipliers,
+    redemption_count, reset_rate, role_sign, term_scaling_multipliers,
 };
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::engine::ContractEngine;
 use crate::event::{sequence_rank, ContractEvent};
 use crate::fixed_income::{
     self, interest_calculation_base_schedule, interest_schedule, principal_redemption_schedule,
-    rate_reset_schedule, Conventions, RateReset, ScheduledEvent, Timing,
+    rate_reset_schedule, Conventions, Observation, ObservedKind, RateReset, ScheduledEvent, Timing,
 };
 use crate::num::ck;
 use crate::risk::RiskFactorProvider;
@@ -113,6 +113,19 @@ impl ScheduledEvent for Slot {
     fn emit(&self) -> NaiveDateTime {
         self.emit
     }
+
+    fn calc(&self) -> NaiveDateTime {
+        self.calc
+    }
+
+    fn observed(observation: Observation, time: NaiveDateTime) -> Slot {
+        let kind = Kind::from_observation(observation);
+        Slot {
+            kind,
+            calc: time,
+            emit: time,
+        }
+    }
 }
 
 impl Slot {
@@ -139,7 +152,21 @@ enum Kind {
     RateResetFixed,
     Purchase,
     Termination,
+    Monitoring,
+    PrincipalPrepayment(Decimal),
+    PenaltyPayment,
+    CreditEvent,
     Maturity,
+}
+
+impl ObservedKind for Kind {
+    const MONITORING: Kind = Kind::Monitoring;
+    const PENALTY_PAYMENT: Kind = Kind::PenaltyPayment;
+    const CREDIT_EVENT: Kind = Kind::CreditEvent;
+
+    fn principal_prepayment(amount: Decimal) -> Kind {
+        Kind::PrincipalPrepayment(amount)
+    }
 }
 
 impl Kind {
@@ -156,6 +183,10 @@ impl Kind {
             Kind::RateResetFixed => EventType::RateResetFixed,
             Kind::Purchase => EventType::Purchase,
             Kind::Termination => EventType::Termination,
+            Kind::Monitoring => EventType::Monitoring,
+            Kind::PrincipalPrepayment(_) => EventType::PrincipalPrepayment,
+            Kind::PenaltyPayment => EventType::PenalytPayment,
+            Kind::CreditEvent => EventType::CreditEvent,
             Kind::Maturity => EventType::Maturity,
         }
     }
@@ -190,6 +221,7 @@ impl ContractEngine for AnnEngine {
             ctx.ied,
             ctx.t0,
             ctx.schedule(terms)?,
+            risk,
             terms,
             || progressed_initial(&ctx, terms),
             || initial_state(&ctx, terms),
@@ -619,9 +651,12 @@ impl Context {
                             code: code.to_string(),
                             at: slot.calc.to_string(),
                         })?;
-                let multiplier = terms.rate_multiplier.unwrap_or(Decimal::ONE);
-                let spread = terms.rate_spread.unwrap_or(Decimal::ZERO);
-                state.nominal_interest_rate = (ck(observed) * multiplier + spread).get()?;
+                state.nominal_interest_rate = reset_rate(
+                    terms,
+                    state.nominal_interest_rate,
+                    observed,
+                    terms.rate_spread.unwrap_or(Decimal::ZERO),
+                )?;
                 Decimal::ZERO
             }
             Kind::RateResetFixed => {
@@ -649,6 +684,28 @@ impl Context {
                 state.fee_accrued = Decimal::ZERO;
                 state.interest_calculation_base_amount = Decimal::ZERO;
                 state.contract_status = ContractStatus::Terminated;
+                payoff
+            }
+            Kind::Monitoring | Kind::CreditEvent => fixed_income::apply_analysis(state, accrual)?,
+            Kind::PenaltyPayment => {
+                fixed_income::apply_penalty(state, accrual, yf, self.sgn, terms, risk, slot.calc)?
+            }
+            Kind::PrincipalPrepayment(amount) => {
+                let payoff = fixed_income::apply_prepayment(
+                    state,
+                    accrual,
+                    amount,
+                    self.sgn,
+                    self.base_tracks_notional,
+                )?;
+                // `prepaymentEffect = A` (SI-014): the annuity is dimensioned
+                // anew over the remaining schedule, as at a `PRF` fixing.
+                if fixed_income::reduces_redemption(terms)
+                    && self.redemption_times.iter().any(|time| *time > slot.calc)
+                {
+                    state.next_principal_redemption_payment =
+                        self.recalculate_annuity(state, terms, slot.calc)?;
+                }
                 payoff
             }
             Kind::Maturity => {

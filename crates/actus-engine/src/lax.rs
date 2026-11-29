@@ -44,6 +44,8 @@
 //! inference, the IPCB and SC series, PRD/TD handling, same-timestamp
 //! sequencing, progressed contracts) mirrors the LAM implementation.
 
+use std::cell::Cell;
+
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 
@@ -55,15 +57,15 @@ use actus_model::{
 
 use crate::common::{
     base_is_nt, base_tracks_notional, calculation_time, initial_base_amount, redemption_count,
-    role_sign, stub_series, term_scaling_multipliers,
+    reset_rate, role_sign, stub_series, term_scaling_multipliers,
 };
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::engine::ContractEngine;
 use crate::event::ContractEvent;
 use crate::fixed_income::{
     self, interest_calculation_base_schedule, interest_schedule, rate_reset_schedule,
-    scales_interest, scales_notional, scaling_index_schedule, Conventions, RateReset,
-    ScheduledEvent, Timing,
+    scaling_index_schedule, Conventions, Observation, ObservedKind, RateReset, ScheduledEvent,
+    Timing,
 };
 use crate::num::ck;
 use crate::risk::RiskFactorProvider;
@@ -97,6 +99,20 @@ impl ScheduledEvent for Slot {
 
     fn emit(&self) -> NaiveDateTime {
         self.emit
+    }
+
+    fn calc(&self) -> NaiveDateTime {
+        self.calc
+    }
+
+    fn observed(observation: Observation, time: NaiveDateTime) -> Slot {
+        let kind = Kind::from_observation(observation);
+        Slot {
+            kind,
+            calc: time,
+            emit: time,
+            segment: 0,
+        }
     }
 }
 
@@ -141,7 +157,21 @@ enum Kind {
     ScalingIndexFixing,
     Purchase,
     Termination,
+    Monitoring,
+    PrincipalPrepayment(Decimal),
+    PenaltyPayment,
+    CreditEvent,
     Maturity,
+}
+
+impl ObservedKind for Kind {
+    const MONITORING: Kind = Kind::Monitoring;
+    const PENALTY_PAYMENT: Kind = Kind::PenaltyPayment;
+    const CREDIT_EVENT: Kind = Kind::CreditEvent;
+
+    fn principal_prepayment(amount: Decimal) -> Kind {
+        Kind::PrincipalPrepayment(amount)
+    }
 }
 
 impl Kind {
@@ -160,6 +190,10 @@ impl Kind {
             Kind::ScalingIndexFixing => EventType::ScalingIndexFixing,
             Kind::Purchase => EventType::Purchase,
             Kind::Termination => EventType::Termination,
+            Kind::Monitoring => EventType::Monitoring,
+            Kind::PrincipalPrepayment(_) => EventType::PrincipalPrepayment,
+            Kind::PenaltyPayment => EventType::PenalytPayment,
+            Kind::CreditEvent => EventType::CreditEvent,
             Kind::Maturity => EventType::Maturity,
         }
     }
@@ -193,6 +227,7 @@ impl ContractEngine for LaxEngine {
             ctx.ied,
             ctx.t0,
             ctx.schedule(terms)?,
+            risk,
             terms,
             || progressed_initial(&ctx, terms),
             || initial_state(&ctx, terms),
@@ -218,6 +253,9 @@ struct Context {
     rate_array: Option<(Vec<NaiveDateTime>, Vec<Cycle>)>,
     payments: Option<Vec<Decimal>>,
     increase_decrease: Option<Vec<ArrayIncDec>>,
+    /// The product of the prepayment ratios so far under
+    /// `prepaymentEffect = A` (SI-014); scales the `ARPRNXT` redemptions.
+    prepaid: Cell<Decimal>,
 }
 
 impl Context {
@@ -358,6 +396,7 @@ impl Context {
             rate_array,
             payments: terms.array_next_principal_redemption_payment.clone(),
             increase_decrease: terms.array_increase_decrease.clone(),
+            prepaid: Cell::new(Decimal::ONE),
         })
     }
 
@@ -625,6 +664,21 @@ impl Context {
         }
     }
 
+    /// The redemption a `DEC` segment pays: the scheduled amount, scaled by
+    /// the prepayment ratios under `prepaymentEffect = A` (SI-014). The
+    /// carried `PRNXT` fallback is scaled in the state at the prepayment.
+    fn prepaid_redemption(
+        &self,
+        segment: usize,
+        state: &ContractState,
+    ) -> Result<Decimal, EngineError> {
+        let scheduled = self.scheduled_redemption(segment, state);
+        match &self.payments {
+            Some(payments) if !payments.is_empty() => (ck(scheduled) * self.prepaid.get()).get(),
+            _ => Ok(scheduled),
+        }
+    }
+
     /// Whether a segment increases the notional (`ARINCDEC[segment] = INC`);
     /// segments default to `DEC` when the attribute is absent.
     fn segment_increases(&self, segment: usize) -> bool {
@@ -693,7 +747,7 @@ impl Context {
                 // `DEC` segments (and scalar schedules): ordinary linear
                 // redemption, capped at the remaining notional (lam25).
                 state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
-                let scheduled = self.scheduled_redemption(slot.segment, state);
+                let scheduled = self.prepaid_redemption(slot.segment, state)?;
                 let redemption = scheduled.min(state.notional_principal.abs());
                 state.notional_principal =
                     (ck(state.notional_principal) - ck(self.sgn) * redemption).get()?;
@@ -759,11 +813,11 @@ impl Context {
                                     code: code.to_string(),
                                     at: slot.calc.to_string(),
                                 })?;
-                        let multiplier = terms.rate_multiplier.unwrap_or(Decimal::ONE);
                         let spread = self
                             .array_rate(terms, slot.segment)
                             .unwrap_or(terms.rate_spread.unwrap_or(Decimal::ZERO));
-                        state.nominal_interest_rate = (ck(observed) * multiplier + spread).get()?;
+                        state.nominal_interest_rate =
+                            reset_rate(terms, state.nominal_interest_rate, observed, spread)?;
                     }
                     // `F` and the attribute default: the segment rate is the
                     // new fixed nominal interest rate.
@@ -789,9 +843,12 @@ impl Context {
                             code: code.to_string(),
                             at: slot.calc.to_string(),
                         })?;
-                let multiplier = terms.rate_multiplier.unwrap_or(Decimal::ONE);
-                let spread = terms.rate_spread.unwrap_or(Decimal::ZERO);
-                state.nominal_interest_rate = (ck(observed) * multiplier + spread).get()?;
+                state.nominal_interest_rate = reset_rate(
+                    terms,
+                    state.nominal_interest_rate,
+                    observed,
+                    terms.rate_spread.unwrap_or(Decimal::ZERO),
+                )?;
                 Decimal::ZERO
             }
             Kind::RateResetFixed => {
@@ -802,27 +859,7 @@ impl Context {
                 Decimal::ZERO
             }
             Kind::ScalingIndexFixing => {
-                state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
-                let code = terms.market_object_code_of_scaling_index.as_deref().ok_or(
-                    EngineError::MissingAttribute("marketObjectCodeOfScalingIndex"),
-                )?;
-                let observed =
-                    risk.index(code, slot.calc)
-                        .ok_or(EngineError::RiskFactorMissing {
-                            code: code.to_string(),
-                            at: slot.calc.to_string(),
-                        })?;
-                let deal_date_index = terms.scaling_index_at_contract_deal_date.ok_or(
-                    EngineError::MissingAttribute("scalingIndexAtContractDealDate"),
-                )?;
-                let factor = (ck(observed) / deal_date_index).get()?;
-                if scales_notional(terms.scaling_effect) {
-                    state.notional_scaling_multiplier = factor;
-                }
-                if scales_interest(terms.scaling_effect) {
-                    state.interest_scaling_multiplier = factor;
-                }
-                Decimal::ZERO
+                fixed_income::apply_scaling_index_fixing(state, accrual, slot.calc, terms, risk)?
             }
             Kind::Purchase => {
                 state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
@@ -842,6 +879,23 @@ impl Context {
                 state.fee_accrued = Decimal::ZERO;
                 state.interest_calculation_base_amount = Decimal::ZERO;
                 state.contract_status = ContractStatus::Terminated;
+                payoff
+            }
+            Kind::Monitoring | Kind::CreditEvent => fixed_income::apply_analysis(state, accrual)?,
+            Kind::PenaltyPayment => {
+                fixed_income::apply_penalty(state, accrual, yf, self.sgn, terms, risk, slot.calc)?
+            }
+            Kind::PrincipalPrepayment(amount) => {
+                let before = state.notional_principal;
+                let payoff = fixed_income::apply_prepayment(
+                    state,
+                    accrual,
+                    amount,
+                    self.sgn,
+                    self.base_tracks_notional,
+                )?;
+                let ratio = fixed_income::rescale_redemption(state, before, terms)?;
+                self.prepaid.set((ck(self.prepaid.get()) * ratio).get()?);
                 payoff
             }
             Kind::Maturity => {

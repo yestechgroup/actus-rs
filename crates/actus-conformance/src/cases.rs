@@ -170,12 +170,17 @@ pub struct RiskFactorObservationPoint {
 /// enhancement engines through the risk factor provider.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ObservedEvent {
-    /// Observation time.
-    #[serde(deserialize_with = "wire_timestamp")]
+    /// Observation time, as given: a `23:59:59` analysis date stays on its
+    /// day so it sorts before the next day's events; the engines normalise
+    /// it where they accrue or report it (SI-012).
+    #[serde(deserialize_with = "wire_timestamp_as_given")]
     pub time: NaiveDateTime,
     /// Observed event type acronym, e.g. `AD`.
     #[serde(rename = "type")]
     pub event_type: EventType,
+    /// Observed value `f(e)`, e.g. the amount of an observed prepayment.
+    #[serde(default, deserialize_with = "wire_decimal")]
+    pub value: Decimal,
     /// Contract identifier of the affected contract (credit events).
     #[serde(rename = "contractId", default)]
     pub contract_id: Option<String>,
@@ -194,10 +199,7 @@ pub struct ObservedEventStates {
 
 impl From<ObservedEvent> for actus_engine::ObservedEvent {
     fn from(event: ObservedEvent) -> actus_engine::ObservedEvent {
-        actus_engine::ObservedEvent {
-            time: event.time,
-            event_type: event.event_type,
-        }
+        actus_engine::ObservedEvent::new(event.time, event.event_type).with_payoff(event.value)
     }
 }
 
@@ -262,7 +264,40 @@ impl Testbed {
             serde_json::from_str(&raw).map_err(Error::Json)?;
         let mut ordered: Vec<ActusTestCase> = cases.into_values().collect();
         ordered.sort_by(|a, b| a.identifier.cmp(&b.identifier));
+        for case in &mut ordered {
+            supply_missing_inputs(self.name, case);
+        }
         Ok(ordered)
+    }
+}
+
+/// Observed events a testbed case expects but does not list as inputs, by
+/// testbed name, case identifier, event type and observation time.
+///
+/// `ad0`'s `ann01` expects an `AD` at `2013-03-31T23:59:59` yet carries an
+/// empty `eventsObserved` (vendor README known quirk 10): the upstream
+/// runner supplied the analysis date out of band. The harness supplies the
+/// same custom input (techspec PAM schedule, `t^AD` "a custom input"), so
+/// the case exercises the engine's replay of observed analysis dates.
+const MISSING_OBSERVED_INPUTS: &[(&str, &str, EventType, &str)] =
+    &[("ad0", "ann01", EventType::Monitoring, "2013-03-31T23:59:59")];
+
+/// Adds the [`MISSING_OBSERVED_INPUTS`] of `testbed` to `case`.
+fn supply_missing_inputs(testbed: &str, case: &mut ActusTestCase) {
+    for (bed, identifier, event_type, time) in MISSING_OBSERVED_INPUTS {
+        if *bed != testbed || *identifier != case.identifier {
+            continue;
+        }
+        let Ok(time) = NaiveDateTime::parse_from_str(time, "%Y-%m-%dT%H:%M:%S") else {
+            continue;
+        };
+        case.events_observed.push(ObservedEvent {
+            time,
+            event_type: *event_type,
+            value: Decimal::ZERO,
+            contract_id: None,
+            states: None,
+        });
     }
 }
 
@@ -272,7 +307,7 @@ impl Testbed {
 /// `ad0` holds one ANN case (identifier `ann01`, the `ann` testbed's ann01
 /// plus an `AD` monitoring event) in its own upstream file; it is reported
 /// apart from the `ann` testbed. Its `AD` comes from no input (vendor README
-/// known quirk 10), so the case stays off its gate.
+/// known quirk 10); [`Testbed::load`] supplies the missing analysis date.
 pub const TESTBEDS: &[Testbed] = &[
     Testbed {
         name: "pam",
@@ -445,7 +480,7 @@ impl RiskFactorProvider for ObservedRiskFactors {
             .iter()
             .filter(|event| event.event_type == EventType::CreditEvent)
             .map(|event| actus_engine::ObservedCreditEvent {
-                time: event.time,
+                time: normalize_timestamp(event.time),
                 contract_id: event.contract_id.clone(),
                 performance: event
                     .states
@@ -457,6 +492,15 @@ impl RiskFactorProvider for ObservedRiskFactors {
 }
 
 /// Deserializes a non-optional ACTUS timestamp wire value.
+/// [`wire_timestamp`] without the `23:59:59` normalisation.
+fn wire_timestamp_as_given<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<NaiveDateTime, D::Error> {
+    let raw = String::deserialize(deserializer)?;
+    parse_timestamp(&raw)
+        .map_err(|_| DeError::invalid_value(Unexpected::Str(&raw), &"an ISO 8601 timestamp"))
+}
+
 fn wire_timestamp<'de, D: Deserializer<'de>>(deserializer: D) -> Result<NaiveDateTime, D::Error> {
     struct WireTimestampVisitor;
 
@@ -641,6 +685,22 @@ mod tests {
             load_testbed(ContractType::Bcs),
             Err(Error::UnknownContractType(ContractType::Bcs))
         ));
+    }
+
+    /// ad0's ann01 lists no inputs; the harness supplies the one analysis
+    /// date its expected `AD` implies (known quirk 10), and nothing else.
+    #[test]
+    fn ad0_receives_its_missing_analysis_date() {
+        let ad0 = testbed("ad0").expect("ad0").load().expect("ad0 loads");
+        let observed: Vec<(EventType, NaiveDateTime)> = ad0[0]
+            .events_observed
+            .iter()
+            .map(|e| (e.event_type, e.time))
+            .collect();
+        let time = parse_timestamp("2013-03-31T23:59:59").expect("timestamp");
+        assert_eq!(observed, vec![(EventType::Monitoring, time)]);
+        let ann = load_testbed(ContractType::Ann).expect("ann");
+        assert!(ann.iter().all(|c| c.events_observed.is_empty()));
     }
 
     #[test]

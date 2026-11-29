@@ -61,21 +61,18 @@ use rust_decimal::Decimal;
 
 use actus_model::{
     BusinessDayConvention, Calendar, ContractTerms, ContractType, DayCountConvention,
-    EndOfMonthConvention, EventType,
+    EndOfMonthConvention,
 };
 
+use crate::amortizer::{self, Kind, Slot};
 use crate::common::{
-    base_is_nt, base_tracks_notional, initial_base_amount, redemption_count, role_sign,
+    base_is_nt, base_tracks_notional, initial_base_amount, redemption_count, reset_rate, role_sign,
     stub_series, term_scaling_multipliers,
 };
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::engine::ContractEngine;
 use crate::event::ContractEvent;
-use crate::fixed_income::{
-    self, interest_calculation_base_schedule, interest_schedule, principal_redemption_schedule,
-    rate_reset_schedule, scales_interest, scales_notional, scaling_index_schedule, Conventions,
-    RateReset, ScheduledEvent, Timing,
-};
+use crate::fixed_income::{self, Conventions};
 use crate::num::ck;
 use crate::risk::RiskFactorProvider;
 use crate::schedule::cycle_step;
@@ -85,88 +82,6 @@ use crate::EngineError;
 /// Implementation of the LAM contract type.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LamEngine;
-
-/// Schedule entry of the LAM skeleton: one event slot with its calculation
-/// time (accrual anchor input) and its emission time (event time).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Slot {
-    kind: Kind,
-    calc: NaiveDateTime,
-    emit: NaiveDateTime,
-}
-
-impl ScheduledEvent for Slot {
-    fn event_type(&self) -> EventType {
-        self.kind.event_type()
-    }
-
-    fn sequence(&self) -> u8 {
-        self.kind.priority()
-    }
-
-    fn emit(&self) -> NaiveDateTime {
-        self.emit
-    }
-}
-
-impl Slot {
-    /// A slot of `kind` at the calculation and emission times of `timing`.
-    fn timed(kind: Kind, timing: Timing) -> Slot {
-        Slot {
-            kind,
-            calc: timing.calc,
-            emit: timing.emit,
-        }
-    }
-}
-
-/// LAM event kinds, mapped onto the dictionary event types.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    InitialExchange,
-    PrincipalRedemption,
-    InterestPayment,
-    InterestCapitalization,
-    InterestCalculationBaseFixing,
-    RateReset,
-    RateResetFixed,
-    ScalingIndexFixing,
-    Purchase,
-    Termination,
-    Maturity,
-}
-
-impl Kind {
-    /// The dictionary event type of the slot.
-    fn event_type(self) -> EventType {
-        match self {
-            Kind::InitialExchange => EventType::InitialExchange,
-            Kind::PrincipalRedemption => EventType::PrincipalRedemption,
-            Kind::InterestPayment => EventType::InterestPayment,
-            Kind::InterestCapitalization => EventType::InterestCapitalization,
-            Kind::InterestCalculationBaseFixing => EventType::InterestCalculationBaseFixing,
-            Kind::RateReset => EventType::RateResetVariable,
-            Kind::RateResetFixed => EventType::RateResetFixed,
-            Kind::ScalingIndexFixing => EventType::ScalingIndexFixing,
-            Kind::Purchase => EventType::Purchase,
-            Kind::Termination => EventType::Termination,
-            Kind::Maturity => EventType::Maturity,
-        }
-    }
-
-    /// The dictionary event sequence number driving same-timestamp order.
-    fn priority(self) -> u8 {
-        self.event_type().priority()
-    }
-}
-
-/// Maps a shared rate reset element onto this engine's event kind.
-fn rate_reset_kind(reset: RateReset) -> Kind {
-    match reset {
-        RateReset::Fixed => Kind::RateResetFixed,
-        RateReset::Variable => Kind::RateReset,
-    }
-}
 
 impl ContractEngine for LamEngine {
     fn contract_type(&self) -> ContractType {
@@ -182,7 +97,8 @@ impl ContractEngine for LamEngine {
         fixed_income::evaluate_schedule(
             ctx.ied,
             ctx.t0,
-            ctx.schedule(terms)?,
+            amortizer::schedule(&ctx.conventions(), ctx.ied, terms)?,
+            risk,
             terms,
             || progressed_initial(&ctx, terms),
             || initial_state(&ctx, terms),
@@ -289,130 +205,6 @@ impl Context {
         })
     }
 
-    /// Builds the LAM event skeleton in deterministic (calculation time,
-    /// dictionary sequence) order.
-    fn schedule(&self, terms: &ContractTerms) -> Result<Vec<Slot>, EngineError> {
-        let mut slots = vec![
-            Slot {
-                kind: Kind::InitialExchange,
-                calc: self.ied,
-                emit: self.ied,
-            },
-            Slot {
-                kind: Kind::Maturity,
-                calc: self.maturity,
-                emit: self.maturity,
-            },
-        ];
-        if let Some(prd) = terms.purchase_date {
-            slots.push(Slot {
-                kind: Kind::Purchase,
-                calc: prd,
-                emit: prd,
-            });
-        }
-        if let Some(td) = terms.termination_date {
-            slots.push(Slot {
-                kind: Kind::Termination,
-                calc: td,
-                emit: td,
-            });
-        }
-        self.principal_redemption_slots(terms, &mut slots)?;
-        if terms.nominal_interest_rate.is_some() {
-            self.interest_slots(terms, &mut slots)?;
-            self.rate_reset_slots(terms, &mut slots)?;
-        }
-        self.scaling_index_slots(terms, &mut slots)?;
-        self.interest_calculation_base_slots(terms, &mut slots)?;
-        slots.sort_by_key(|slot| (slot.calc, slot.kind.priority()));
-        Ok(slots)
-    }
-
-    /// The `PR` principal redemption series (techspec LAM schedule row PR):
-    /// `S(PRANX, PRCL, MD)` without the maturity element, which the
-    /// maturity event supersedes.
-    fn principal_redemption_slots(
-        &self,
-        terms: &ContractTerms,
-        slots: &mut Vec<Slot>,
-    ) -> Result<(), EngineError> {
-        for timing in principal_redemption_schedule(&self.conventions(), terms)? {
-            slots.push(Slot::timed(Kind::PrincipalRedemption, timing));
-        }
-        Ok(())
-    }
-
-    /// The `IPCI` and `IP` series (techspec LAM schedule rows IPCI and IP).
-    ///
-    /// Both series unroll from the interest cycle anchor `IPANX`; the `IPCI`
-    /// series runs to the capitalization end date `IPCED` (the capitalization
-    /// end always belongs to the schedule), and the `IP` series runs to
-    /// maturity with the capitalization dates removed, so capitalization
-    /// replaces interest payment while `IPCED` is in the future (lam24). The
-    /// removal deduplicates on the unshifted schedule dates: under `SC*`
-    /// conventions the emission dates of the two series diverge
-    /// independently, so only the unshifted dates identify the shared
-    /// schedule points.
-    fn interest_slots(
-        &self,
-        terms: &ContractTerms,
-        slots: &mut Vec<Slot>,
-    ) -> Result<(), EngineError> {
-        let schedule = interest_schedule(&self.conventions(), terms)?;
-        for timing in schedule.capitalization {
-            slots.push(Slot::timed(Kind::InterestCapitalization, timing));
-        }
-        for timing in schedule.payment {
-            slots.push(Slot::timed(Kind::InterestPayment, timing));
-        }
-        Ok(())
-    }
-
-    /// The `RR`/`RRF` rate reset series (techspec LAM schedule row RR).
-    ///
-    /// The series unrolls from `RRANX` to maturity without the maturity
-    /// element; with `RRNXT` set, the first schedule point after the status
-    /// date becomes a fixed reset `RRF` applying `RRNXT` instead of a market
-    /// observation (lam14).
-    fn rate_reset_slots(
-        &self,
-        terms: &ContractTerms,
-        slots: &mut Vec<Slot>,
-    ) -> Result<(), EngineError> {
-        for (reset, timing) in rate_reset_schedule(&self.conventions(), terms)? {
-            slots.push(Slot::timed(rate_reset_kind(reset), timing));
-        }
-        Ok(())
-    }
-
-    /// The `SC` scaling index series (techspec LAM schedule row SC):
-    /// `S(SCANX, SCCL, MD)` without the maturity element.
-    fn scaling_index_slots(
-        &self,
-        terms: &ContractTerms,
-        slots: &mut Vec<Slot>,
-    ) -> Result<(), EngineError> {
-        for timing in scaling_index_schedule(&self.conventions(), terms)? {
-            slots.push(Slot::timed(Kind::ScalingIndexFixing, timing));
-        }
-        Ok(())
-    }
-
-    /// The `IPCB` interest calculation base fixing series (techspec LAM
-    /// schedule row IPCB): defined only for `IPCB = NTL`, unrolled from
-    /// `IPCBANX` to maturity without the maturity element.
-    fn interest_calculation_base_slots(
-        &self,
-        terms: &ContractTerms,
-        slots: &mut Vec<Slot>,
-    ) -> Result<(), EngineError> {
-        for timing in interest_calculation_base_schedule(&self.conventions(), terms)? {
-            slots.push(Slot::timed(Kind::InterestCalculationBaseFixing, timing));
-        }
-        Ok(())
-    }
-
     /// Applies the state transition and payoff function of one slot
     /// (techspec LAM functions table) and returns the payoff. Every
     /// transition first accrues `Y x IPNR x IPCB` into `IPAC`.
@@ -447,7 +239,13 @@ impl Context {
             }
             Kind::PrincipalRedemption => {
                 state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
-                let redemption = state.next_principal_redemption_payment;
+                // A carried `PRNXT` can exceed what is outstanding (terms
+                // re-issued after a partial prepayment, issue #8): the
+                // redemption is capped at the remaining notional, as in
+                // LAX, NAM and ANN.
+                let redemption = state
+                    .next_principal_redemption_payment
+                    .min(state.notional_principal.abs());
                 state.notional_principal =
                     (ck(state.notional_principal) - ck(self.sgn) * redemption).get()?;
                 if self.base_tracks_notional {
@@ -492,9 +290,12 @@ impl Context {
                             code: code.to_string(),
                             at: slot.calc.to_string(),
                         })?;
-                let multiplier = terms.rate_multiplier.unwrap_or(Decimal::ONE);
-                let spread = terms.rate_spread.unwrap_or(Decimal::ZERO);
-                state.nominal_interest_rate = (ck(observed) * multiplier + spread).get()?;
+                state.nominal_interest_rate = reset_rate(
+                    terms,
+                    state.nominal_interest_rate,
+                    observed,
+                    terms.rate_spread.unwrap_or(Decimal::ZERO),
+                )?;
                 Decimal::ZERO
             }
             Kind::RateResetFixed => {
@@ -505,27 +306,7 @@ impl Context {
                 Decimal::ZERO
             }
             Kind::ScalingIndexFixing => {
-                state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
-                let code = terms.market_object_code_of_scaling_index.as_deref().ok_or(
-                    EngineError::MissingAttribute("marketObjectCodeOfScalingIndex"),
-                )?;
-                let observed =
-                    risk.index(code, slot.calc)
-                        .ok_or(EngineError::RiskFactorMissing {
-                            code: code.to_string(),
-                            at: slot.calc.to_string(),
-                        })?;
-                let deal_date_index = terms.scaling_index_at_contract_deal_date.ok_or(
-                    EngineError::MissingAttribute("scalingIndexAtContractDealDate"),
-                )?;
-                let factor = (ck(observed) / deal_date_index).get()?;
-                if scales_notional(terms.scaling_effect) {
-                    state.notional_scaling_multiplier = factor;
-                }
-                if scales_interest(terms.scaling_effect) {
-                    state.interest_scaling_multiplier = factor;
-                }
-                Decimal::ZERO
+                fixed_income::apply_scaling_index_fixing(state, accrual, slot.calc, terms, risk)?
             }
             Kind::Purchase => {
                 state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
@@ -545,6 +326,22 @@ impl Context {
                 state.fee_accrued = Decimal::ZERO;
                 state.interest_calculation_base_amount = Decimal::ZERO;
                 state.contract_status = ContractStatus::Terminated;
+                payoff
+            }
+            Kind::Monitoring | Kind::CreditEvent => fixed_income::apply_analysis(state, accrual)?,
+            Kind::PenaltyPayment => {
+                fixed_income::apply_penalty(state, accrual, yf, self.sgn, terms, risk, slot.calc)?
+            }
+            Kind::PrincipalPrepayment(amount) => {
+                let before = state.notional_principal;
+                let payoff = fixed_income::apply_prepayment(
+                    state,
+                    accrual,
+                    amount,
+                    self.sgn,
+                    self.base_tracks_notional,
+                )?;
+                fixed_income::rescale_redemption(state, before, terms)?;
                 payoff
             }
             Kind::Maturity => {
@@ -615,6 +412,7 @@ fn progressed_initial(ctx: &Context, terms: &ContractTerms) -> Result<ContractSt
 mod tests {
     use super::*;
     use crate::risk::StateProvider;
+    use actus_model::EventType;
     use chrono::NaiveDateTime;
     use rust_decimal_macros::dec;
     use serde_json::json;
@@ -1013,5 +811,87 @@ mod tests {
             ip.payoff,
             dec!(-10) + dec!(90) / dec!(365) * dec!(0.05) * dec!(-1000),
         );
+    }
+
+    /// A LAM re-issued mid-life (`statusDate` after `IED`, every cycle
+    /// anchor left at its original date): the naive progression workflow.
+    fn progressed_lam(extra: serde_json::Value) -> ContractTerms {
+        let mut raw = json!({
+            "contractType": "LAM",
+            "contractRole": "RPA",
+            "statusDate": "2013-06-15T00:00:00",
+            "initialExchangeDate": "2013-01-01T00:00:00",
+            "maturityDate": "2013-11-01T00:00:00",
+            "notionalPrincipal": "3000",
+            "nominalInterestRate": "0.08",
+            "cycleAnchorDateOfPrincipalRedemption": "2013-02-01T00:00:00",
+            "cycleOfPrincipalRedemption": "P1ML0",
+            "nextPrincipalRedemptionPayment": "500",
+            "cycleAnchorDateOfInterestPayment": "2013-02-01T00:00:00",
+            "cycleOfInterestPayment": "P1ML0",
+            "dayCountConvention": "A365",
+            "interestCalculationBase": "NT"
+        });
+        if let (Some(base), Some(extra)) = (raw.as_object_mut(), extra.as_object()) {
+            base.extend(extra.clone());
+        }
+        terms(raw)
+    }
+
+    #[test]
+    fn progressed_terms_skip_schedule_slots_before_the_status_date() {
+        let terms = progressed_lam(json!({}));
+        let events = LamEngine
+            .evaluate(&terms, &StateProvider::new())
+            .expect("events");
+        let first = events.first().expect("first event");
+        assert!(first.time > t("2013-06-15T00:00:00"));
+        let pr = events
+            .iter()
+            .find(|e| e.event_type == EventType::PrincipalRedemption)
+            .expect("first PR");
+        assert_eq!(pr.time, t("2013-07-01T00:00:00"));
+        assert_eq!(pr.payoff, Decimal::from(500));
+        assert_eq!(pr.state.notional_principal, Decimal::from(2500));
+        // The accrual since the last interest payment (2013-06-01), on the
+        // carried notional.
+        let ip = events
+            .iter()
+            .find(|e| e.event_type == EventType::InterestPayment)
+            .expect("first IP");
+        assert_close(ip.payoff, dec!(30) / dec!(365) * dec!(0.08) * dec!(3000));
+        let maturity = events.last().expect("maturity");
+        assert_eq!(maturity.event_type, EventType::Maturity);
+        assert_eq!(maturity.time, t("2013-11-01T00:00:00"));
+        assert_eq!(maturity.state.notional_principal, Decimal::ZERO);
+    }
+
+    #[test]
+    fn principal_redemption_never_exceeds_the_remaining_notional() {
+        // A partial prepayment re-issued with the pre-prepayment PRNXT
+        // carried verbatim: 700 outstanding against a PRNXT of 1000.
+        let terms = progressed_lam(json!({
+            "notionalPrincipal": "700",
+            "nextPrincipalRedemptionPayment": "1000"
+        }));
+        let events = LamEngine
+            .evaluate(&terms, &StateProvider::new())
+            .expect("events");
+        let prs: Vec<_> = events
+            .iter()
+            .filter(|e| e.event_type == EventType::PrincipalRedemption)
+            .collect();
+        let first = prs.first().expect("first PR");
+        assert_eq!(first.payoff, Decimal::from(700));
+        assert_eq!(first.state.notional_principal, Decimal::ZERO);
+        for pr in &prs[1..] {
+            assert_eq!(pr.payoff, Decimal::ZERO);
+            assert_eq!(pr.state.notional_principal, Decimal::ZERO);
+        }
+        let maturity = events.last().expect("maturity");
+        assert_eq!(maturity.state.notional_principal, Decimal::ZERO);
+        for event in &events {
+            assert!(event.state.notional_principal >= Decimal::ZERO);
+        }
     }
 }

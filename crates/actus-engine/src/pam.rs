@@ -38,12 +38,13 @@ use actus_model::{
     EndOfMonthConvention, EventType,
 };
 
-use crate::common::role_sign;
+use crate::common::{reset_rate, role_sign};
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::engine::ContractEngine;
 use crate::event::ContractEvent;
 use crate::fixed_income::{
-    self, interest_schedule, rate_reset_schedule, Conventions, RateReset, ScheduledEvent, Timing,
+    self, interest_schedule, rate_reset_schedule, Conventions, Observation, ObservedKind,
+    RateReset, ScheduledEvent, Timing,
 };
 use crate::num::ck;
 use crate::risk::RiskFactorProvider;
@@ -76,6 +77,19 @@ impl ScheduledEvent for Slot {
     fn emit(&self) -> NaiveDateTime {
         self.emit
     }
+
+    fn calc(&self) -> NaiveDateTime {
+        self.calc
+    }
+
+    fn observed(observation: Observation, time: NaiveDateTime) -> Slot {
+        let kind = Kind::from_observation(observation);
+        Slot {
+            kind,
+            calc: time,
+            emit: time,
+        }
+    }
 }
 
 impl Slot {
@@ -99,7 +113,21 @@ enum Kind {
     RateResetFixed,
     Purchase,
     Termination,
+    Monitoring,
+    PrincipalPrepayment(Decimal),
+    PenaltyPayment,
+    CreditEvent,
     Maturity,
+}
+
+impl ObservedKind for Kind {
+    const MONITORING: Kind = Kind::Monitoring;
+    const PENALTY_PAYMENT: Kind = Kind::PenaltyPayment;
+    const CREDIT_EVENT: Kind = Kind::CreditEvent;
+
+    fn principal_prepayment(amount: Decimal) -> Kind {
+        Kind::PrincipalPrepayment(amount)
+    }
 }
 
 impl Kind {
@@ -113,6 +141,10 @@ impl Kind {
             Kind::RateResetFixed => EventType::RateResetFixed,
             Kind::Purchase => EventType::Purchase,
             Kind::Termination => EventType::Termination,
+            Kind::Monitoring => EventType::Monitoring,
+            Kind::PrincipalPrepayment(_) => EventType::PrincipalPrepayment,
+            Kind::PenaltyPayment => EventType::PenalytPayment,
+            Kind::CreditEvent => EventType::CreditEvent,
             Kind::Maturity => EventType::Maturity,
         }
     }
@@ -146,6 +178,7 @@ impl ContractEngine for PamEngine {
             ctx.ied,
             ctx.t0,
             ctx.schedule(terms)?,
+            risk,
             terms,
             || progressed_initial(&ctx, terms),
             || Ok(ContractState::initial(terms)),
@@ -339,9 +372,12 @@ impl Context {
                             code: code.to_string(),
                             at: slot.calc.to_string(),
                         })?;
-                let multiplier = terms.rate_multiplier.unwrap_or(Decimal::ONE);
-                let spread = terms.rate_spread.unwrap_or(Decimal::ZERO);
-                state.nominal_interest_rate = (ck(observed) * multiplier + spread).get()?;
+                state.nominal_interest_rate = reset_rate(
+                    terms,
+                    state.nominal_interest_rate,
+                    observed,
+                    terms.rate_spread.unwrap_or(Decimal::ZERO),
+                )?;
                 Decimal::ZERO
             }
             Kind::RateResetFixed => {
@@ -369,6 +405,13 @@ impl Context {
                 state.fee_accrued = Decimal::ZERO;
                 state.contract_status = ContractStatus::Terminated;
                 payoff
+            }
+            Kind::Monitoring | Kind::CreditEvent => fixed_income::apply_analysis(state, accrual)?,
+            Kind::PenaltyPayment => {
+                fixed_income::apply_penalty(state, accrual, yf, self.sgn, terms, risk, slot.calc)?
+            }
+            Kind::PrincipalPrepayment(amount) => {
+                fixed_income::apply_prepayment(state, accrual, amount, self.sgn, false)?
             }
             Kind::Maturity => {
                 let payoff = (ck(state.notional_scaling_multiplier) * state.notional_principal
@@ -750,5 +793,32 @@ mod tests {
             .expect("first IP after purchase");
         assert_eq!(ip.time, t("2013-07-01T00:00:00"));
         assert_close(ip.payoff, dec!(91) / dec!(365) * dec!(0.05) * dec!(1000));
+    }
+
+    #[test]
+    fn progressed_terms_with_original_anchors_start_at_the_status_date() {
+        // Re-issued mid-life with only `statusDate` moved (issue #7): the
+        // quarterly IP points before the status date are history.
+        let terms = terms(json!({
+            "contractType": "PAM",
+            "contractRole": "RPA",
+            "statusDate": "2013-05-15T00:00:00",
+            "initialExchangeDate": "2013-01-01T00:00:00",
+            "maturityDate": "2014-01-01T00:00:00",
+            "notionalPrincipal": "1000",
+            "nominalInterestRate": "0.05",
+            "cycleAnchorDateOfInterestPayment": "2013-04-01T00:00:00",
+            "cycleOfInterestPayment": "P3ML0",
+            "dayCountConvention": "A365"
+        }));
+        let events = PamEngine.evaluate(&terms, &risk()).expect("events");
+        let ip = events.first().expect("first event");
+        assert_eq!(ip.event_type, EventType::InterestPayment);
+        assert_eq!(ip.time, t("2013-07-01T00:00:00"));
+        assert_close(ip.payoff, dec!(91) / dec!(365) * dec!(0.05) * dec!(1000));
+        assert_eq!(
+            events.last().expect("maturity").event_type,
+            EventType::Maturity
+        );
     }
 }

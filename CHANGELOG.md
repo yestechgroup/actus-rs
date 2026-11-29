@@ -39,7 +39,7 @@ Everything since the crates were imported from `onboarding-os`.
     (`tests/never_panics.rs`).
   - A contract-role-sign property test (`tests/properties.rs`).
 - `EngineError::Arithmetic` for decimal overflow and division by zero.
-- `docs/spec-interpretations.md` (SI-001 to SI-010).
+- `docs/spec-interpretations.md` (SI-001 to SI-015).
 - The v1.0 roadmap (`ROADMAP.md`), plus `CONTRIBUTING.md` and `SECURITY.md`.
 - The 11 remaining official testbeds of the pinned `actus-tests` commit
   (STK, COM, FXOUT, SWPPV, CAPFL, OPTNS, FUTUR, CEG, UMP, LAX and the ANN
@@ -65,12 +65,53 @@ Everything since the crates were imported from `onboarding-os`.
   per-contract-type event order `EngineRegistry` uses. OPTNS and FUTUR keep
   the dictionary rank of `XD`.
 - `ContractTerms::nominal_interest_rate2` (`nominalInterestRate2`, `IPNR2`).
+- Observed events in the loan family (SI-012). PAM, LAM, NAM, ANN and LAX
+  replay observed analysis dates (`AD`) and principal prepayments (`PP`,
+  unless `prepaymentEffect = N`) through the shared event loop. CLM
+  replays `AD`, and UMP replays `AD`, `PP` and principal increases (`PI`).
+  The conformance loader supplies ad0's missing analysis date, so ad0 passes
+  (#50, #2, #51).
+- Prepayment penalties (SI-013). PAM, LAM, NAM, ANN and LAX emit a `PY`
+  penalty payment with each replayed prepayment when `penaltyType` is `A`
+  (fixed `penaltyRate`), `R` (relative to the outstanding notional) or `I`
+  (rate differential against the rate reset market object) (#3).
+- `prepaymentEffect = A` (SI-014). After an observed prepayment, LAM, NAM
+  and LAX scale the remaining redemptions by the notional ratio, and ANN
+  recalculates its annuity, so the maturity holds. `M` keeps the
+  redemption amount and shortens the amortisation, as before (#64).
+- Contract performance in the loan family (SI-015). PAM, LAM, NAM, ANN,
+  LAX and UMP react to observed credit events that name their
+  `contractID`.
+  - Each change of performance (`PF`, `DL`, `DQ`, `DF`) is a `CE` event:
+    the payoff is zero and the accrual folds into `IPAC`.
+  - `gracePeriod` escalates a delayed contract to `DQ`, and
+    `delinquencyPeriod` escalates a delayed or delinquent one to `DF`. Both
+    run from the non-performing date.
+  - `DL` and `DQ` leave the payoffs unchanged.
+  - `DF` stops the schedule at the `CE`, whose state holds the exposure at
+    default.
+  - A contract whose terms are already `DF` reports no events (#4).
+- `ContractPerformance` implements `Default` (`PF`).
 
 ### Changed
 
+- `ContractState` gains the states `contract_performance` (`PRF`) and
+  `non_performing_date` (`NPD`), initialised from the terms (breaking for
+  struct literals). The wasm `EventDto` carries them as
+  `contractPerformance` and `nonPerformingDate` (#4).
+
+- `ObservedEvent` gains a `payoff` field, the observed amount (breaking for
+  struct literals; use `ObservedEvent::new(..).with_payoff(..)`). The
+  conformance `eventsObserved` times are kept as given rather than
+  normalised.
+- UMP reads an observed `PI` as a principal increase, not an interest
+  payment (#51).
 - Licensed under MIT (root `LICENSE`).
 - Shared fixed-income helpers and the fixed-income event loop moved into
   `actus-engine::fixed_income`.
+- LAM and NAM share one event skeleton (`actus-engine::amortizer`), and
+  LAM, LAX and NAM share the `SC` state transition
+  (`fixed_income::apply_scaling_index_fixing`).
 - Internal crates are declared once in `[workspace.dependencies]` with a
   version next to the path.
 - tokio updated to 1.53.3 (RUSTSEC-2026-0386).
@@ -98,8 +139,27 @@ Everything since the crates were imported from `onboarding-os`.
   `UnsupportedContractType`.
 - Reachable panics on untrusted input in the engine, model and wasm crates
   now return errors.
+- NAM schedules the `SC` scaling index series and re-fixes the notional
+  and interest scaling multipliers from `index(marketObjectCodeOfScalingIndex,
+  t) / scalingIndexAtContractDealDate`, as LAM does. A missing observation is
+  `RiskFactorMissing` (#6).
 - A carried `accruedInterest` is role-signed in PAM, LAM and LAX (#27).
 - PAM no longer reports events that precede the purchase at its date (#28).
+- PAM, LAM, NAM, ANN and LAX evaluate progressed terms (a `statusDate`
+  after `IED` with the original cycle anchors) instead of failing with
+  `InvalidDayCountRange`: schedule slots before the status date are skipped
+  (#7).
+- LAM caps the `PR` payoff at the remaining notional, as LAX, NAM and ANN
+  do, so a carried `nextPrincipalRedemptionPayment` above the outstanding
+  notional no longer over-redeems (#8).
+- Variable rate resets in PAM, LAM, LAX, NAM, ANN, CLM and UMP apply
+  `lifeCap`, `lifeFloor`, `periodCap` and `periodFloor` per the techspec
+  `RR` transition; they were silently ignored (#43, SI-011).
+- CAPFL evaluates its capped run with the strikes as the underlying's
+  `lifeCap`/`lifeFloor`, as the techspec CAPFL schedule states. It no
+  longer rejects a non-positive `rateMultiplier`, it respects period bounds
+  on the underlying, and it no longer clamps the initial `IPNR`/`RRNXT`
+  (#43).
 - Null elements in decimal array attributes are rejected instead of being
   dropped (#26).
 - Calendar events were invisible in browsers outside UTC, plus two other view

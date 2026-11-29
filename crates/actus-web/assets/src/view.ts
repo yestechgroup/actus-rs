@@ -30,6 +30,8 @@ export interface EventDto {
   notionalPrincipal: string;
   nominalInterestRate: string;
   accruedInterest: string;
+  contractPerformance: string;
+  nonPerformingDate: string | null;
 }
 
 export interface EvaluationResult {

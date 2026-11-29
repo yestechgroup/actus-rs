@@ -5,16 +5,21 @@
 //! observed through [`RiskFactorProvider::observed_events`] (paper section 5,
 //! the `'ev'` observer `O_ev(CID, k, t)`): every observed principal
 //! redemption (`PR`) repays part of the outstanding notional and every
-//! observed interest payment (`PI`) pays out the accrued interest. The
-//! initial exchange at `IED` moves the notional (`-sgn x NT` payoff, no
+//! observed principal increase (`PI`) draws more of it (techspec UMP
+//! schedule `t^PR = O^ev(CID, i, t0)`, `i ∈ {PR, PI}`). The initial exchange at `IED` moves the notional (`-sgn x NT` payoff, no
 //! premium — `premiumDiscountAtIED` is not applicable to UMP).
 //!
 //! Conventions implemented here, resolved against the paper and the sibling
 //! engines:
 //!
-//! - The paper's `PI` acronym does not exist in dictionary v1.4, so observed
-//!   interest payments are carried as [`EventType::InterestPayment`];
-//!   observed principal redemptions as [`EventType::PrincipalRedemption`].
+//! - An observed `PI` ([`EventType::PrincipalIncrease`]) is a principal
+//!   increase, the token the LAX `INC` segments use (SI-005, SI-012): the
+//!   period accrual folds into `IPAC`, the notional grows by the role-signed
+//!   observed payoff and the payoff is its negation (a lender pays out the
+//!   drawdown). Older releases read `PI` as an interest payment (#51).
+//! - Observed analysis dates (`AD`) and principal prepayments (`PP`, unless
+//!   `prepaymentEffect = N`) follow the PAM rows, through the same helpers as
+//!   the fixed-income family (SI-012).
 //! - An observed `PR` redeems the state `PRNXT` amount (the terms
 //!   `nextPrincipalRedemptionPayment`, held constant across redemptions so a
 //!   facility with recurring fixed repayments redeems at every observed
@@ -22,7 +27,7 @@
 //!   `apply_principal_redemption` helper of the amortizer family; the period
 //!   accrual folds into `IPAC` before the redemption. The `PR` payoff is
 //!   role-signed (`sgn x NSC x PRNXT`): a lender (`RPA`) receives redemptions.
-//! - An observed `PI` pays `ISC x (IPAC + Y x IPNR x NT)` (the PAM `IP` row)
+//! - An observed `IP` pays `ISC x (IPAC + Y x IPNR x NT)` (the PAM `IP` row)
 //!   and resets `IPAC`, so interest leaves as cash instead of capitalizing.
 //! - Scheduled interest (`IPANX`/`IPCL`) is capitalised: the techspec UMP
 //!   interest schedule is `IPCI = S(IPANX, IPCL, Md)`, adding the accrual
@@ -48,14 +53,17 @@ use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 
 use actus_model::{
-    ContractTerms, ContractType, DayCountConvention, EndOfMonthConvention, EventType,
+    ContractPerformance, ContractTerms, ContractType, DayCountConvention, EndOfMonthConvention,
+    EventType,
 };
 
-use crate::common::{open_schedule_end, role_sign, rolls_before};
+use crate::common::{open_schedule_end, reset_rate, role_sign, rolls_before};
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::engine::ContractEngine;
 use crate::event::{sequence_rank, ContractEvent};
+use crate::fixed_income::{self, Observation};
 use crate::num::ck;
+use crate::performance::{self, PerformanceChange};
 use crate::risk::RiskFactorProvider;
 use crate::state::{ContractState, ContractStatus};
 use crate::EngineError;
@@ -69,9 +77,14 @@ pub struct UmpEngine;
 enum Kind {
     InitialExchange,
     PrincipalRedemption,
+    PrincipalIncrease(Decimal),
+    PrincipalPrepayment(Decimal),
     InterestPayment,
     InterestCapitalization,
     RateReset,
+    Monitoring,
+    /// `CE`: a change of the contract performance (SI-015).
+    CreditEvent(PerformanceChange),
     Termination,
 }
 
@@ -81,6 +94,10 @@ impl Kind {
         match self {
             Kind::InitialExchange => EventType::InitialExchange,
             Kind::PrincipalRedemption => EventType::PrincipalRedemption,
+            Kind::PrincipalIncrease(_) => EventType::PrincipalIncrease,
+            Kind::PrincipalPrepayment(_) => EventType::PrincipalPrepayment,
+            Kind::Monitoring => EventType::Monitoring,
+            Kind::CreditEvent(_) => EventType::CreditEvent,
             Kind::InterestPayment => EventType::InterestPayment,
             Kind::InterestCapitalization => EventType::InterestCapitalization,
             Kind::RateReset => EventType::RateResetVariable,
@@ -124,6 +141,9 @@ impl ContractEngine for UmpEngine {
             .day_count_convention
             .ok_or(EngineError::MissingAttribute("dayCountConvention"))?;
         let t0 = ContractState::initial(terms).status_date;
+        if performance::defaulted_at_start(terms) {
+            return Ok(Vec::new());
+        }
         let termination = terms.termination_date.map(normalize_timestamp);
         let sgn = role_sign(terms);
         let window_end = termination.unwrap_or_else(|| open_schedule_end(risk, t0));
@@ -145,9 +165,12 @@ impl ContractEngine for UmpEngine {
         let mut observed: Vec<(NaiveDateTime, EventType)> = Vec::new();
         for event in risk.observed_events() {
             let time = normalize_timestamp(event.time);
-            let kind = match event.event_type {
-                EventType::PrincipalRedemption => Kind::PrincipalRedemption,
-                EventType::InterestPayment => Kind::InterestPayment,
+            let kind = match (fixed_income::observation(&event, terms), event.event_type) {
+                (Some(Observation::Analysis), _) => Kind::Monitoring,
+                (Some(Observation::Prepayment(amount)), _) => Kind::PrincipalPrepayment(amount),
+                (None, EventType::PrincipalRedemption) => Kind::PrincipalRedemption,
+                (None, EventType::PrincipalIncrease) => Kind::PrincipalIncrease(event.payoff),
+                (None, EventType::InterestPayment) => Kind::InterestPayment,
                 _ => continue,
             };
             if time <= ied || time <= t0 {
@@ -157,7 +180,26 @@ impl ContractEngine for UmpEngine {
                 continue;
             }
             observed.push((time, kind.event_type()));
+            // An analysis date keeps its observation time, so a `23:59:59`
+            // date precedes the next day's events (SI-012).
+            let time = if kind == Kind::Monitoring {
+                event.time
+            } else {
+                time
+            };
             slots.push(Slot { kind, time });
+        }
+        // Performance changes join like observed events; a `CE` keeps its
+        // time as given, as an analysis date does.
+        for change in performance::performance_changes(terms, risk, t0)? {
+            let time = normalize_timestamp(change.time);
+            if time <= ied || termination.is_some_and(|td| time > td) {
+                continue;
+            }
+            slots.push(Slot {
+                kind: Kind::CreditEvent(change),
+                time: change.time,
+            });
         }
         if let Some(td) = termination {
             if td > t0 && td > ied {
@@ -179,6 +221,13 @@ impl ContractEngine for UmpEngine {
         let mut events = Vec::new();
         for slot in slots {
             let payoff = ctx.apply(&mut state, slot, terms, risk)?;
+            let defaulted = match slot.kind {
+                Kind::CreditEvent(change) => {
+                    performance::apply_performance(&mut state, &change);
+                    change.performance == ContractPerformance::Default
+                }
+                _ => false,
+            };
             events.push(ContractEvent {
                 event_type: slot.kind.event_type(),
                 time: slot.time,
@@ -186,6 +235,10 @@ impl ContractEngine for UmpEngine {
                 currency: terms.currency.clone(),
                 state: state.clone(),
             });
+            // A default is absorbing (SI-015).
+            if defaulted {
+                break;
+            }
         }
         Ok(events)
     }
@@ -286,6 +339,18 @@ impl Context {
                 state.notional_principal = (ck(state.notional_principal) - payoff).get()?;
                 payoff
             }
+            Kind::PrincipalIncrease(amount) => {
+                state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
+                let drawn = (ck(self.sgn) * amount.abs()).get()?;
+                state.notional_principal = (ck(state.notional_principal) + drawn).get()?;
+                (-ck(drawn)).get()?
+            }
+            Kind::PrincipalPrepayment(amount) => {
+                fixed_income::apply_prepayment(state, accrual, amount, self.sgn, false)?
+            }
+            Kind::Monitoring | Kind::CreditEvent(_) => {
+                fixed_income::apply_analysis(state, accrual)?
+            }
             Kind::InterestPayment => {
                 let payoff = (state.interest_scaling_multiplier
                     * (ck(state.accrued_interest) + accrual))
@@ -312,9 +377,12 @@ impl Context {
                             code: code.to_string(),
                             at: slot.time.to_string(),
                         })?;
-                let multiplier = terms.rate_multiplier.unwrap_or(Decimal::ONE);
-                let spread = terms.rate_spread.unwrap_or(Decimal::ZERO);
-                state.nominal_interest_rate = (ck(observed) * multiplier + spread).get()?;
+                state.nominal_interest_rate = reset_rate(
+                    terms,
+                    state.nominal_interest_rate,
+                    observed,
+                    terms.rate_spread.unwrap_or(Decimal::ZERO),
+                )?;
                 Decimal::ZERO
             }
             Kind::Termination => {
@@ -427,10 +495,7 @@ mod tests {
     }
 
     fn observed(time: &str, event_type: EventType) -> ObservedEvent {
-        ObservedEvent {
-            time: t(time),
-            event_type,
-        }
+        ObservedEvent::new(t(time), event_type)
     }
 
     /// IED exchanges the notional, the observed PR redeems `PRNXT = 400`

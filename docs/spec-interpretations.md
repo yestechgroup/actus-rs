@@ -542,9 +542,331 @@ to 1009.88 over a year) and ends the series strictly before its `to`
   before the analysis horizon (`RiskFactorProvider::analysis_horizon`, else
   ten years past the status date).
 - Observed `IP` and `PR` events are unchanged. The techspec also reads an
-  observed `PI` as a principal increase, which the engine does not yet
-  replay; no testbed case observes one.
+  observed `PI` as a principal increase; SI-012 adds its replay.
 
 **Evidence.** CEG 13/14 and UMP 9/9 at the pinned commit `f7a8064`. CEC
 stays 15/15 under the shared credit event matching.
 
+
+## SI-011: Rate reset caps and floors, and the CAPFL capped run
+
+**Section.** PAM functions table, `RR` and `RRF` rows (techspec l. 986–1009);
+LAM (l. 1236–1240), LAX (l. 1450–1454) and NAM/ANN (l. 1731–1736) repeat
+the `RR` row; CLM and UMP inherit it ("Same as PAM"). PAM `IED` row
+(l. 887). CAPFL schedule (l. 2335).
+
+**Question.** The `RR` transition bounds the variable reset:
+`Δr = min(max(O(RRMO, t)·RRMLT + RRSP − Ipnr⁻, RRPF), RRPC)` and
+`Ipnr⁺ = min(max(Ipnr⁻ + Δr, RRLF), RRLC)`. No engine read the four
+bounds (#43). Several details are open:
+- whether `RRPF` is a signed bound on `Δr` or a magnitude (the dictionary
+  calls it the "maximum negative rate change");
+- whether the bounds also apply to the fixed reset `RRF` and to the
+  initial `IPNR`;
+- how CAPFL builds its capped run. The engine used to feed the underlying
+  pre-clamped observations, inverting `obs·RRMLT + RRSP`. That rejected
+  non-positive multipliers and ignored period bounds, and it also clamped
+  the initial `IPNR` and `RRNXT` directly.
+
+**Chosen.**
+- **One transition.** `common::reset_rate` implements the `RR` row for
+  PAM, LAM, LAX (including `ARFIXVAR = V` segments, with `ARRATE[i]` as the
+  spread), NAM, ANN, CLM and UMP. An absent bound does not apply.
+- **`RRPF` is signed.** It enters `max(Δr, RRPF)` as written, so a period
+  floor of `-0.01` limits a decrease to one point. A positive `RRPF` would
+  force every reset to rise; the formula has no `abs` or negation.
+- **Only `RR` is bounded.** The `RRF` row is `Ipnr⁺ = RRNXT` and the `IED`
+  row `Ipnr⁺ = IPNR`, both without bounds, so neither is clamped.
+- **CAPFL.** The capped run is the underlying evaluated with `RRLC`/`RRLF`
+  set to the strikes, and the uncapped run with both cleared, exactly as the
+  CAPFL schedule row states. The underlying's own `RR` transition applies
+  them, after `RRMLT`/`RRSP` and together with any period bounds it
+  carries. Consequently the initial `IPNR` and `RRNXT` are no longer
+  clamped in the capped run.
+- **SWPPV is unchanged.** Its `RR` row (l. 2223) has no bounds.
+
+**Evidence.** No official testbed sets `RRLC`, `RRLF`, `RRPC` or `RRPF`
+outside CAPFL. The four CAPFL cases start inside their band (`IPNR` 5 %
+against a 7 % cap or a 2 % floor), so dropping the initial clamp changes no
+testbed output: the snapshot is byte-identical before and after, and CAPFL
+stays 4/4. The readings above therefore rest on the techspec rows cited.
+`crates/actus-engine/tests/rate_reset_caps.rs` pins the transition for all
+seven engines.
+
+
+## SI-012: Observed `AD`, `PP` and `PI` events in the loan family
+
+**Section.** PAM schedule (techspec l. 778–794): `t^AD` "with `t_i` a
+custom input", and `t^PP = O^ev(CID, PP, t)` unless `PPEF = 'N'`. PAM
+functions table, `AD` (l. 879) and `PP` (l. 903–912) rows; LAM `PP` row
+(l. 1154–1164, adds `Ipcb = Nt` under `IPCB = NT`), repeated by NAM, ANN
+and LAX; CLM and UMP `AD` "Same as PAM". UMP schedule `PR` row
+(l. 1856): `t^PR = O^ev(CID, i, t0)` with `i ∈ {PR, PI}`.
+
+**Question.** The engines received observed events
+(`RiskFactorProvider::observed_events`) but only CSH, CLM (`XD`) and UMP
+(`PR`, `IP`) read them (#50, #2, #51). Several details are open:
+- what amount an observed `PP` or `PI` carries, and with which sign;
+- whether a `PP` applies when `prepaymentEffect` is absent;
+- where an analysis date at `23:59:59` sorts against the next day's events;
+- what UMP's observed `PI` means.
+
+**Chosen.**
+- **Payoff.** `ObservedEvent::payoff` is the observed event's `f(e)`,
+  unsigned (testbed field `value`, wasm `payoff`). The engines apply the
+  contract role sign, as they do for the terms amounts.
+- **One loop.** `fixed_income::evaluate_schedule` merges the observations
+  into the PAM, LAM, NAM, ANN and LAX schedules at (time, dictionary
+  sequence). Replayed events pass the same status date, purchase and
+  termination filters as scheduled slots, and observations after the
+  maturity are dropped.
+- **`AD`.** The period accrual on the engine's accrual base (`Nt` for PAM,
+  `Ipcb` for the amortisers) folds into `IPAC`. The payoff is zero. The
+  same applies in CLM up to the maturity or call notice, and in UMP.
+- **`PP`.** The accrual folds into `IPAC`, and `Nt` falls by `sgn × f(e)`,
+  capped at the outstanding notional (as the redemptions are). Under
+  `IPCB = NT`, `Ipcb` follows `Nt`. The payoff is `sgn × f(e)`, so a lender
+  receives the prepayment. A `PP` applies unless `prepaymentEffect = N`:
+  the techspec makes `t^PP` undefined only for `N`, and most terms leave
+  the attribute out. Penalties (`PY`) follow in SI-013, and the `PRNXT`
+  reduction under `PPEF = A` in SI-014.
+- **UMP `PI`.** A principal increase, the token SI-005 attests for the LAX
+  `INC` segments. The accrual folds into `IPAC`, `Nt` rises by
+  `sgn × f(e)` and the payoff is `−sgn × f(e)`. Observed `IP` events keep
+  paying out the accrual (SI-010), and observed `PR` events keep
+  redeeming `PRNXT`.
+- **Time.** An observation keeps its time as given. An analysis date at
+  `23:59:59` sorts before the next day's `00:00` events and is reported at
+  `23:59:59`. The day count normalises it, so it accrues up to midnight.
+  The conformance comparator normalises reported times before matching,
+  as it already does for expected ones.
+
+**Evidence.** Testbed `ad0` (`ann01`) expects an `AD` at
+`2013-03-31T23:59:59` with `accruedInterest` 28.4857…, the full March
+accrual on `Nt` 4192.464…, ordered before the 2013-04-01 `PR` and `IP`.
+Its `eventsObserved` is empty (vendor README known quirk 10), so the
+harness supplies that one analysis date. With it, ad0 passes 1/1, and
+flipping the order (normalising the reported time) fails it at event 5. No
+testbed observes `PP` or `PI`;
+`crates/actus-engine/tests/observed_events.rs` pins those rows by hand. CSH
+stays 4/4, CLM 15/15 and UMP 9/9.
+
+---
+
+## SI-013: Penalty payments (`PY`) on observed prepayments
+
+**Section.** PAM schedule `PY` row (techspec l. 793–794):
+`t^PY = t^PP` unless `PYTP = 'O'`. PAM functions table, `PY` row
+(l. 915–930): `POF_PY` is `X·sgn·PYRT` for `'A'`, `c·PYRT` for `'N'` and
+`c·max(0, Ipnr⁻ − O^rf(RRMO, t))` for `'I'`, with
+`c = X·sgn·Y(Sd⁻, t)·Nt⁻`; `STF_PY` accrues into `Ipac` and sets `Sd`.
+LAM `STF_PY` (l. 1168–1180) accrues on `Ipcb`; NAM, ANN and LAX reuse
+`POF_PY_PAM` and `STF_PY_LAM`. The dictionary sequence runs `PY` (6)
+before `PP` (7).
+
+**Question.** `penaltyType` and `penaltyRate` are applicable to PAM, LAM,
+NAM, ANN and LAX, but no engine read them (#3). Open points:
+- the techspec codes `O`/`A`/`N`/`I` differ from the dictionary's
+  `N`/`A`/`R`/`I`;
+- `c` multiplies the role sign into `Nt⁻`, which the engines already hold
+  role-signed;
+- what base a relative penalty applies to;
+- what `prepaymentEffect = A` and `M` change.
+
+**Chosen.**
+- **Codes.** The dictionary tokens are the vocabulary (`PenaltyType`).
+  Dictionary `N` (no penalty) is the techspec `'O'`, and dictionary `R`
+  (relative) is the techspec `'N'`. Without `penaltyType`, or with `N`, no
+  `PY` is scheduled. An absent `penaltyRate` is the dictionary default 0.
+- **Schedule.** Each replayed `PP` (SI-012, so not under `PPEF = N`) brings
+  one `PY` at the same time. By the sequence it applies first, so it sees
+  `Nt⁻` and `Sd⁻` before the prepayment, and the `PP` then accrues nothing.
+- **Payoff.** `A`: `sgn × PYRT`. `R`: `Y(Sd⁻, t) × Nt⁻ × PYRT`. `I`:
+  `Y(Sd⁻, t) × Nt⁻ × max(0, Ipnr⁻ − O^rf(RRMO, t))`, observing the rate
+  reset market object at the prepayment time. A missing `RRMO` or rate is
+  an error. `Nt` is role-signed, so `c` takes no second sign. With `sgn`
+  applied twice, a borrower (`RPL`) would receive its own penalty. Read
+  this way, a lender receives the penalty and a borrower pays it, as with
+  every other payoff over `Nt`.
+- **Base.** The techspec base is the outstanding notional over the period
+  since the last event, not the prepaid amount, and the engine follows the
+  techspec.
+- **State.** `STF_PY` is the `AD` transition: the period accrual on the
+  engine's accrual base (`Nt` for PAM, `Ipcb` for the amortisers) joins
+  `IPAC`. The engines track no fee accrual (`Feac`).
+- **`prepaymentEffect`.** SI-014 covers what `A` and `M` change.
+
+**Evidence.** No testbed sets `penaltyType`.
+`crates/actus-engine/tests/observed_events.rs` pins the three payoffs and
+both role signs. It also pins the `PY`-before-`PP` order, the absence of
+`PY` without a penalty or under `PPEF = N`, and that UMP, which does not
+carry the terms, emits none. The testbed counts are unchanged.
+
+---
+
+## SI-014: `prepaymentEffect = A` reduces the remaining redemptions
+
+**Section.** Dictionary `prepaymentEffect` (`PPEF`): `A` "Prepayment is
+allowed and reduces the redemption amount for the remaining period up to
+maturity", `M` "Prepayment is allowed and reduces the maturity". The
+techspec's only `PP` transition is `STF_PP_LAM` (l. 1154–1164, repeated by
+NAM, ANN and LAX), and it changes `Nt` and `Ipcb` but not `Prnxt`. The ANN
+`PRF` and `RR` rows recalculate `Prnxt` with the annuity function.
+
+**Question.** The engines treated `A` like `M`, so a prepayment always
+shortened the amortisation (#64). The techspec does not say how `A` lowers
+the redemptions.
+
+**Chosen.**
+- **`M` and an absent attribute.** No change: `Prnxt` holds, so the notional
+  runs out earlier and the `MD` redeems what is left.
+- **`A`, LAM and NAM.** After the `PP` transition, `Prnxt` scales by
+  `|Nt⁺| / |Nt⁻|`. The redemption profile, including any balloon at `MD`,
+  keeps its shape at the lower notional, and the maturity holds. For NAM,
+  `Prnxt` is the total payment and scales in the same way, keeping its role
+  sign.
+- **`A`, LAX.** The engine keeps the product of the prepayment ratios and
+  scales every later `ARPRNXT` redemption of a `DEC` segment by it. A
+  carried `PRNXT` fallback scales in the state, as in LAM. `INC` drawings
+  are not scaled.
+- **`A`, ANN.** At the prepayment the annuity is recalculated over the
+  remaining schedule, the same `A(s, T, n, a, r)` evaluation as at a `PRF`
+  fixing. The payments are then level up to the unchanged maturity. This
+  replaces a carried `PRNXT`, just as the next rate reset would. With no
+  redemption left after the prepayment, nothing is recalculated.
+- **Zero notional.** When nothing is outstanding before the prepayment,
+  the ratio is 1.
+- **PAM** has no redemption schedule. `A` and `M` do not change it.
+
+**Evidence.** No testbed sets `prepaymentEffect = A` together with an
+observed `PP`. `crates/actus-engine/tests/observed_events.rs` pins the
+following:
+- the LAM and LAX redemptions of 80 after a 200 prepayment on 1000, against
+  100 under `M`, with `MD` at the original date;
+- the scaled NAM payment;
+- the level ANN payment (the last `IP` plus the `MD` equals the
+  recalculated `Prnxt`);
+- that a reducing prepayment at the maturity is not an error.
+
+The testbed counts are unchanged.
+
+---
+
+## SI-015: Contract performance, credit events and default in the loan family
+
+**Section.**
+- PAM states table (techspec l. 871): `Prf(t0) = PRF`.
+- PAM schedule `CE` row (l. 839): `t^CE = t(e^k) | Prf(t⁻) ≠ Prf(t⁺)`.
+- PAM functions table `CE` row (l. 1026): `POF = 0.0`, `STF_AD_PAM`. LAM,
+  NAM, ANN, LAX and UMP repeat it ("Same as PAM", `POF_CE_PAM`, which is 0).
+- Revision history (l. 218): v1.0 "Removed default convention and updated
+  POF accordingly". That is the former `D(Prf)` payoff factor, and its macro
+  `\dfl` (l. 120) is no longer used.
+- States dictionary `contractPerformance` (`PF`, `DL` "delayed according
+  to the Grace Period", `DQ` "delinquent according to the Delinquency
+  Period", `DF` "defaulted … according to Delinquency Period", `MA`, `TE`)
+  and `nonPerformingDate` ("the date of the (uncovered) payment event
+  responsible for the current value of the Contract Performance state").
+- Terms `gracePeriod`, `delinquencyPeriod` and `delinquencyRate`.
+
+**Question.** The loan family read none of these (#4). Only CEC and CEG
+consumed observed credit events, to trigger their own payout, and the
+covered contract never reacted. The techspec makes `Prf` a state and
+reports its changes as `CE` events. It defines no transition that sets
+`Prf`, and since v1.0 no payoff depends on it. Open points:
+- which observations move `Prf`;
+- what `GRP` and `DQP` do;
+- whether a default changes the cash flows.
+
+**Readings.**
+1. Literal: `CE` events record the changes, and every payoff and later event
+   stays as scheduled, even after `DF`.
+2. Restore `D(Prf)`: payoffs are zero from `DF` on, the schedule continues
+   and the states keep accruing.
+3. Default is absorbing: the schedule stops at the `CE` to `DF`, and its
+   state is the exposure at default.
+
+**Chosen.** Reading 3, with escalation from the grace and delinquency
+periods:
+
+- **States.**
+  - `ContractState::contract_performance` (`Prf`) starts from
+    `contractPerformance`. The default is `PF`. `MA` and `TE` count as `PF`:
+    the lifecycle stays with `ContractStatus`, which `MD` and `TD` drive.
+  - `ContractState::non_performing_date` (`NPD`) starts from
+    `nonPerformingDate`, and is kept only when `Prf` is not `PF`.
+- **Observations.** An observed credit event applies when its
+  `contract_id` equals the terms' `contractID` and it carries `PF`, `DL`,
+  `DQ` or `DF`. An event without an identifier, or naming another
+  contract, is ignored, as are `MA` and `TE`. Observations at or before
+  the status date are history: the terms give the state at `t0`.
+- **`CE` event.**
+  - A `CE` is emitted only when `Prf` changes (`t^CE`). A repeated stage is
+    no change.
+  - The payoff is 0. The transition is the engine's `AD` transition: the
+    period accrual on its accrual base joins `IPAC`, and `Sd = t`.
+  - `Prf⁺` is the new stage. `NPD⁺` is `t` when the contract leaves `PF`,
+    is kept from `DL` through `DQ` to `DF`, and is cleared on a cure to `PF`.
+  - A `CE` keeps its time as given and joins the schedule like a replayed
+    observation (SI-012). It sorts by the dictionary sequence (`CE` = 10:
+    after `IP` and `PR`, before `MD`) and passes the same status date,
+    purchase, termination and after-maturity filters.
+- **Escalation.** Escalation runs from `NPD`:
+  - a `DL` contract becomes `DQ` at `NPD + GRP`;
+  - a `DL` or `DQ` contract becomes `DF` at `NPD + DQP`. A default wins a
+    tie, and a `DL` contract without `GRP` defaults directly.
+  - An escalation is a `CE` like an observed one. An observation earlier
+    than the escalation changes the stage first. A cure cancels the
+    escalation, and a new delay re-anchors `NPD`. An observation at the
+    same time as an escalation applies first.
+  - From an initial non-performing stage, escalation needs the
+    `nonPerformingDate` term, and only escalations after `t0` take effect.
+  - `GRP` and `DQP` are ISO periods (`PnD`, `PnW`, `PnM`, `PnY`), added as
+    the CLM `xDayNotice` is (`common::add_period`).
+- **Default.**
+  - After the `CE` to `DF`, no later slot is applied or reported. That covers
+    scheduled `IP`, `PR`, `RR`, `MD` and `TD`, same-time events later in the
+    sequence, and later observations.
+  - `Nt` and `IPAC` in the `DF` event's state are the outstanding principal
+    and the accrued interest at default. Recovery and loss given default
+    are left to the consumer.
+  - A contract whose terms are `DF` at `t0` reports no events.
+- **`DL` and `DQ`.** These stages leave the schedule and the payoffs
+  unchanged. A payoff is the contractual obligation, which stays due, and
+  every post-event state carries the stage and `NPD`. The `CE` only moves
+  the accrual into `IPAC` earlier, which changes later payoffs by at most
+  the decimal rounding of a split period.
+- **`delinquencyRate`.** No techspec function uses it, so it stays unread.
+- **Scope.** PAM, LAM, NAM, ANN and LAX go through
+  `fixed_income::evaluate_schedule`, and UMP through its own loop. CLM and
+  the other types carry `Prf` from the terms but do not react. CEC and CEG
+  keep reading the same observations. When they evaluate a covered loan,
+  its exposure at the trigger time is unchanged: the `CE`'s accrual equals
+  the projected accrual (`credit_enhancement::covered_contract_value`).
+
+**Evidence.**
+- *Testbeds.* No testbed sets a non-`PF` `contractPerformance`, a grace or
+  delinquency period or a non-performing date. Only CEC and CEG observe
+  credit events. The reading is therefore a design decision, not a
+  testbed-attested one.
+- *Snapshot.* The behaviour snapshot is byte-identical once the two new
+  state fields are stripped from its `Debug` output. The testbed counts are
+  unchanged: CEC and CEG stay green, including their covered-loan
+  exposures.
+- *Techspec.* The techspec attests the `Prf` state, the `t^CE` rule and
+  the zero-payoff `AD` transition.
+- *Reference.* The actus-core mirror cited at the top could not be reached
+  for this entry.
+- *Choice of reading.* Reading 1 was rejected: it gives consumers no
+  default-driven cash-flow change. Reading 2 was rejected because it
+  reverses the v1.0 removal of `D(Prf)` and keeps accruing interest on a
+  defaulted loan.
+- *Tests.* `crates/actus-engine/tests/credit_performance.rs` pins:
+  - the exposure at default for all six types, under both role signs;
+  - unchanged `DL` and `DQ` payoffs;
+  - the cure, the escalation, the cancelled escalation and the escalation
+    from the terms;
+  - the same-time order at an `IP` and at the maturity;
+  - the ignored observations and the initial default.
+
+  The unit tests in `performance.rs` pin the change list itself.

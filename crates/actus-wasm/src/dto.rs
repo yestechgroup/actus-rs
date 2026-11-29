@@ -49,6 +49,11 @@ pub struct EventDto {
     pub nominal_interest_rate: String,
     /// Post-event accrued interest `IPAC`.
     pub accrued_interest: String,
+    /// Post-event contract performance `PRF` token: `PF`, `DL`, `DQ` or
+    /// `DF` (SI-015).
+    pub contract_performance: String,
+    /// Post-event non-performing date `NPD`, `null` while performing.
+    pub non_performing_date: Option<String>,
 }
 
 /// Result of evaluating one contract: the full event sequence plus the
@@ -166,7 +171,8 @@ pub struct Scenario {
     #[serde(default)]
     pub observed_events: Vec<WireObservedEvent>,
     /// Externally observed credit events (`CE`) triggering the credit
-    /// enhancement contract types (`CEC`).
+    /// enhancement contract types (`CEC`, `CEG`) and moving the contract
+    /// performance of the loan they name (SI-015).
     #[serde(default)]
     pub credit_events: Vec<WireCreditEvent>,
 }
@@ -180,9 +186,8 @@ pub struct WireObservedEvent {
     pub event_type: String,
     /// Observation time, `YYYY-MM-DDTHH:MM:SS` (a bare date is accepted).
     pub time: String,
-    /// Observed payoff (informational for the current engines; the
-    /// provider interface carries the observation, engines consume the
-    /// parts they need).
+    /// Observed payoff `f(e)`: the unsigned amount of an observed `PP`,
+    /// `PR` or `PI` (the engines apply the role sign). Absent means zero.
     #[serde(default)]
     pub payoff: Option<WireDecimal>,
 }
@@ -262,7 +267,8 @@ impl ScenarioProvider {
             })?;
             let time = parse_scenario_timestamp(&event.time)
                 .map_err(|e| format!("observedEvents {}: {e}", event.event_type))?;
-            observed_events.push(ObservedEvent { time, event_type });
+            let payoff = event.payoff.as_ref().map_or(Decimal::ZERO, |p| p.0);
+            observed_events.push(ObservedEvent::new(time, event_type).with_payoff(payoff));
         }
         let mut credit_events = Vec::new();
         for event in &scenario.credit_events {
@@ -400,6 +406,11 @@ pub fn event_dto(e: &ContractEvent) -> EventDto {
         notional_principal: e.state.notional_principal.to_string(),
         nominal_interest_rate: e.state.nominal_interest_rate.to_string(),
         accrued_interest: e.state.accrued_interest.to_string(),
+        contract_performance: e.state.contract_performance.as_token().to_string(),
+        non_performing_date: e
+            .state
+            .non_performing_date
+            .map(|date| date.format(TIMESTAMP_FORMAT).to_string()),
     }
 }
 
@@ -738,6 +749,38 @@ mod tests {
             provider.observed_credit_events()[0].performance,
             Some(ContractPerformance::Default)
         );
+    }
+
+    #[test]
+    fn events_carry_the_contract_performance_and_a_default_ends_them() {
+        let terms = r#"{
+            "contractType": "PAM",
+            "contractID": "loan01",
+            "contractRole": "RPA",
+            "statusDate": "2013-01-01T00:00:00",
+            "initialExchangeDate": "2013-01-01T00:00:00",
+            "maturityDate": "2014-01-01T00:00:00",
+            "notionalPrincipal": "1000",
+            "nominalInterestRate": "0.04",
+            "dayCountConvention": "A365",
+            "currency": "USD"
+        }"#;
+        let scenario = r#"{"creditEvents": [
+            {"time": "2013-06-01T00:00:00", "performance": "DF", "contractId": "loan01"}
+        ]}"#;
+        let raw = evaluate_json_with_risk(terms, scenario).expect("evaluation succeeds");
+        let result: EvaluationResult = serde_json::from_str(&raw).expect("result parses");
+        let first = result.events.first().expect("IED");
+        assert_eq!(first.contract_performance, "PF");
+        assert_eq!(first.non_performing_date, None);
+        let last = result.events.last().expect("CE");
+        assert_eq!(last.event_type, "CE");
+        assert_eq!(last.contract_performance, "DF");
+        assert_eq!(
+            last.non_performing_date.as_deref(),
+            Some("2013-06-01T00:00:00")
+        );
+        assert_eq!(result.events.len(), 2);
     }
 
     #[test]
