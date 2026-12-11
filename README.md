@@ -27,7 +27,8 @@ each type is checked is recorded in
 which CI holds against the testbeds (`tests/verification.rs`):
 
 - **A**: official testbed, plus an independent oracle and its differential
-  corpus (2048 cases, plus one pinned slice per feature);
+  corpus (for PAM, LAM, NAM and ANN 2048 cases plus one pinned slice per
+  feature; for CSH, STK, SWPPV and SWAPS one pinned 384-case slice each);
 - **B**: official testbed, passing except documented testbed defects;
 - **C**: no official testbed: a documented reading with hand-computed unit
   tests.
@@ -46,12 +47,12 @@ and put/call parity) and never-panic fuzzing.
 | LAX | B | `lax` 18/18 | — | also replayed against the LAM testbed and the LAM oracle (tests/lax_parity.rs) |
 | CLM | B | `clm` 15/15 | — |  |
 | UMP | B | `ump` 9/9 | — |  |
-| CSH | B | `csh` 4/4 | — |  |
-| STK | B | `stk` 10/10 | — |  |
+| CSH | A | `csh` 4/4 | yes |  |
+| STK | A | `stk` 10/10 | yes |  |
 | COM | B | `com` 4/4 | — |  |
 | FXOUT | B | `fxout` 12/12 | — |  |
-| SWPPV | B | `swppv` 14/14 | — |  |
-| SWAPS | B | `swaps` 11/11 | — |  |
+| SWPPV | A | `swppv` 14/14 | yes |  |
+| SWAPS | A | `swaps` 11/11 | yes |  |
 | CAPFL | B | `capfl` 4/4 | — | cap − floor = swap leg parity property |
 | OPTNS | B | `optns` 23/23 | — | call − put = forward parity property |
 | FUTUR | B | `futur` 14/14 | — |  |

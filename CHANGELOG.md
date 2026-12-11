@@ -109,6 +109,18 @@ Everything since the crates were imported from `onboarding-os`.
 - `docs/spec-interpretations.md`: SI-016 to SI-020 (scaling, elements
   calculated at the maturity, progressed contracts, day counts, interest
   calculation bases).
+- Sibling oracles (#11). `actus-conformance::sibling_oracle` reimplements
+  CSH, STK, SWPPV and SWAPS from the techspec on `i128` fixed point without
+  engine code (SWAPS legs run through the fixed-income oracle). Each
+  reproduces its official testbed (SWAPS: the 6 cases without an ANN leg
+  using `amortizationDate`). `sibling_corpus::generate` draws one pinned
+  384-case slice per type, gated against the engine under the oracle's
+  derived bound (`tests/differential_siblings.rs`).
+- `actus_conformance::oracle_covered_types()`: the types any oracle covers.
+  CSH, STK, SWPPV and SWAPS move to verification tier A.
+- `docs/spec-interpretations.md`: SI-040 to SI-043 (CSH analysis dates
+  before the status date, the SWPPV and SWAPS purchase window, SWAPS single
+  settlement merging, SWPPV interest elements at the initial exchange).
 
 ### Changed
 
@@ -250,3 +262,16 @@ Everything since the crates were imported from `onboarding-os`.
   (#40).
 - The WASM scenario silently dropped a credit event's `contractId`, so
   CEG/CEC never triggered through the JSON API (#41).
+- Found by the sibling oracles (#11):
+  - CSH reported `AD` events before its status date (SI-040).
+  - STK observed a dividend on the shifted date under a calculate-shift
+    convention (`CSF`, `CSMF`, `CSP`, `CSMP`); it now observes the unshifted
+    date (techspec section 3.4).
+  - SWPPV emitted interest and reset events on the unshifted date under a
+    calculate-shift convention, and emitted an interest event for a schedule
+    element at `IED` that the business day shift moved (SI-043).
+  - SWPPV and SWAPS reported events at the purchase date that precede `PRD`
+    in the sequence (SI-041).
+  - SWAPS under `deliverySettlement = S` merged congruent `RR`, `RRF`,
+    `IPCI` and `PRF` leg events; it now nets `IED`, `IP`, `PR` and `MD`
+    only (SI-042).

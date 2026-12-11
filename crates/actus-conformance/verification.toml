@@ -18,8 +18,10 @@
 # `tests/verification.rs` checks this table against reality on every CI
 # run: every engine type is listed; each listed testbed exists, carries the
 # type and has exactly `passing` of `cases` passing; the failing cases are
-# exactly `known_defects`; an `oracle` claim names a type the oracle
-# covers; tier C names its issue. The `report` binary and the README render
+# exactly `known_defects`; an `oracle` claim names a type an independent
+# oracle covers (`oracle_covered_types()`: the fixed-income oracle for PAM,
+# LAM, NAM and ANN, the sibling oracles for CSH, STK, SWPPV and SWAPS);
+# tier C names its issue. The `report` binary and the README render
 # it (`cargo run -p actus-conformance --bin report -- --tiers`).
 
 [PAM]
@@ -56,12 +58,14 @@ tier = "B"
 testbeds = "ump:9/9"
 
 [CSH]
-tier = "B"
+tier = "A"
 testbeds = "csh:4/4"
+oracle = true
 
 [STK]
-tier = "B"
+tier = "A"
 testbeds = "stk:10/10"
+oracle = true
 
 [COM]
 tier = "B"
@@ -72,12 +76,14 @@ tier = "B"
 testbeds = "fxout:12/12"
 
 [SWPPV]
-tier = "B"
+tier = "A"
 testbeds = "swppv:14/14"
+oracle = true
 
 [SWAPS]
-tier = "B"
+tier = "A"
 testbeds = "swaps:11/11"
+oracle = true
 
 [CAPFL]
 tier = "B"
