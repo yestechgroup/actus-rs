@@ -313,4 +313,6 @@ Everything since the crates were imported from `onboarding-os`.
   interest, and the amortizers failed with "missing required attribute:
   cycleAnchorDateOfPrincipalRedemption". UMP and the degenerate SWPPV roll
   from `IED + cycle` instead of `IED`, and the SWPPV honours an `RRCL`
-  without `RRANX`. CEG and CDSWP default `FEANX` to `PRD + FECL`.
+  without `RRANX`. CEG and CDSWP default `FEANX` to `PRD + FECL`. A
+  differential slice of 384 cases that omit anchors pins the defaults
+  against the oracle.

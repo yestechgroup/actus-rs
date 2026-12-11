@@ -128,7 +128,9 @@ so the annuity amount function is gated through the `PRF` fixings (SI-029).
 (the corpus seed mixed with a per-feature salt) and pinned by its own hash,
 so the base corpus and its hash stay unchanged. Every slice case starts from
 the base builders and then receives its feature; the variant docs of
-`Feature` describe each draw.
+`Feature` describe each draw. The base builders always set the cycle
+anchors; the `DefaultAnchors` slice omits them, so both sides read
+`IED + cycle` (SI-037).
 
 **Exclusions.**
 

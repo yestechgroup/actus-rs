@@ -26,8 +26,8 @@
 //! `fixingDays`).
 //!
 //! Spec readings (docs/spec-interpretations.md), implemented independently
-//! of the engine: SI-001, SI-011 to SI-014, SI-016 to SI-025 and SI-027
-//! to SI-029.
+//! of the engine: SI-001, SI-011 to SI-014, SI-016 to SI-025, SI-027 to
+//! SI-029 and SI-037.
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Weekday};
 use rust_decimal::Decimal;
@@ -300,6 +300,7 @@ fn evaluate_family(
     let ied = terms
         .initial_exchange_date
         .ok_or("initialExchangeDate required")?;
+    let terms = &with_schedule_starts(terms, ied);
     let maturity = terms.maturity_date.ok_or("maturityDate required")?;
     let t0 = terms
         .status_date
@@ -1193,6 +1194,56 @@ impl FeeTerms {
     }
 }
 
+/// The start `s` of a cyclic schedule row, per the techspec cases of the
+/// PAM rows `FP`, `IP`, `IPCI`, `RR`, `RRF`, `SC` and the LAM rows `PR` and
+/// `IPCB`: undefined when the anchor and the cycle are both undefined,
+/// `IED + cycle` when only the anchor is undefined, else the anchor
+/// (SI-037).
+fn schedule_start(
+    anchor: Option<NaiveDateTime>,
+    cycle: Option<&Cycle>,
+    ied: NaiveDateTime,
+    eomc: EndOfMonthConvention,
+) -> Option<NaiveDateTime> {
+    if anchor.is_some() {
+        return anchor;
+    }
+    cycle.map(|cycle| roll(ied, 1, cycle, eomc))
+}
+
+/// The terms with the schedule starts `s` of the `IP`/`IPCI`, `PR`,
+/// `RR`/`RRF`, `SC` and `IPCB` rows written into their anchors, so every
+/// row and the `t^-` rules of the `Md`, `Prnxt` and `Ipac` states read the
+/// same start ([`schedule_start`]).
+fn with_schedule_starts(terms: &ContractTerms, ied: NaiveDateTime) -> ContractTerms {
+    let eomc = terms
+        .end_of_month_convention
+        .unwrap_or(EndOfMonthConvention::Sd);
+    let start = |anchor, cycle: &Option<Cycle>| schedule_start(anchor, cycle.as_ref(), ied, eomc);
+    let mut out = terms.clone();
+    out.cycle_anchor_date_of_interest_payment = start(
+        terms.cycle_anchor_date_of_interest_payment,
+        &terms.cycle_of_interest_payment,
+    );
+    out.cycle_anchor_date_of_principal_redemption = start(
+        terms.cycle_anchor_date_of_principal_redemption,
+        &terms.cycle_of_principal_redemption,
+    );
+    out.cycle_anchor_date_of_rate_reset = start(
+        terms.cycle_anchor_date_of_rate_reset,
+        &terms.cycle_of_rate_reset,
+    );
+    out.cycle_anchor_date_of_scaling_index = start(
+        terms.cycle_anchor_date_of_scaling_index,
+        &terms.cycle_of_scaling_index,
+    );
+    out.cycle_anchor_date_of_interest_calculation_base = start(
+        terms.cycle_anchor_date_of_interest_calculation_base,
+        &terms.cycle_of_interest_calculation_base,
+    );
+    out
+}
+
 /// The `FP` series (techspec PAM schedule row FP): `S(s, FECL, MD)` with
 /// `s = FEANX`, else `IED + FECL`; `S(FEANX, -, MD) = (FEANX, MD)` without
 /// a cycle; empty without either. The maturity element is kept (it is
@@ -1206,16 +1257,14 @@ fn fee_series(
     bdc: BusinessDayConvention,
     calendar: Calendar,
 ) -> Vec<(NaiveDateTime, NaiveDateTime)> {
-    let raw = match (terms.cycle_anchor_date_of_fee, terms.cycle_of_fee.as_ref()) {
-        (None, None) => Vec::new(),
-        (None, Some(cycle)) => schedule_series(
-            roll(ied, 1, cycle, eomc),
-            cycle,
-            maturity,
-            eomc,
-            bdc,
-            calendar,
-        ),
+    let start = schedule_start(
+        terms.cycle_anchor_date_of_fee,
+        terms.cycle_of_fee.as_ref(),
+        ied,
+        eomc,
+    );
+    let raw = match (start, terms.cycle_of_fee.as_ref()) {
+        (None, _) => Vec::new(),
         (Some(anchor), Some(cycle)) => {
             schedule_series(anchor, cycle, maturity, eomc, bdc, calendar)
         }

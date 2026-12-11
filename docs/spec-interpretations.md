@@ -1953,4 +1953,6 @@ section or the fixtures win where they differ.
 NAM, ANN, UMP, SWPPV or CEG case omits an anchor whose cycle is set; the CLM
 cases omit `IPANX` (clm01 to clm07, clm12) and `RRANX` (clm05). The snapshot
 of every testbed case is byte-identical before and after. The engine tests
-in `tests/default_anchors.rs` pin the defaults by hand.
+in `tests/default_anchors.rs` and the eighth differential slice
+(`Feature::DefaultAnchors`) pin the defaults against the independent
+oracle.

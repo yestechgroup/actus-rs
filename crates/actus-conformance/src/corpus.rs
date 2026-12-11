@@ -197,11 +197,16 @@ pub enum Feature {
     /// progressed, purchased or terminated and (amortizers) `IPCB` cases
     /// (PAM, LAM, NAM, ANN; SI-021).
     Fees,
+    /// Default anchors: `IPANX`, `PRANX`, `RRANX`, `SCANX` and `IPCBANX`
+    /// each omitted on two thirds of the cases that set the cycle, and at
+    /// least one per case (read as `IED + cycle`), mixed with scaling, `NTL` bases and progressed
+    /// contracts on a quarter each (PAM, LAM, NAM, ANN; SI-037).
+    DefaultAnchors,
 }
 
 impl Feature {
     /// Every feature slice, in gate order.
-    pub const ALL: [Feature; 7] = [
+    pub const ALL: [Feature; 8] = [
         Feature::Scaling,
         Feature::Prepayment,
         Feature::PurchaseTermination,
@@ -209,6 +214,7 @@ impl Feature {
         Feature::DayCount,
         Feature::InterestCalculationBase,
         Feature::Fees,
+        Feature::DefaultAnchors,
     ];
 
     /// The contract types the slice cycles through.
@@ -238,6 +244,7 @@ impl Feature {
             Feature::DayCount => "dcc",
             Feature::InterestCalculationBase => "ipcb",
             Feature::Fees => "fp",
+            Feature::DefaultAnchors => "anchors",
         }
     }
 
@@ -252,6 +259,7 @@ impl Feature {
             Feature::DayCount => 0xDCC,
             Feature::InterestCalculationBase => 0x1CB,
             Feature::Fees => 0xFEE,
+            Feature::DefaultAnchors => 0xA4C,
         }
     }
 }
@@ -303,6 +311,7 @@ pub fn generate_feature(feature: Feature, seed: u64, count: usize) -> Vec<Corpus
             }
             Feature::InterestCalculationBase => calculation_base_block(&mut rng, &mut case),
             Feature::Fees => fee_block(&mut rng, &mut case),
+            Feature::DefaultAnchors => default_anchor_block(&mut rng, &mut case),
         }
         cases.push(case);
     }
@@ -551,6 +560,61 @@ fn fee_block(rng: &mut SplitMix64, case: &mut CorpusCase) {
     }
     if rng.below(100) < 30 {
         terms.fee_accrued = Some(Decimal::new(rng.range(0, 500) as i64, 2));
+    }
+}
+
+/// Default anchors: a scaling block, (amortizers) an interest calculation
+/// base block and a progressed status date on a quarter of the cases each,
+/// then every cycle anchor whose cycle is set is omitted on two thirds,
+/// when its default `IED + cycle` precedes maturity (at least one such
+/// anchor per case). `IPANX` is kept when
+/// `IPCED` was placed off the `IED` grid, so the capitalization end stays
+/// an exact roll of the interest cycle.
+fn default_anchor_block(rng: &mut SplitMix64, case: &mut CorpusCase) {
+    if rng.below(4) == 0 {
+        scaling_block(rng, case);
+    }
+    if case.terms.contract_type != ContractType::Pam && rng.below(4) == 0 {
+        calculation_base_block(rng, case);
+    }
+    if rng.below(4) == 0 {
+        progressed_block(rng, case);
+    }
+    let (ied, maturity) = dates_of(case);
+    let terms = &mut case.terms;
+    let keep_interest_anchor = terms.capitalization_end_date.is_some()
+        && terms.cycle_anchor_date_of_interest_payment != Some(ied);
+    let fits = |cycle: Option<Cycle>| {
+        cycle.is_some_and(|cycle| {
+            add_months(ied, months_of(cycle.period(), cycle.length())) < maturity
+        })
+    };
+    let mut eligible: Vec<&mut Option<NaiveDateTime>> = Vec::new();
+    if !keep_interest_anchor && fits(terms.cycle_of_interest_payment) {
+        eligible.push(&mut terms.cycle_anchor_date_of_interest_payment);
+    }
+    if fits(terms.cycle_of_principal_redemption) {
+        eligible.push(&mut terms.cycle_anchor_date_of_principal_redemption);
+    }
+    if fits(terms.cycle_of_rate_reset) {
+        eligible.push(&mut terms.cycle_anchor_date_of_rate_reset);
+    }
+    if fits(terms.cycle_of_scaling_index) {
+        eligible.push(&mut terms.cycle_anchor_date_of_scaling_index);
+    }
+    if fits(terms.cycle_of_interest_calculation_base) {
+        eligible.push(&mut terms.cycle_anchor_date_of_interest_calculation_base);
+    }
+    let mut omitted = 0;
+    for anchor in eligible.iter_mut() {
+        if rng.below(3) != 0 {
+            **anchor = None;
+            omitted += 1;
+        }
+    }
+    if omitted == 0 && !eligible.is_empty() {
+        let index = rng.below(eligible.len() as u64) as usize;
+        *eligible[index] = None;
     }
 }
 
@@ -1168,6 +1232,7 @@ mod tests {
             );
             let mut ids = BTreeSet::new();
             let mut types = BTreeSet::new();
+            let mut omitting = 0usize;
             for case in &cases {
                 assert!(ids.insert(case.id.clone()), "duplicate id {}", case.id);
                 types.insert(case.terms.contract_type);
@@ -1209,6 +1274,33 @@ mod tests {
                         assert!(terms.interest_calculation_base.is_some());
                     }
                     Feature::Fees => assert!(terms.fee_rate.is_some()),
+                    Feature::DefaultAnchors => {
+                        let omits = [
+                            (
+                                terms.cycle_of_interest_payment,
+                                terms.cycle_anchor_date_of_interest_payment,
+                            ),
+                            (
+                                terms.cycle_of_principal_redemption,
+                                terms.cycle_anchor_date_of_principal_redemption,
+                            ),
+                            (
+                                terms.cycle_of_rate_reset,
+                                terms.cycle_anchor_date_of_rate_reset,
+                            ),
+                            (
+                                terms.cycle_of_scaling_index,
+                                terms.cycle_anchor_date_of_scaling_index,
+                            ),
+                            (
+                                terms.cycle_of_interest_calculation_base,
+                                terms.cycle_anchor_date_of_interest_calculation_base,
+                            ),
+                        ]
+                        .iter()
+                        .any(|(cycle, anchor)| cycle.is_some() && anchor.is_none());
+                        omitting += usize::from(omits);
+                    }
                 }
             }
             assert_eq!(
@@ -1216,6 +1308,13 @@ mod tests {
                 feature.contract_types().iter().copied().collect(),
                 "{feature:?} cycles its contract types"
             );
+            if feature == Feature::DefaultAnchors {
+                // Every case whose default precedes maturity omits an anchor.
+                assert!(
+                    omitting >= FEATURE_CASES * 9 / 10,
+                    "{omitting} cases omit an anchor"
+                );
+            }
         }
         // The slices leave the 2048-case corpus untouched: no observation
         // series of the slices appears there.
