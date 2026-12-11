@@ -16,35 +16,42 @@ issues (it needs `gh` with write access).
 
 ---
 
-## Where we are (review, 2026-11-27)
+## Where we are (v0.3.0, 2026-12-11)
 
 ### Strengths
 
 - **Clean pure core.** `actus-engine` does no I/O, reads no clock and uses no
-  randomness. It has no `unsafe`, uses `rust_decimal` for money and has a
-  single dispatch seam (`ContractEngine` / `EngineRegistry`). Clippy
-  (`-D warnings`) and rustfmt are clean.
-- **Real conformance, not a smoke test.** All 8 official actusfrf testbeds
-  pass at the event level: **154/154 contracts and 3418/3418 events**
-  (`cargo run -p actus-conformance --bin report`).
+  randomness. It has no `unsafe`, uses checked `rust_decimal` arithmetic for
+  money and has a single dispatch seam (`EngineRegistry::with_all_engines`).
+- **Every dictionary type has an engine.** All 21 ACTUS dictionary v1.4
+  types; BCS, CDSWP and MAR are preview readings (SI-030 to SI-033).
+- **Real conformance.** All 19 official actusfrf testbeds are vendored and
+  hash-pinned: **276/277 contracts and 4267/4267 events** pass; the one
+  failure (CEG guarantee14) is a documented testbed defect.
 - **An independent oracle.** `actus-conformance::oracle` reimplements
   PAM/LAM/NAM/ANN from the spec text on `i128` fixed point and shares no
-  code with the engine. It is compared against the engine on a pinned,
-  hash-locked corpus of 2048 seeded cases with a derived error bound. This is
-  the most valuable verification asset in the repo.
-- **Generated vocabulary.** Terms, events, contract types and applicability
-  are generated from the vendored ACTUS dictionary v1.4, and tests check that
-  the generated code covers the dictionary exactly.
-- **Engines exist for all 21 dictionary contract types.** BCS, CDSWP and
-  MAR are preview (tier C) readings without a techspec section or testbed
-  (SI-030 to SI-033).
-- **Tests:** 336, all green in about 1 s. Workspace line coverage is
-  **88.2 %** (cargo-llvm-cov).
+  code with the engine. It gates a pinned 2048-case corpus plus one pinned
+  384-case slice per feature: scaling, fees, prepayment and penalties,
+  purchase/termination, progressed contracts, the day counts, the interest
+  calculation bases and the default cycle anchors.
+- **Spec readings are written down.** `docs/spec-interpretations.md`
+  (SI-001 to SI-038) records every ambiguity with its evidence.
+- **Error policy.** Library code does not panic on input that type-checks;
+  every remaining invariant carries an `// INVARIANT:` comment, checked by
+  a test. Fuzzing runs nightly.
+- **Tests:** about 610, with a 95 % line coverage floor in CI (97.7 %).
 
 ### Gaps and risks
 
 | Area | Finding |
 |------|---------|
+| Verification breadth | Only the four fixed-income types have an independent oracle; the other 14 testbed types rest on their testbeds alone (v0.4). |
+| Preview types | BCS, CDSWP and MAR have no techspec section, no testbed and, for CDSWP and MAR, no dictionary terms. Their behaviour is a documented reading with hand-computed unit tests. |
+| Reference implementation | The Java `actus-core` artifact needs an actusfrf.org token, so it cannot serve as a differential reference; our own oracles and formal verification have to carry that weight. |
+| No formal methods | There are no proofs yet. Schedule and day count code is small, total and bounded, which makes it a natural target for Kani (v0.5). |
+| Web UI | The Explorer shows every type as a fixed-income timeline, has no shareable URLs or hosted demo, and depends on the pre-1.0 `microsoft-webui` (v0.8). |
+
+------|---------|
 | Verification breadth | The 18 non-preview engines now run against official testbeds: 275/277 contracts pass, and the two failures are documented testbed quirks (vendor README 10 and 11). Only the 4 fixed-income types have the oracle; the other 14 have no independent implementation to compare against. |
 | Known defects | Issues #2–#8 are spec-behaviour gaps in the loan family: PP/PY events, contract performance, scaling re-fixing, post-t0 status date crash, LAM over-redemption. PP/PY (SI-012, SI-013) and contract performance (SI-015, #4) are now addressed. |
 | Corpus exclusions | Closed in v0.3: scaling (`SC`), fees (`FP`/`Feac`), prepayment/penalty (`PP`/`PY`), purchase/termination, progressed contracts (`IED < SD`), the `Aa`/`30E360ISDA`/`28E336` day counts and the `NTIED`/`NTL` interest calculation bases each have a pinned 384-case differential slice (`tests/differential_features.rs`). Zero-coupon terms and `fixingDays` remain outside the corpus (`corpus.rs` docs). |
@@ -81,7 +88,7 @@ Fix the cheap and embarrassing things first.
 - Cover the holes: `lax.rs`, `serde_helpers.rs`, `cycle.rs` and the wasm
   `lib.rs` entry points.
 
-### v0.3 — Spec completeness
+### v0.3 — Spec completeness (released as v0.3.0)
 
 Tracking: [#10](https://github.com/yestechgroup/actus-rs/issues/10)
 

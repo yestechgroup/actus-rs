@@ -2,12 +2,28 @@
 
 All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
-will follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it
-publishes its first release. Until then everything is under `Unreleased`.
+follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (0.x:
+minor versions may break the API).
 
 ## [Unreleased]
 
-Everything since the crates were imported from `onboarding-os`.
+## [0.3.0] - 2026-12-11
+
+Milestone v0.3, Spec completeness (#10). The first tagged release: everything
+since the crates were imported from `onboarding-os`. Highlights:
+
+- Engines for all 21 ACTUS dictionary v1.4 contract types. BCS, CDSWP and
+  MAR are preview readings (no techspec section or testbed; SI-030 to
+  SI-033).
+- 276/277 official testbed cases pass; the one failure (CEG guarantee14) is
+  a documented testbed defect.
+- The loan family covers observed events, prepayment and penalties,
+  scaling, fees, rate reset caps and floors, contract performance,
+  progressed contracts and the techspec's default cycle anchors, each
+  differentially tested against the independent oracle in its own pinned
+  corpus slice.
+- Every spec reading is recorded in `docs/spec-interpretations.md`
+  (SI-001 to SI-038); module docs are short and link to it.
 
 ### Added
 
