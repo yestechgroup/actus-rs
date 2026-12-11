@@ -870,3 +870,48 @@ periods:
   - the ignored observations and the initial default.
 
   The unit tests in `performance.rs` pin the change list itself.
+
+---
+
+## SI-019: The `AA`, `30E360ISDA` and `28E336` day counts
+
+**Section.** Year Fraction Convention (techspec l. 520–531) defines only the
+interface `Y(s, t, DCC)`. The dictionary `dayCountConvention` describes the
+conventions in one line each: `AA` "actual number of days per month and per
+year", `30E360ISDA` "30 days per month and 360 days per year … (ISDA
+method)", `28E336` "28 days per month and 336 days per year".
+
+**Question.** The formulas are left to the market definitions. Open points:
+- which actual/actual variant `AA` is;
+- which day-of-month adjustments `30E360ISDA` applies. ISDA 2006 4.16(h)
+  sets a day that is the last day of its month to 30 on both ends, except
+  a February month end that is the termination date;
+- how `28E336` treats days 29 to 31.
+
+**Readings.**
+1. `30E360ISDA` adjusts only February month ends (the engine's former
+   reading). A 31st start then stays 31: Jan 31 to Feb 28 counts 29 days.
+2. The ISDA rule: any month end counts as 30 on both ends.
+
+**Chosen.**
+- **`AA`** is actual/actual ISDA: the period is cut at each January 1, and
+  every piece counts its actual days over the length of its own year (366
+  in a leap year, else 365).
+- **`30E360ISDA`** is reading 2. A date that is the last day of its month
+  counts as day 30, on both ends and in every month. The termination-date
+  exception is not applied: `Y(s, t)` carries no termination date, and the
+  engines call it with the period ends only.
+- **`28E336`** caps the day of month at 28 on both ends and counts
+  `((y2 − y1)·12 + m2 − m1)·28 + d2 − d1` days over 336.
+
+**Evidence.**
+- *Testbeds.* `AA` is attested by pam03, pam13, lam19, lam20 and ann27,
+  which all pass. No testbed uses `30E360ISDA` or `28E336`.
+- *Differential gate.* The day count slice of the corpus (#10) exposed
+  reading 1: `corpus-dcc-0040-pam` pays 29 days of interest from a
+  2033-01-31 rate reset to the 2033-02-28 interest payment, where the
+  oracle's independent ISDA rule counts 30. The engine now implements
+  reading 2. The snapshot and the testbed counts are unchanged.
+- *Tests.* `daycount::tests::thirty_e_360_isda_counts_a_31st_start_as_day_30`
+  pins the rule. `tests/differential_features.rs` gates all three
+  conventions against the oracle.
