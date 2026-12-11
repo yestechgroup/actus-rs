@@ -1,68 +1,33 @@
 //! ANN: Annuity (ACTUS techspec section "ANN: Annuity").
 //!
 //! An ANN contract pays a constant total periodic amount: every `PR` event
-//! redeems the principal as the residual `PRNXT - IPAC` of the period
-//! payment (the NAM payoff, techspec `pof/stf PR NAM`) while the same-date
-//! `IP` event pays the interest portion out of the same amount. When the
-//! `PRNXT` attribute is absent the annuity amount is derived from the
-//! contract itself (the techspec states table leaves the `Prnxt(t0)` formula
-//! as a `todo`; the closed form below is reverse-engineered from the
-//! official testbed and validated on all 20 PRNXT-less fixtures). The
-//! annuity is recalculated by the principal fixing events `PRF` that the
-//! reference schedules one day before the first redemption and after every
-//! rate reset, so variable-rate contracts re-dimension their payment at
-//! each `RR` (ann15, ann16, ann24, ann25).
+//! redeems the principal as the residual `PRNXT - IPAC` of the period payment
+//! (the NAM `PR` row) while the same-date `IP` event pays the interest
+//! portion out of the same amount. When the `PRNXT` attribute is absent the
+//! annuity amount is derived from the contract ([`annuity_amount`]) and
+//! recalculated by the principal fixing events `PRF`, one day before the
+//! first redemption and after every rate reset, so a variable-rate contract
+//! re-dimensions its payment at each `RR`.
 //!
-//! The amortization date attribute `AD` bounds the annuity: the payment
-//! stream is dimensioned to fully amortize the notional at `AD`, while the
-//! contract events are cut at maturity `MD` — with both attributes present
-//! and `MD < AD` the contract matures early paying the remaining notional
-//! as a balloon (ann12). With `MD` absent, `AD` is the maturity.
+//! The amortization date `AD` bounds the annuity: the payments are dimensioned
+//! to amortize the notional at `AD`, while the events are cut at `MD`; with
+//! `MD < AD` the contract matures early with a balloon. Without `MD`, `AD` is
+//! the maturity.
 //!
-//! Conventions implemented here, resolved against the official testbed:
+//! Invariants:
 //!
-//! - The annuity amount at a recalculation time `s` (techspec `A(s, T, n, a,
-//!   r)` section "Annuity Amount Function", with the accrued-interest term
-//!   resolved to zero because the interest portion is paid separately by the
-//!   same-date `IP` event):
-//!   `PRNXT = NT(s) / sum_i Q(u_i)^-1`, where the payment times `u_1..u_m`
-//!   are the remaining PR schedule elements after `s` (the schedule
-//!   `S(PRANX, PRCL, T*)` with `T* = AD` when present, else `MD`),
-//!   `Q(u_i) = prod_{j<i} (1 + r x Y(u_j, u_{j+1}))` accumulates the
-//!   per-period simple-interest growth, and the chain starts one full cycle
-//!   before `u_1` (floored at `IED`), so the first payment is discounted by
-//!   exactly one period of growth (ann01: 434.866594118346; ann09: the
-//!   zero-length first period leaves the leading weight at 1,
-//!   400.071084163282). The rate is the one in effect at `s` — after the
-//!   same-date `RR`/`RRF` — applied flat to all remaining periods: future
-//!   resets are not anticipated (the ann15 fixing at 2013-02-28 fixes
-//!   472.772962 at 8% although the April reset is already scheduled).
-//! - Maturity inference (techspec ANN states table `Md`, "Same as NAM"):
-//!   with `MD` and `AD` absent, `n = ceil(NT / PRNXT)` redemption periods
-//!   amortize the notional and maturity is the shifted `n`-th element of
-//!   the redemption schedule (ann11: 2013-09-01, ann28: 2013-09-02, the
-//!   `SCF` shift of the Saturday roll). The element count form is shared
-//!   with LAM; the NAM net-redemption count is indistinguishable on the
-//!   fixtures but the shifted emission date requires the redemption
-//!   schedule's own times.
-//! - The `PRF` schedule exists only when `PRNXT` is absent: one fixing one
-//!   day before the first redemption emission (ann23: 2013-01-31) plus one
-//!   at every rate reset date, evaluated after the reset (ann15). A fixing
-//!   before `IED` mutates the state but is not reported (ann09: the
-//!   2012-12-31 fixing); it resolves `PRNXT` from the attribute notional
-//!   and rate because the exchange has not happened yet. A fixing before
-//!   `PRD` is suppressed by the purchase window like any earlier event
-//!   (ann18). `PRF` pays zero and accrues interest like any other event.
-//! - Same-timestamp ordering places the fixing after the rate reset (see
-//!   [`crate::event::sequence_rank`]), so the recalculated payment uses the
-//!   rate the reset has just set.
-//! - The `PR` payoff/state transition, `IED`, `IP`, `IPCI`, `IPCB`, `RR`,
-//!   `RRF`, `SC` (SI-016), `FP` (SI-021), `PRD`, `TD` and `MD` rows follow
-//!   the NAM/LAM machinery; the `PR` row is extracted to
-//!   [`crate::common::apply_principal_redemption`].
-//!   Schedule elements at maturity belong to `MD` and are not emitted
-//!   separately (`PR`, `RR`); the `IP` series keeps its maturity element
-//!   and pays the final accrual before `MD` (ann01, ann14).
+//! - the payment is level between fixings; with `PRNXT` set there are no
+//!   fixings;
+//! - a fixing uses the rate in effect after the same-date reset and does not
+//!   anticipate scheduled resets;
+//! - the `PR` row and its cap are NAM's
+//!   ([`crate::common::apply_principal_redemption`]).
+//!
+//! Spec readings (docs/spec-interpretations.md): the annuity amount and the
+//! `PRF` fixings SI-029; maturity inference SI-026; the `PR` row SI-027; the
+//! `IP` series SI-028; same-timestamp order SI-024; reporting windows SI-025;
+//! prepayments under `PPEF = A` SI-014; scaling SI-016; progressed contracts
+//! SI-018; fees SI-021.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;

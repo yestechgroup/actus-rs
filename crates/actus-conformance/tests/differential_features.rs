@@ -1,5 +1,5 @@
-//! Differential gates for the v0.3 feature slices (#10): one pinned,
-//! hash-locked corpus slice per closed v1 exclusion, evaluated by the
+//! Differential gates for the corpus feature slices: one pinned,
+//! hash-locked corpus slice per feature, evaluated by the
 //! engine and by the independent oracle and compared event by event.
 //!
 //! | Gate | Slice | Types | Cases |
@@ -14,10 +14,10 @@
 //!
 //! The comparison is the one of `tests/differential.rs` (event types and
 //! times exactly; payoffs and states within `1e-5 + 1e-8 x magnitude`, see
-//! the `actus_conformance::oracle` numerical regime), extended to the
-//! scaling multipliers `NSC`/`ISC`, the accrued fee `FEAC` and, for the
-//! amortizers, the interest calculation base `IPCB`. Each gate also proves that its feature is
-//! exercised: the slice must report the feature's events (or, for the day
+//! `docs/differential-testing.md`), extended to the scaling multipliers
+//! `NSC`/`ISC`, the accrued fee `FEAC` and, for the amortizers, the
+//! interest calculation base `IPCB`. Each gate also proves that its feature
+//! is exercised: the slice must report the feature's events (or, for the day
 //! counts and progressed contracts, carry the feature on every case).
 
 use std::collections::BTreeMap;

@@ -1,7 +1,7 @@
 //! FUTUR: Future (techspec FUTUR schedule and functions, paper §7.16).
 //!
 //! A cash-settled future on an underlying market object, evaluated by the
-//! shared OPTNS machinery ([`crate::optns::evaluate_exercised`]): `PRD`
+//! shared OPTNS machinery (`optns::evaluate_exercised`): `PRD`
 //! pays `-sgn x PPRD`, `MD` and `XD` at the maturity pay nothing, and `STD`
 //! at `XD + settlementPeriod` pays `sgn x Xa`. The exercise amount is
 //! `Xa = S - PFUT`, with `S` the underlying (the `UDL`/`MOC`

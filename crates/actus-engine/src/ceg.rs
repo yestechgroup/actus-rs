@@ -1,39 +1,28 @@
 //! CEG: Credit Enhancement Guarantee (paper §7.17, sections 5 "Risk Factor
-//! Observer", 6 "Child Contract Observer"; mirrors the CEC engine's
-//! credit-event and child-observer machinery).
+//! Observer", 6 "Child Contract Observer"; shares the credit event and child
+//! observer machinery with CEC).
 //!
 //! A guarantee covers one or more covered contracts (`CTST^CoveredContract`
-//! references — `COVE`-tagged, else every embedded `CNT` reference) and is
-//! triggered by credit events observed on them. The engine emits two event
-//! groups:
+//! references: `COVE`-tagged, else every embedded `CNT` reference) and is
+//! triggered by credit events observed on them. Two event groups:
 //!
-//! - **Guarantee notional / protection** (dictionary Table 1 `BUY`/`SEL`,
-//!   `R(CNTRL)`): the guaranteed exposure is
-//!   `CECVR x sum(n_i)` over the covered contracts, with the per-contract
-//!   exposure `n_i` resolved per `CEGE` from the child's own event stream
-//!   (child contract observer): the notional state for `NO`, notional plus
-//!   the interest accrued since the child's last event for `NI`, and the
-//!   child's own market value observation for `MV`. A qualifying observed
-//!   credit event (matching covered contract identifier, contract
-//!   performance equal to `creditEventTypeCovered` `CETC`, default `DF`,
-//!   at or before maturity) emits an `XD` exercise at the observation time
-//!   (zero payoff, `Nt = sgn x exposure` state) and a `STD` settlement at
-//!   the credit event time plus the `settlementPeriod` `STP` (default
-//!   `P0D`), shifted per the business day convention, paying
-//!   `sgn x exposure`. After a settlement the guarantee is terminated (no
-//!   further events).
-//! - **Guarantee fee** (`FP` events on the fee schedule `FEANX`/`FECL`):
-//!   per `FEB`, the nominal basis `N` (default) pays
-//!   `R(CNTRL) x FER x NT x Y` with `Y` the day count fraction between the
-//!   previous and current fee schedule point (the anchor point itself
-//!   accrues zero), and the absolute basis `A` pays `R(CNTRL) x FER`. The
-//!   notional `NT` is re-aggregated from the covered children at every fee
-//!   date, so amortising exposures pay declining fees. Without a trigger,
-//!   the fee schedule runs to maturity and a zero-payoff `MD` closes the
-//!   stream; with a trigger, fees at or before the credit event time remain.
+//! - **Protection.** The guaranteed notional is `CECV x exposure`, the
+//!   exposure being the guarantee's own `notionalPrincipal` when set, else the
+//!   covered contracts' aggregate per `CEGE` (`ceg::exposure`). A qualifying
+//!   credit event emits `XD` (zero payoff) and `STD` `settlementPeriod` later,
+//!   paying the guaranteed notional plus the accrued fee; the guarantee then
+//!   ends.
+//! - **Fees.** `FP` on the `FEANX`/`FECL` schedule (`ceg::fee_schedule`), on
+//!   the nominal (`FEB = N`, default) or absolute (`FEB = A`) basis, with the
+//!   notional re-aggregated at every fee date. Without a trigger the fees run
+//!   to maturity and a zero-payoff `MD` closes the stream.
 //!
-//! Contract role sign: the protection seller (`SEL`) carries `-1`, every
-//! other role defaults to the buying orientation `+1` (mirroring CEC).
+//! `PRD` pays `-sgn x PPRD`. Contract role sign per [`contract_role_sign`]:
+//! the protection seller (`SEL`) carries `-1`.
+//!
+//! Spec readings (docs/spec-interpretations.md): coverage, identifier
+//! references, fees and settlement SI-010; role sign SI-003; the CEC
+//! counterpart SI-035; CDSWP, which reuses this machinery, SI-031.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;

@@ -3,39 +3,26 @@
 //! Neither the techspec nor the dictionary v1.4 define the type beyond its
 //! taxonomy entry ("Credit Enhancement" family; the applicability matrix has
 //! no MAR column). This engine implements a CEC-style reading of a margin
-//! agreement over covered contracts (docs/spec-interpretations.md SI-032;
-//! applicability SI-033):
+//! agreement over covered contracts:
 //!
-//! - **Covered value.** The covered references of `contractStructure`
-//!   (`COVE`-tagged, else all) are valued from market observations, as CEC
-//!   values `MV` exposures and covering collateral: an embedded contract by
-//!   its own `marketObjectCode`, a `MOC` reference by its code.
-//!   `V(t) = sum obs(rf, MOC_i, t)`.
-//! - **Margining schedule.** The boundary monitoring terms, the only
-//!   dictionary terms describing periodic checks of an observed market
-//!   value: `boundaryMonitoringAnchorDate` by `boundaryMonitoringCycle` up
-//!   to `boundaryMonitoringEndDate` (default: the maturity), dates after
-//!   the status date and at or before the maturity.
-//! - **Initial margin.** `notionalPrincipal`, when set, is an independent
-//!   amount exchanged at `initialExchangeDate` (default: the monitoring
-//!   anchor): `MR` paying `sgn x IM`. At or before the status date it is
-//!   history: the collateral balance starts at `IM`.
-//! - **Variation margin.** The reference value starts at
-//!   `marketValueObserved`, else at the first valuation. At each margining
-//!   date with a valuation the call is `VM = CECV x (V(t) - V_ref)`
-//!   (coverage ratio, default 1). When `|VM|` reaches the minimum transfer
-//!   amount `boundaryValue` (default 0) and is non-zero, `MR` pays
-//!   `sgn x VM` and the reference resets to `V(t)`; below it nothing moves
-//!   and the reference stays, so small moves accumulate. A margining date
-//!   without an observation is skipped. Calls are two-way: a falling value
-//!   returns collateral.
-//! - **Maturity.** `maturityDate` (else the latest covered maturity): `MD`
-//!   returns the collateral balance, paying `-sgn x balance`.
+//! - **Covered value.** `V(t) = sum obs(rf, MOC_i, t)` over the covered
+//!   references (`COVE`-tagged, else all).
+//! - **Schedule.** The boundary monitoring terms `S(BMANX, BMCL, BMED)`
+//!   (`BMED` defaulting to the maturity), after the status date.
+//! - **Initial margin.** `notionalPrincipal`, when set, exchanged at
+//!   `initialExchangeDate` (default: the monitoring anchor) as `MR` paying
+//!   `sgn x IM`.
+//! - **Variation margin.** `VM = CECV x (V(t) - V_ref)`, paid as `MR` once
+//!   `|VM|` reaches the minimum transfer amount `boundaryValue`, after which
+//!   the reference resets to `V(t)`. Calls are two-way.
+//! - **Maturity.** `MD` returns the collateral balance.
 //!
 //! Every event's notional state is the signed collateral balance. Contract
-//! role sign per [`contract_role_sign`]: the secured party, which receives
-//! margin as its exposure grows, holds `RPA` (`+1`); the poster `RPL`
-//! (`-1`).
+//! role sign per [`contract_role_sign`]: the secured party (`RPA`) `+1`, the
+//! poster (`RPL`) `-1`.
+//!
+//! Spec readings (docs/spec-interpretations.md): SI-032; applicability
+//! SI-033.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;

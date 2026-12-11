@@ -1,63 +1,31 @@
 //! NAM: Negative Amortizer (ACTUS techspec section "NAM: Negative
 //! Amortizer").
 //!
-//! A NAM contract pays a constant total periodic amount: every `PR` event
-//! redeems the principal as the residual `PRNXT - IPAC` of the period
-//! payment (so the same-date `IP` event pays the interest portion out of the
-//! same amount), and when the period interest exceeds the payment the
-//! redemption turns negative and the notional grows (true negative
-//! amortization, nam17). Interest accrues on the interest calculation base
-//! amount `IPCB` exactly as in LAM; the `IPCI` capitalization series runs
-//! while `IPCED` is in the future and folds the accrued interest into the
-//! notional (nam19, nam22), after which the contract amortizes like a LAM.
-//! The event schedule covers `IED`, the `PR` redemption series, the `IP`
-//! interest series (with the `IPCI` series replacing it up to `IPCED`), the
-//! optional `IPCB` base re-fixing series (`IPCB = NTL` only), the `RR`/`RRF`
-//! rate reset series, the `SC` scaling index series, the `FP` fee series
-//! (SI-021), the purchase/termination pair `PRD`/`TD` and `MD`.
+//! A NAM contract pays a constant total periodic amount `PRNXT`: every `PR`
+//! event redeems the principal as the residual `PRNXT - IPAC` of the period
+//! payment, so the same-date `IP` event pays the interest portion out of the
+//! same amount. When the period interest exceeds the payment the redemption
+//! turns negative and the notional grows (negative amortization). Interest
+//! accrues on the interest calculation base `IPCB` as in LAM; the `IPCI`
+//! series runs while `IPCED` is in the future and folds the accrued interest
+//! into the notional. The event schedule covers `IED`, `PR`, `IP` (replaced
+//! by `IPCI` up to `IPCED`), the optional `IPCB` series (`NTL` only),
+//! `RR`/`RRF`, `SC`, `FP`, the purchase/termination pair `PRD`/`TD` and `MD`.
 //!
-//! Conventions implemented here, resolved against the official testbed:
+//! Invariants:
 //!
-//! - The `PR` payoff and state transition (techspec NAM functions table, PR
-//!   row) with the contract role mirror: the reference implementation treats
-//!   an `RPL` contract as the role-signed mirror of the `RPA` economics
-//!   (nam02, nam04), so with the states carrying the role sign
-//!   (`Prnxt = sgn PRNXT`, `Ipac` accrued on the signed base `Ipcb =
-//!   sgn NT`) the payoff is `Nsc x (Prnxt - Ipac(t+))` and the notional
-//!   reduces by the payoff, `Nt(t+) = Nt(t-) - (Prnxt - Ipac(t+))`. The
-//!   redemption is never capped at the remaining notional and `Prnxt` is
-//!   never recalculated: nam17 pays negative redemptions while the notional
-//!   grows, and nam19/nam22 keep `PRNXT + IPAC` constant at the terms amount
-//!   across the capitalization.
-//! - Maturity inference (techspec NAM states table, `Md`): when the `MD`
-//!   attribute is absent, `n = ceil(NT / (PRNXT - NT x Y(t-, t-+PRCL) x
-//!   IPNR))` redemption periods amortize the notional and maturity is the
-//!   `n`-th element of the redemption schedule (the anchor itself counts as
-//!   the first), i.e. the anchor rolled `n - 1` times (nam15: 2013-12-01,
-//!   nam19: 2014-08-01). The year fraction uses the contract day count
-//!   convention and the terms rate; the denominator is the net principal
-//!   portion of the first period payment.
-//! - The `IPCI` capitalization STF is LAM's: `NT += IPAC`, `IPAC` resets and
-//!   the `NT` base semantics re-fixes `Ipcb` to the capitalized notional
-//!   (nam19 capitalizes 236.46 accrued since `IED` into `NT = 5236.46`).
-//!   Contrary to the summary in the wave handover, `PRNXT` is not
-//!   recalculated from the new notional: the testbed keeps the terms amount
-//!   as the total periodic payment.
-//! - The initial accrued interest at `IED` is the role-signed terms value
-//!   (`sgn x IPAC_attrs`, nam04 initializes `Ipac = -200` for `RPL` with
-//!   `IPAC_attrs = 200`); the pre-accrual fallback from an interest anchor
-//!   before `IED` accrues on the signed notional.
-//! - Rate resets follow the PAM machinery: with `RRNXT` set the first
-//!   redemption-cycle rate point after the status date becomes a fixed reset
-//!   `RRF` applying `RRNXT` (nam13), the remaining points observe the market
-//!   object with multiplier and spread. Schedule elements at maturity belong
-//!   to `MD` and are not emitted separately (`PR`, `RR`, `IPCB`); the `IP`
-//!   series keeps its maturity element and pays the final accrual before
-//!   `MD` (nam14, nam19, nam22).
-//! - `SC` re-fixes the scaling multipliers to `index(t) / SCCDD` per the
-//!   scaling effect direction, with the state transition shared with LAM
-//!   and LAX ([`fixed_income::apply_scaling_index_fixing`]); the `PR`, `IP`
-//!   and `MD` payoffs carry `Nsc`/`Isc` (issue #6).
+//! - `PRNXT` and `IPAC` are role-signed states, so an `RPL` contract mirrors
+//!   its `RPA` twin;
+//! - `PRNXT` is never recalculated, by `PR` or by `IPCI`;
+//! - the net redemption is capped at the outstanding notional, and the
+//!   notional falls by the unscaled amount while the payoff carries `Nsc`.
+//!
+//! Spec readings (docs/spec-interpretations.md): the `PR`, `IPCI` and `MD`
+//! rows SI-027; maturity inference SI-026; the `IP` series next to `IPCI`
+//! SI-028; the interest calculation base SI-020; schedules SI-017, SI-022,
+//! SI-023; same-timestamp order SI-024; reporting windows SI-025; `PRD`/`TD`
+//! SI-001; carried `IPAC` SI-004; observed events SI-012 to SI-015; scaling
+//! SI-016; progressed contracts SI-018; fees SI-021.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;

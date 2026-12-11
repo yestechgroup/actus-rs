@@ -254,7 +254,7 @@ pub fn cycle_step(
 /// by one step).
 ///
 /// Month and year cycles subtract whole months while keeping the anchor's
-/// day of month (clamped to shorter months, mirroring [`add_cycle`]); day
+/// day of month (clamped to shorter months, mirroring `add_cycle`); day
 /// and week cycles subtract the corresponding number of days. With the End
 /// Of Month Shift Convention active for the anchor the result snaps to the
 /// previous month end, so an EOM schedule rolls `Jan 31 -> Feb 28 -> Jan 31`
@@ -320,7 +320,7 @@ pub fn cycle_back(
 ///
 /// # Errors
 /// [`EngineError::InvalidSchedule`] when the cycle rolls more than
-/// [`MAX_SCHEDULE_ROLLS`] times before `termination` (for example a daily
+/// `MAX_SCHEDULE_ROLLS` times before `termination` (for example a daily
 /// cycle over millennia), when a roll leaves the representable calendar, or
 /// when an overshooting cycle has an undefined stub indicator.
 pub fn generate_schedule(

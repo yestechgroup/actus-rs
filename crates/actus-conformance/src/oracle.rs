@@ -1,234 +1,33 @@
 //! Independent oracle for the ACTUS fixed-income family (PAM, LAM, NAM,
 //! ANN) for differential testing (techspec sections 7.1 "PAM: Principal At
 //! Maturity", 7.2 "LAM: Linear Amortizer", 7.4 "NAM: Negative Amortizer",
-//! 7.5 "ANN: Annuity" and the section 3 utilities of `docs/actus.md` /
+//! 7.5 "ANN: Annuity" and the section 3 utilities of
 //! `vendor/actus/techspecs/actus-techspecs.tex`).
 //!
-//! ## Independence rules
+//! Invariants:
 //!
-//! This module implements the state transition functions, payoff functions
-//! and schedule utilities directly from the specification text. It
-//! deliberately shares nothing with `crates/actus-engine`: no helper
-//! functions, no schedule, day count or state code, no `actus_engine`
-//! imports. The only shared vocabulary is the `actus-model` type layer
-//! (`ContractTerms`, `Cycle`, the dictionary enums and the dictionary event
-//! sequence numbers of `EventType::priority`), because both sides must
-//! consume the same terms and the same dictionary data to be comparable.
+//! - **Independence.** The schedule, state transition and payoff functions
+//!   are written from the specification text and share nothing with
+//!   `actus-engine`; the only shared vocabulary is the `actus-model` type
+//!   layer (`ContractTerms`, `Cycle`, the dictionary enums and
+//!   `EventType::priority`).
+//! - **Numerical regime.** Two's-complement fixed point on `i128` with
+//!   truncating division, different by construction from the engine's
+//!   `rust_decimal`: money at scale 1e-9, rates and year fractions at 1e-18.
+//!   Each operation loses at most one unit in the last place. Over the corpus
+//!   bounds (at most 46 periods, a 0.2 rate cap, about 200 events) the
+//!   accumulated error stays below `3.4e-6` currency units and about `1e-15`
+//!   relative, so the gates compare every numeric quantity within
+//!   `|engine - oracle| <= 1e-5 + 1e-8 x max(|engine|, |oracle|)`, and event
+//!   types and times exactly.
 //!
-//! ## Numerical regime (different by construction from the engine)
+//! `docs/differential-testing.md` derives the bound and lists the scope
+//! (not covered: `AD`/`CE`, maturity inference, zero-coupon terms,
+//! `fixingDays`).
 //!
-//! The engine evaluates in variable-scale `rust_decimal` arithmetic. The
-//! oracle uses hand-rolled two's-complement fixed point on `i128` with
-//! truncating division:
-//!
-//! - money (payoffs, `NT`, `IPAC`, `PDIED`, `PRNXT`): scale 1e-9 (nano
-//!   currency units, `MONEY_DIGITS = 9`);
-//! - interest rates (`IPNR`, observations, `RRMLT`, `RRSP`, `RRNXT`):
-//!   scale 1e-18 (`RATE_DIGITS = 18`);
-//! - year fractions: scale 1e-18 (`YEAR_DIGITS = 18`).
-//!
-//! Every rescale, product and quotient truncates toward zero, so each
-//! operation loses at most one unit in the last place of its result scale.
-//! A single event chain performs at most three truncating money-scale
-//! operations (year fraction, accrual product, state update), and the
-//! corpus bounds contracts at 46 monthly periods with a 0.2 rate cap, so
-//! the interest-on-interest compounding of state error grows by at most
-//! the product of per-period growth factors `1 + r x Y` — at most
-//! `(1 + 0.2 x 31/360)^46 < 2.2 < 3 = e^1` across the longest four-year
-//! chain, unchanged from the v1 bound. The corpus carries at most 96 events
-//! per contract (monthly cycles produce up to two events per period plus
-//! resets, fixings and boundary events), so the accumulated absolute error
-//! stays below `96 x 3 x 1e-9 x 3 = 8.7e-7` currency units; the
-//! differential gate uses an absolute floor of `1e-5` (more than ten times
-//! that bound, and six orders of magnitude below any formula-level error).
-//! The annuity amount function adds only rate-scale truncations (the
-//! growth factors `G_k` and their inverses at scale 1e-18), a relative
-//! error around `m x 1e-18` with at most 36 remaining payments. Relative
-//! to the compared magnitude the oracle error is at most about `1e-15`
-//! (a 1e-18 year-fraction/rate ulp amplified by the at-most-4-year
-//! accrual window) and the engine's 96-bit decimal error is below `1e-25`,
-//! so a relative term of `1e-8` sits more than six orders of magnitude
-//! above numerical noise while staying far below the smallest meaningful
-//! divergence (a single miscounted day is `2.7e-3` relative). The derived
-//! comparison bound is `|engine - oracle| <= 1e-5 + 1e-8 x max(|engine|,
-//! |oracle|)` per numeric quantity; times and event types compare exactly.
-//!
-//! The v0.3 feature slices keep that bound. The `SC` series adds at most
-//! one event per month (46 more per contract), and the observed
-//! prepayments, penalties, `PRD`/`TD` and `IPCB` fixings a few more, so a
-//! contract carries at most about 150 events. The scaling multipliers
-//! (rate scale, at most about 1.4) and the `PPEF = A` redemption ratio each
-//! add one truncating money-scale operation to the events that use them.
-//! The accumulated absolute error then stays below
-//! `150 x 4 x 1e-9 x 3 x 1.4 = 2.6e-6`, still under the `1e-5` floor. The
-//! `AA` year fraction sums at most five per-year pieces, each truncated at
-//! the 1e-18 year scale, so it adds nothing measurable to the relative
-//! error; `30E360ISDA` and `28E336` are exact day counts like `30E360`.
-//! The fee slice adds the `FP` series (at most one per month, 48 more
-//! events) and one truncating money-scale operation per event to `Feac`
-//! (the `FEB = N` accrual piece, or the `FEB = A` share of the period);
-//! with about 200 events the bound becomes
-//! `200 x 4 x 1e-9 x 3 x 1.4 = 3.4e-6`, still under the floor.
-//!
-//! ## Scope (v3, honest)
-//!
-//! Covered: the fixed-income event set of PAM, LAM, NAM and ANN — `IED`,
-//! `PR`, `PRF` (ANN, `PRNXT` attribute absent), `IP`, `IPCI`, `IPCB`
-//! (`NTL`), `RR` (with the `RRPF`/`RRPC` period and `RRLF`/`RRLC` life
-//! bounds), `RRF`, `SC`, `FP`, `PRD`, `TD`, the observed `PP` with its
-//! `PY` penalty, and `MD` — with role signs, the section 3 schedule (stubs,
-//! `EOMC`, `BDC`, `NC`/`MF` calendars), the `A365`, `A360`, `AA`, `30E360`,
-//! `30E360ISDA` and `28E336` day counts, the `NT`, `NTIED` and `NTL`
-//! interest calculation bases, the scaling multipliers `NSC`/`ISC`, the
-//! fee accrual `Feac` (`FEB` `A` and `N`, carried `FEAC`),
-//! progressed contracts (`IED` < `SD`, starting from the states at `t0`),
-//! the LAM redemption machinery (`PRNXT` constant, capped at the remaining
-//! notional), the NAM net-redemption machinery, the `prepaymentEffect`
-//! readings of SI-014 and the ANN annuity amount function over the
-//! reference `PRF` fixing series.
-//!
-//! Not covered: observed analysis dates (`AD`) and
-//! credit events (`CE`, SI-015), LAM/NAM maturity inference and the LAM
-//! `PRNXT` default (the maturity and redemption attributes are required),
-//! NAM without `PRNXT`, the ANN amortization date horizon `AD` (the maturity
-//! attribute is required and dimensions the annuity), zero-coupon terms
-//! (`IPNR` absent; the corpus always carries a rate), `fixingDays`, and
-//! settlement currency conversion.
-//!
-//! ## Spec readings where the text required interpretation
-//!
-//! - The section 3.1 stub rule ("else `t_n` is removed from the schedule")
-//!   is applied to the last cyclic roll, with the schedule end `T` always
-//!   terminating the schedule; removing the terminal date itself would end
-//!   the contract before `MD`. This is the reading the official testbeds
-//!   pin (lam09 long stub, lam19 short stub).
-//! - The RR schedule terminates at maturity. The terminal schedule element
-//!   is the maturity date itself; neither the reference implementation nor
-//!   the official testbeds emit an `RR` event at maturity, so the terminal
-//!   element is not part of the RR event series.
-//! - The `MD` payoff of `docs/actus.md` section 7.1 prints
-//!   `Nsc - N + Isc Ipac + Feac`; the LaTeX techspec (authoritative for
-//!   formula shape) reads `Nsc Nt + Isc Ipac + Feac` over the signed
-//!   notional state, which is what both the engine and the testbeds
-//!   implement and what this oracle implements.
-//! - The section 3.4 calculation-time rule is applied uniformly: `SC*`
-//!   conventions calculate on the shifted date, `CS*` conventions on the
-//!   unshifted date, for every event kind including `IPCI` (techspec
-//!   section "Business Day Shift Convention": "calculation of the event
-//!   happens after the shift"). The engine implements the same rule for
-//!   every series; its initial differential run calculated intermediate
-//!   `IPCI` transitions on the unshifted date under `SC*` and lost the
-//!   `IP`/`IPCI` schedule deduplication with it, an engine defect fixed
-//!   against section 3.4 rather than tolerated here.
-//! - The `IPCI` series terminates at `IPCED` alone when `IPCED` precedes
-//!   the interest anchor, the reading the official testbeds pin (lam22,
-//!   nam19, ann14 capitalize at `IPCED` alone).
-//! - Events emitted before the initial exchange date mutate the state but
-//!   are not reported (ann09: the 2012-12-31 fixing applies to the state
-//!   and stays out of the event stream); the v1 oracle reported from the
-//!   status date instead, which diverged from the engine only for
-//!   schedule elements whose preceding business day shift moved the
-//!   emission before the initial exchange.
-//! - The effective same-timestamp order places the ANN principal fixing
-//!   `PRF` after the same-timestamp rate reset (ann15, ann16: the fixing
-//!   recalculates `PRNXT` from the rate the reset has just set),
-//!   deviating from the v1.4 dictionary sequence 5 of `PRF`; every other
-//!   kind orders by its dictionary sequence.
-//! - The `RR` rate update applies `min`/`max` clamps (`RRLF`/`RRLC`/
-//!   `RRPF`/`RRPC`) that the v1.4 dictionary does not model as terms; with
-//!   the clamps absent the update degenerates to the observed rate times
-//!   `RRMLT` plus `RRSP`, matching the engine.
-//! - The LAM `PR` row keeps `PRNXT` constant and caps the next payment at
-//!   the remaining notional magnitude once the notional is exhausted
-//!   (lam25 pays a zero redemption after full redemption, lam26 keeps the
-//!   unscaled payment while notional remains). The reported `PRNXT` state
-//!   is the unsigned attribute form the LAM engine carries; NAM and ANN
-//!   report the role-signed dictionary state.
-//! - The NAM `PR` row nets the accrued interest: `NT+ = NT- - (PRNXT- -
-//!   IPAC+)`, never recalculates the payment (nam17's negative redemptions
-//!   are legitimate) and caps the redemption at the remaining notional
-//!   (ann13; no NAM fixture is affected).
-//! - The techspec NAM/ANN `IP` schedule row builds the series as
-//!   `(u, v)` with `v = S(PRANX, PRCL, MD)`; the official fixtures pin a
-//!   different machinery: nam19 emits no `IP` events during the
-//!   capitalization phase and `ann01` pays interest exactly at the
-//!   redemption dates plus maturity. This oracle implements the
-//!   fixture-pinned machinery (the `IP` series runs from the interest
-//!   anchor to maturity with the IPCI calculation dates removed), which
-//!   the engine implements equally. Where that machinery places IPCI
-//!   calculation dates on redemption dates (the corpus NAM shape,
-//!   `IPANX = PRANX` with `IPCED` two cycles past the anchor — a shape no
-//!   official fixture exercises), the `PR` netting of `IPAC` and the
-//!   `IPCI` capitalization of the same accrual both apply; the strict
-//!   `(u, v)` row would instead pay an `IP` event at every redemption
-//!   date and leave `IPCI` a no-op there. The ambiguity is unpinned by
-//!   the testbeds and documented on both sides; the engine keeps the
-//!   fixture-pinned machinery.
-//! - The ANN annuity amount (techspec section "Annuity Amount Function")
-//!   is implemented from the spec formula
-//!   `A = (n + a) x prod g_i / (1 + sum_i prod_{j>=i} g_j)` over the
-//!   remaining redemption schedule `u_1..u_m` with `g_i = 1 + r x Y(u_i,
-//!   u_i+1)`; the algebraically equivalent form
-//!   `A = (n + a) / (1 + sum_{k=1..m-1} 1/G_k)` with
-//!   `G_k = prod_{j=1..k} g_j` is what the reference implementation
-//!   computes and what this oracle implements. The fixture-pinned
-//!   refinements: the numerator scale is `|NT + IPAC + grown|` where
-//!   `grown` accrues the live state to the next redemption time (the
-//!   same-date `IP` pays the interest portion separately), the rate is the
-//!   one in effect at the fixing time (future resets are not
-//!   anticipated), a fixing before `IED` resolves the annuity from the
-//!   attribute values without growth (ann09), and fixings exist only when
-//!   the `PRNXT` attribute is absent (one the day before the first
-//!   redemption emission, ann23, and one per rate reset date, ann15 —
-//!   evaluated after the reset by the dictionary sequence). With the
-//!   attribute present the payment stays constant (every recalculation
-//!   fixture is `PRNXT`-less).
-//! - Scaling (SI-016): every type starts from the `SCNT`/`SCIP` multipliers
-//!   (default 1) and the `SC` row re-fixes them to `O(SCMO, t) / SCCDD`, the
-//!   ratio form the official lam25/lam26 fixtures pin; the techspec spells
-//!   the update `(O - SCIED) / SCIED` with states starting from an index
-//!   level. `PR` and `MD` payoffs carry `Nsc`, `IP` and `MD` carry `Isc`; the
-//!   NAM/ANN notional falls by the unscaled net redemption (`STF_PR_NAM`).
-//! - The `PR`, `SC` and `IPCB` series drop the element calculated at the
-//!   maturity, which `MD` calculates, including a roll an `SC*` shift moves
-//!   onto the maturity (SI-017).
-//! - Progressed contracts (SI-018) start from the terms as at `t0`: `Nt =
-//!   sgn NT`, `Ipnr = IPNR`, `Ipcb` as at `IED`, `Ipac` the carried value or
-//!   the accrual on `Ipcb` since the last `IP` calculation time before `t0`;
-//!   every slot calculated before `t0` is history and is skipped, `IED`
-//!   included.
-//! - `PRD`/`TD` follow the PAM rows with the literal role sign (SI-001):
-//!   `PRD` pays `-sgn (PPRD + Ipac)` and keeps the accrual in `Ipac`; `TD`
-//!   pays `sgn (PTD + Ipac)` and zeroes `Nt`, `Ipac` and `Ipcb` but keeps
-//!   `Ipnr` (pam12, pam20). Events before the purchase, and at the purchase
-//!   date before `PRD` in the sequence, apply but are not reported (lam02);
-//!   nothing after `TD` is reported.
-//! - Observed prepayments (SI-012 to SI-014): a `PP` pays `sgn` times the
-//!   observed amount capped at the outstanding notional, accrues first and
-//!   re-fixes `Ipcb` unless the base is `NTL`; none is replayed under
-//!   `PPEF = N`. Each brings a `PY` before it (sequence 6 before 7) unless
-//!   the penalty type is absent or `N`: `A` pays `sgn PYRT`, `R` pays
-//!   `Y(Sd, t) Nt PYRT` and `I` pays `Y(Sd, t) Nt max(0, Ipnr -
-//!   O(RRMO, t))`, the signed notional carrying the role. Under `PPEF = A`
-//!   LAM and NAM scale `Prnxt` by `|Nt+| / |Nt-|` and ANN re-dimensions the
-//!   annuity over the remaining schedule.
-//! - Fees (SI-021): the `FP` series is `S(FEANX, FECL, MD)` (anchor
-//!   `IED + FECL` without `FEANX`, `(FEANX, MD)` without `FECL`), kept at
-//!   maturity, undefined for `FER` absent or zero. Every transition after
-//!   `IED` accrues `Feac` on the states before it: `FEB = N` (or absent)
-//!   adds `Y(Sd, t) Nt FER` on the notional whatever the interest base;
-//!   `FEB = A` sets `Y(t^FP-, t) / Y(t^FP-, t^FP+) sgn FER`, reading the
-//!   techspec's `t0` in the `t^FP-`/`t^FP+` lines as `t`, with `t^FP-` the
-//!   last `FP` applied (else `IED`) and `Feac` kept when no `FP` follows.
-//!   `FP` pays `sgn FER` or the accrued `Feac` and resets it; `MD` adds
-//!   `Feac`, `TD` zeroes it, `PRD` leaves it out of the price. `Feac(t0)`
-//!   is the role-signed `FEAC` when carried, else for a progressed
-//!   contract the accrual since the last `FP` before `t0` (else `IED`).
-//! - The interest calculation base (SI-020): `NT` follows the notional;
-//!   `NTIED` starts at `sgn IPCBA` and follows `PR` and `PP` but not
-//!   `IPCI`; `NTL` starts at `sgn IPCBA` and changes only at the `IPCB`
-//!   fixings (`Ipcb+ = Nt-`). The ANN annuity grows the accrual on the
-//!   notional whatever the base.
+//! Spec readings (docs/spec-interpretations.md), implemented independently
+//! of the engine: SI-001, SI-011 to SI-014, SI-016 to SI-025 and SI-027
+//! to SI-029.
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Weekday};
 use rust_decimal::Decimal;
@@ -250,7 +49,7 @@ const YEAR_ONE: i128 = 1_000_000_000_000_000_000;
 /// One oracle event: dictionary event type, emission time, payoff and the
 /// post-event `NT`/`IPNR`/`IPAC`/`PRNXT` states, all numerics in their fixed
 /// point scales. The returned stream is ordered by (event time, effective
-/// sequence rank — see [`sequence_rank`]) per the techspec section "Event
+/// sequence rank, see `sequence_rank`) per the techspec section "Event
 /// Sequence"; state transitions themselves are applied in schedule
 /// calculation order, so a reported event's post-event state can reflect
 /// transitions of same-window events that sort after it by emission time.

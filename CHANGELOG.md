@@ -183,8 +183,26 @@ Everything since the crates were imported from `onboarding-os`.
   `// INVARIANT:` comment, and `tests/invariant_comments.rs` keeps it that
   way. `actus_web::serve` returns an error instead of panicking when the
   built assets are missing.
+- Module docs are short (purpose, techspec section, invariants, links) and
+  carry no change history (#21). The spec readings they held moved to
+  `docs/spec-interpretations.md`: new entries SI-022 to SI-029 (schedules,
+  business day shifts, same-timestamp order, reporting windows, maturity
+  inference, the amortizer `PR` rows, the `IP` series next to `IPCI`, the
+  ANN annuity) and SI-034 to SI-036 (CLM, CEC, SWAPS), and additions to
+  SI-003, SI-006 to SI-011 and SI-017. The oracle's error bound, its scope
+  and the corpus coverage moved to `docs/differential-testing.md`, and the
+  WASM JSON shapes to the functions they describe. The NAM and SWPPV module
+  docs no longer describe superseded behaviour (an uncapped NAM redemption,
+  a synthetic two-PAM SWPPV degenerate mode).
 
 ### Fixed
+
+- Three engine defects found by the first differential run (#10):
+  intermediate `IPCI` transitions under `SC*` conventions calculated on the
+  unshifted date, which also broke the `IP`/`IPCI` deduplication; a shifted
+  `IPCI` double-counted the accrued interest; and PAM, LAM and NAM reported
+  schedule elements shifted before `IED`, which ANN already hid (SI-023,
+  SI-025).
 
 - ACTUS Explorer default terms validate and evaluate for all 18 engine
   types (#42). LAX, UMP, STK, COM, FXOUT, SWPPV, CAPFL, OPTNS, FUTUR and

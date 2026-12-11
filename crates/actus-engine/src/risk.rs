@@ -109,7 +109,7 @@ pub trait RiskFactorProvider {
     /// reports events for (a testbed case's `to`). Open schedules, which
     /// have no maturity or termination to end them (STK dividends, UMP
     /// interest), roll up to and including it. Without one they roll to
-    /// [`crate::common::open_schedule_end`]'s cap. The default environment
+    /// `common::open_schedule_end`'s cap. The default environment
     /// sets none.
     fn analysis_horizon(&self) -> Option<NaiveDateTime> {
         None

@@ -1,40 +1,26 @@
 //! SWPPV: Plain Vanilla Interest Rate Swap (paper §7.12, sections 4
 //! "Contract Composition" and 6 "Child Contract Observer").
 //!
-//! A plain vanilla swap exchanges fixed against floating interest on a
-//! common notional over a common schedule. Two construction modes are
-//! supported:
+//! A plain vanilla swap exchanges fixed against floating interest on a common
+//! notional over a common schedule. Two construction modes:
 //!
-//! - **Composed mode** (`contractStructure` set, paper §4): the legs are the
-//!   `CTST^FirstLeg_Contract` (fixed) and `CTST^SecondLeg_Contract`
-//!   (floating) references, evaluated through the child contract observer
-//!   `U_ev` — each leg's event stream is produced by the leg's own contract
-//!   engine with the parent's contract role propagated into the child
-//!   evaluation (techspec Example 14), mirroring the SWAPS composition
-//!   machinery.
-//! - **Degenerate mode** (no `contractStructure`): a built-in two-leg
-//!   construction directly from the parent terms. Both legs are synthetic
-//!   PAM contracts on the parent's `IED`/`MD`/`NT`/`IPANX`/`IPCL` schedule;
-//!   the fixed leg carries `IPNR`, the floating leg resets per the parent
-//!   rate-reset schedule (`RRANX`/`RRCL`) — or, when the parent sets
-//!   `RRMO` without a reset schedule, once per interest period — observed
-//!   through `obs(rf, RRMO, t)` scaled by `RRMLT`/`RRSP`.
+//! - **Composed mode** (`contractStructure` set): the fixed `FIL` and floating
+//!   `SEL` legs run through their own engines under the roles the parent role
+//!   assigns, as in SWAPS, and congruent leg events always merge into one net
+//!   event (net settlement). The net `IP` is
+//!   `R(CNTRL) x NT x (IPNR_fixed - IPNR_float) x Y`, and congruent `IED`/`MD`
+//!   legs net to zero for equal notionals.
+//! - **Degenerate mode** (no `contractStructure`): the swap's own state
+//!   machine on the parent terms, emitting `IPFX`/`IPFL` under
+//!   `deliverySettlement = D` and one net `IP` otherwise.
 //!
-//! **Net settlement** (paper §7.12 "IP Payoff: Net settlement of fixed vs
-//! floating accrued interest"): unlike SWAPS in cash-settlement mode, SWPPV
-//! always merges congruent events — leg events sharing time and event type
-//! collapse into one net event summing the payoffs and notionals. Because a
-//! plain vanilla swap exchanges no principal, congruent `IED`/`MD` legs net
-//! to zero for equal leg notionals (the no-principal-exchange invariant the
-//! tests assert); the net `IP` payoff is
-//! `R(CNTRL) x NT x (IPNR_fixed - IPNR_float) x Y` per period.
+//! Parent role (dictionary Table 1): `RFL`/`RF` (and an unset role) carry
+//! `+1`, `PFL`/`PF` carry `-1`. The swap holds no accrued state of its own in
+//! composed mode; merged events report the parent's interest states.
 //!
-//! Parent role (dictionary Table 1): `RFL` (receive first/fixed leg, and an
-//! unset role) carries `+1` and evaluates the first leg as `RPA` / second
-//! leg as `RPL`; `PFL` (pay first leg) carries `-1` and flips the
-//! assignment. Merged post-event states report the parent's own
-//! interest-bearing states (the parent swap carries no accrued state of its
-//! own, mirroring the SWAPS single-settlement behaviour).
+//! Spec readings (docs/spec-interpretations.md): the degenerate mode, `TD` and
+//! the `IPFX`/`IPFL` extensions SI-005, SI-009; the composed mode and leg
+//! roles SI-036; role sign SI-003.
 
 use rust_decimal::Decimal;
 

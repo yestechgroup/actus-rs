@@ -1,61 +1,34 @@
 //! Property-based invariants of the ACTUS engine (Layer 4).
 //!
-//! These are IMPLEMENTATION INVARIANTS, explicitly NOT conformance tests: the
-//! official testbeds (run by `crates/actus-conformance`) pin the engine to the
-//! upstream Java reference on fixed inputs, while the properties here assert
-//! facts that must hold for whole generated families of contracts, including
+//! These are implementation invariants, not conformance tests: the official
+//! testbeds pin the engine to the reference on fixed inputs, while these
+//! properties must hold for whole generated families of contracts, including
 //! inputs no testbed exercises. A property failure is an engine defect even
-//! when every conformance case passes, and a conformance regression cannot be
-//! excused by these tests passing.
+//! when every conformance case passes.
 //!
-//! Properties:
+//! Properties (the test docs give the reasoning):
 //!
-//! - `principal_is_conserved`: for fully amortized PAM/LAM/NAM/ANN with no
-//!   scaling, rate resets, capitalization or lifecycle dates, the sum of all
-//!   `PR` payoffs plus the `MD` payoff equals the initial notional (relative
-//!   tolerance 1e-6). The identity is the principal ledger in payoff form:
-//!   every `PR` decreases `NT` by exactly its payoff and `MD` redeems the
-//!   remainder, so the sum telescopes to the post-`IED` notional; it is
-//!   exact modulo `Decimal` division drift because the same-timestamp `IP`
-//!   (dictionary sequence 8) pays the period accrual before `MD`
-//!   (sequence 19), leaving the `MD` payoff pure principal.
+//! - `principal_is_conserved`: for fully amortized PAM/LAM/NAM/ANN without
+//!   scaling, resets, capitalization or lifecycle dates, the `PR` payoffs
+//!   plus the `MD` payoff equal the initial notional (relative 1e-6);
 //! - `outstanding_principal_stays_non_negative`: post-event `NT` never
-//!   crosses zero in the wrong direction; only `PR` changes `NT` between
-//!   `IED` and `MD`, and redemptions never grow the outstanding principal.
-//!   For NAM the generator floors `PRNXT` at 6% of notional, above the
-//!   maximum per-period interest (rate <= 0.2 times the largest quarterly
-//!   year fraction 92/360 gives <= 5.11%): the engine legitimately realizes
-//!   negative amortization when the period payment does not cover the period
-//!   interest (nam17), which violates this property by design, not by
-//!   defect. The redemption cap (`pof/stf PR NAM` resolved against
-//!   ann13/lam25) floors `NT` at exactly zero once the notional is
-//!   exhausted.
+//!   crosses zero in the wrong direction;
 //! - `maturity_zeroes_the_outstanding_principal`: the `MD` post-state has
-//!   `NT == 0` and `IPAC == 0` exactly and status `Matured`.
-//! - `event_schedule_is_monotonic`: raw schedule facts on the generated
-//!   terms (`IED <= MD`, cycle anchors within `[IED, MD]`) and the evaluated
-//!   event times non-decreasing, opening with `IED` and closing with `MD`.
-//! - `evaluation_is_deterministic`: two evaluations of the same terms
-//!   produce identical event vectors (`Decimal` exact equality).
+//!   `NT == 0`, `IPAC == 0` and status `Matured`;
+//! - `event_schedule_is_monotonic`: `IED <= MD`, anchors within `[IED, MD]`,
+//!   event times non-decreasing from `IED` to `MD`;
+//! - `evaluation_is_deterministic`: two evaluations are identical;
 //! - `pam_interest_payment_zeroes_accrued_interest`: every `IP` post-state
-//!   carries `IPAC == 0` exactly (state-transition consistency: the `IP`
-//!   transition pays and resets the accrual in one step).
-//! - `annuity_amount_matches_the_equal_period_closed_form`: the pure
-//!   [`actus_engine::ann::annuity_amount`] function matches the closed-form
-//!   equal-period annuity `A = NT x i / (1 - (1 + i)^-m)` with
-//!   `i = r x Y` per period (relative tolerance 1e-9). The closed form
-//!   requires equal period day counts, so the property uses synthetic
-//!   30-day periods under `A365`; unequal day counts (calendar months)
-//!   break the closed form and are not exercised here.
-//! - `shifted_capitalization_dates_remove_the_interest_payment`: a pinned
-//!   regression for the one defect the randomized differential corpus has
-//!   exposed so far (structural, deterministic — not generated).
+//!   has `IPAC == 0`;
+//! - `annuity_amount_matches_the_equal_period_closed_form`:
+//!   [`actus_engine::ann::annuity_amount`] against the closed form
+//!   (relative 1e-9);
+//! - `shifted_capitalization_dates_remove_the_interest_payment`: a pinned,
+//!   non-generated regression.
 //!
-//! Case reduction: every property draws bounded integers and flags and maps
-//! them through [`amortizing_case`], a pure constructor of valid
-//! `ContractTerms`, so shrinking walks the same valid region of the input
-//! space. No `prop_assume` filters are used: the generator's whole space is
-//! admissible by construction, because over-filtering hides bugs.
+//! Every property maps bounded integers and flags through [`amortizing_case`],
+//! a pure constructor of valid terms, so shrinking stays in the valid region;
+//! no `prop_assume` filters are used, because over-filtering hides bugs.
 
 use chrono::{Duration, Months, NaiveDate, NaiveDateTime};
 use proptest::prelude::*;
@@ -238,6 +211,12 @@ fn within_relative(actual: Decimal, expected: Decimal, relative: Decimal) -> boo
 proptest! {
     #![proptest_config(property_config())]
 
+    /// The principal ledger in payoff form: every `PR` decreases `NT` by
+    /// exactly its payoff and `MD` redeems the remainder, so the sum
+    /// telescopes to the post-`IED` notional. It is exact modulo `Decimal`
+    /// division drift because the same-timestamp `IP` (sequence 8) pays the
+    /// period accrual before `MD` (sequence 19), leaving the `MD` payoff pure
+    /// principal.
     #[test]
     fn principal_is_conserved(
         input in amortizing_strategy(),
@@ -264,6 +243,12 @@ proptest! {
         );
     }
 
+    /// Only `PR` changes `NT` between `IED` and `MD`. For NAM the generator
+    /// floors `PRNXT` at 6% of the notional, above the largest per-period
+    /// interest (rate <= 0.2 times the quarterly year fraction 92/360 gives
+    /// <= 5.11%): a payment below the period interest is legitimate negative
+    /// amortization (nam17), not a defect. The redemption cap (SI-027)
+    /// floors `NT` at exactly zero once the notional is exhausted.
     #[test]
     fn outstanding_principal_stays_non_negative(
         input in amortizing_strategy(),
@@ -381,6 +366,9 @@ proptest! {
         }
     }
 
+    /// The closed form `A = NT x i / (1 - (1 + i)^-m)` with `i = r x Y`
+    /// requires equal period day counts, so the property uses synthetic
+    /// 30-day periods under `A365`; calendar months break the closed form.
     #[test]
     fn annuity_amount_matches_the_equal_period_closed_form(
         notional_raw in 0u32..100_000,
@@ -430,16 +418,11 @@ fn datetime(year: i32, month: u32, day: u32) -> NaiveDateTime {
         .expect("midnight")
 }
 
-/// Regression test for the `SC*` `IPCI`/`IP` schedule defect the randomized
-/// differential corpus exposed (`crates/actus-conformance`,
-/// `tests/differential.rs`): the `IP` series deduplicated against the
-/// capitalization dates using shifted emission dates while the `IPCI`
-/// series carried unshifted calculation times, so a business-day-shifted
-/// capitalization date left a duplicate `IP` event in the schedule (which
-/// paid the period accrual out) and the `IPCI` at `IPCED` capitalized only
-/// the two-day tail. Per `docs/actus.md` section 3.4 ("calculation of the
-/// event happens after the shift") both series now calculate on the shifted
-/// date and deduplicate on the unshifted schedule dates.
+/// A business-day-shifted capitalization date removes the `IP` event at
+/// that date, and the `IPCI` at `IPCED` capitalizes the whole period
+/// accrual: under `SC*` both series calculate on the shifted date and
+/// deduplicate on the unshifted schedule dates (SI-023). Regression test
+/// for a defect the differential corpus exposed.
 #[test]
 fn shifted_capitalization_dates_remove_the_interest_payment() {
     let mut terms = ContractTerms::new(ContractType::Pam);

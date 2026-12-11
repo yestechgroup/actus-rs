@@ -4,98 +4,23 @@
 //! (PAM, LAM, NAM, ANN) plus the risk factor observation series a floating
 //! rate contract needs, from a single `u64` seed. Generation is fully
 //! in-memory and deterministic (splitmix64, no external RNG dependency): the
-//! same seed always produces the same case list, which the regression test
-//! pins as a hash so accidental corpus drift is caught.
+//! same seed always produces the same case list, which the gates pin as a
+//! hash so accidental corpus drift is caught.
 //!
-//! ## Coverage (per the differential plan)
+//! - [`generate`]: the 2048-case base corpus, 512 per type, over fixed and
+//!   floating rates, capitalization, both roles, both end-of-month
+//!   conventions, the `NC`/`MF` calendars with every shift convention, the
+//!   `A365`/`A360`/`30E360` day counts, both last stubs, `PDIED` and a
+//!   carried `IPAC`.
+//! - [`generate_feature`]: one slice of [`FEATURE_CASES`] cases per
+//!   [`Feature`], each on its own seeded stream and pinned by its own hash, so
+//!   the base corpus and its hash never change when a slice is added.
 //!
-//! - fixed and floating rates (`RR` market observations with multiplier and
-//!   spread, plus `RRNXT` fixed resets);
-//! - with and without capitalization (`IPCED` on PAM and NAM);
-//! - `RPA` and `RPL` contract roles;
-//! - `EOM` and `SD` end-of-month conventions (techspec section "End Of Month
-//!   Shift Convention");
-//! - `NC` and `MF` calendars with the shift/calculate business day
-//!   conventions (`NOS`, `SCF`, `SCMF`, `CSF`, `CSMF`, `SCP`, `SCMP`);
-//! - day counts `A365`, `A360`, `30E360`;
-//! - long (`0`) and short (`1`) last stubs on all cycles;
-//! - `PDIED` premium/discount and carried `IPAC` on a subset of cases.
-//!
-//! ## Feature slices (v0.3)
-//!
-//! The v1 exclusions are closed by [`generate_feature`]: one slice of
-//! [`FEATURE_CASES`] cases per [`Feature`], each on its own seeded stream
-//! (the corpus seed mixed with a per-feature salt) and pinned by its own
-//! hash in `tests/differential_features.rs`, so the 2048-case corpus of
-//! [`generate`] and its pinned hash are unchanged. Every slice case starts
-//! from the regular builders and then receives the feature:
-//!
-//! - [`Feature::Scaling`]: `SCEF` (`I00`, `0N0`, `IN0`, and `000` on a
-//!   fifth), `SCANX`/`SCCL` monthly to half-yearly, `SCMO`, `SCCDD` near 100,
-//!   carried `SCNT`/`SCIP` on 40 percent each, and an index random walk on
-//!   the 30-day observation grid (PAM, LAM, NAM, ANN);
-//! - [`Feature::Prepayment`]: one to three observed prepayments of 5 to 30
-//!   percent of the notional (120 percent on one in twenty, to exercise the
-//!   cap), `PPEF` `N`/`A`/`M`/absent and `PYTP` `N`/`A`/`R`/`I`/absent with
-//!   `PYRT`; the rate differential penalty observes the rate series, which a
-//!   fixed rate case then carries without a reset cycle (PAM, LAM, NAM,
-//!   ANN);
-//! - [`Feature::PurchaseTermination`]: `PRD`/`PPRD` alone, `TD`/`PTD`
-//!   alone, or both, at a random day or (30 percent) on an interest schedule
-//!   date (PAM, LAM, NAM, ANN);
-//! - [`Feature::Progressed`]: the status date inside the contract life
-//!   (`IED` < `SD`), with a carried `IPAC` on half the cases (PAM, LAM, NAM,
-//!   ANN);
-//! - [`Feature::DayCount`]: `AA`, `30E360ISDA` and `28E336` (PAM, LAM, NAM,
-//!   ANN);
-//! - [`Feature::InterestCalculationBase`]: `NT`, `NTIED` and `NTL`, with
-//!   `IPCBA` on three quarters of the non-`NT` cases and the `NTL`
-//!   `IPCBANX`/`IPCBCL` fixing cycle (LAM, NAM, ANN; PAM has no base);
-//! - [`Feature::Fees`]: `FEB` `N`/`A`/absent with `FER` (zero on one case
-//!   in sixteen), the `FP` schedule as `FECL` alone, `FEANX` with `FECL`,
-//!   `FEANX` alone or neither, a carried `FEAC` on 30 percent, mixed with
-//!   progressed, purchased/terminated and (amortizers) `IPCB` cases (PAM,
-//!   LAM, NAM, ANN; SI-021).
-//!
-//! ## Exclusions (remaining, deliberate and documented)
-//!
-//! - zero-coupon terms (`IPNR` absent): every builder draws a rate, and the
-//!   oracle's interest and reset series assume one;
-//! - `fixingDays`: the engines do not read the attribute (resets observe at
-//!   the reset date), so there is no behaviour to compare;
-//! - scheduled optionality (`OPANX`/`OPCL`) and observed analysis dates and
-//!   credit events (`AD`, `CE`): prepayments enter as observed events only,
-//!   as the engines replay them (SI-012); `AD` and `CE` are pinned by the
-//!   engine tests and the ad0 testbed instead;
-//! - LAM/NAM maturity inference, the LAM `PRNXT` default, NAM without
-//!   `PRNXT` and the ANN amortization date `AD`: the builders always carry
-//!   the maturity and the redemption attributes.
-//!
-//! PAM capitalization cases anchor the interest schedule on a day of month
-//! at most 28 (never February 28/29), so `IPCED` is an exact unclamped roll
-//! of the interest cycle under either end-of-month convention; this keeps
-//! the two readings of the techspec IP-schedule anchor (section 7.1 builds
-//! the IP series from `IPED`-anchored rolls, the engine anchors on `IPANX`
-//! and removes the IPCI calculation dates) exactly equivalent.
-//!
-//! LAM/NAM/ANN cases are generated valid (attribute shape mirrors the
-//! vendored testbeds). ANN cases carry the `PRNXT` attribute on roughly 60
-//! percent of the slice (a constant payment, the ann01-style shape) and omit
-//! it on the rest (the ann09/ann15-style shape), so the oracle v2 gate
-//! exercises the techspec annuity amount function through the reference `PRF`
-//! fixing series on the `PRNXT`-less share. No other mix change was needed:
-//! the amortization date balloon horizon (`AD`) stays out of the corpus
-//! because the annuity function is fully testable dimensioned to the
-//! maturity attribute, and the `AD` balloon path remains covered by the
-//! official ann12 fixture.
-//!
-//! The NAM shape places the capitalization dates on redemption dates
-//! (`IPANX = PRANX`, `IPCED` two cycles past the anchor) — a contract shape
-//! no official fixture exercises. The v2 differential gate covers it; the
-//! spec ambiguity it exposes (whether an `IP` event fires next to the
-//! redemption at a capitalization date) is resolved through the
-//! fixture-pinned replacement machinery and documented in the oracle module
-//! docs and the engine's LAM/NAM/ANN reading notes.
+//! Exclusions (zero-coupon terms, `fixingDays`, scheduled optionality, `AD`
+//! and `CE`, maturity inference and the ANN amortization date) and the shapes
+//! chosen to keep the comparison exact are listed in
+//! `docs/differential-testing.md`; the spec readings they touch are SI-012,
+//! SI-026, SI-028 and SI-029 in `docs/spec-interpretations.md`.
 
 use std::fmt;
 
@@ -138,8 +63,9 @@ pub struct CorpusCase {
 
 /// FNV-1a 64 hash over the serialized corpus (id, terms, risk factors).
 ///
-/// The pinned value in [`corpus_is_byte_stable_for_the_pinned_seed`] makes
-/// any change to generation logic or corpus composition visible in review.
+/// The pinned value in the `corpus_is_byte_stable_for_the_pinned_seed`
+/// test makes any change to generation logic or corpus composition visible
+/// in review.
 #[must_use]
 pub fn corpus_hash(cases: &[CorpusCase]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -237,23 +163,39 @@ pub const FEATURE_CASES: usize = 384;
 /// [`generate`] stays byte-identical.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Feature {
-    /// `SC` scaling: `SCEF`, `SCANX`/`SCCL`, `SCMO`, `SCCDD` and the
-    /// initial `SCNT`/`SCIP` multipliers, with an observed index series.
+    /// `SC` scaling: `SCEF` (`I00`, `0N0`, `IN0`, and `000` on a fifth),
+    /// `SCANX`/`SCCL` monthly to half-yearly, `SCMO`, `SCCDD` near 100,
+    /// carried `SCNT`/`SCIP` on 40 percent each, and an index random walk
+    /// on the 30-day observation grid (PAM, LAM, NAM, ANN; SI-016).
     Scaling,
-    /// Observed prepayments `PP` with `PPEF` `N`/`A`/`M`/absent and the
-    /// penalties `PY` of type `N`/`A`/`R`/`I`/absent.
+    /// Observed prepayments `PP`: one to three of 5 to 30 percent of the
+    /// notional (120 percent on one in twenty, to exercise the cap), with
+    /// `PPEF` `N`/`A`/`M`/absent and the penalties `PY` of type
+    /// `N`/`A`/`R`/`I`/absent with `PYRT`. The rate differential penalty
+    /// observes the rate series, which a fixed rate case then carries
+    /// without a reset cycle (PAM, LAM, NAM, ANN; SI-012 to SI-014).
     Prepayment,
-    /// Purchase `PRD`/`PPRD` and termination `TD`/`PTD`, alone and paired.
+    /// Purchase `PRD`/`PPRD` alone, termination `TD`/`PTD` alone, or both,
+    /// at a random day or (30 percent) on an interest schedule date (PAM,
+    /// LAM, NAM, ANN; SI-001, SI-025).
     PurchaseTermination,
-    /// Progressed contracts: the status date after the initial exchange.
+    /// Progressed contracts: the status date inside the contract life
+    /// (`IED` < `SD`), with a carried `IPAC` on half the cases (PAM, LAM,
+    /// NAM, ANN; SI-018).
     Progressed,
-    /// The `AA`, `30E360ISDA` and `28E336` day count conventions.
+    /// The `AA`, `30E360ISDA` and `28E336` day count conventions (PAM, LAM,
+    /// NAM, ANN; SI-019).
     DayCount,
-    /// The `NT`, `NTIED` and `NTL` interest calculation bases (`IPCBA`,
-    /// `IPCBANX`/`IPCBCL`); LAM, NAM and ANN only.
+    /// The `NT`, `NTIED` and `NTL` interest calculation bases, with `IPCBA`
+    /// on three quarters of the non-`NT` cases and the `NTL`
+    /// `IPCBANX`/`IPCBCL` fixing cycle; LAM, NAM and ANN only, PAM has no
+    /// base (SI-020).
     InterestCalculationBase,
-    /// Fees: the `FP` series (`FEANX`/`FECL`), the `Feac` accrual with
-    /// `FEB` `A`/`N`/absent, `FER` and a carried `FEAC` (SI-021).
+    /// Fees: `FEB` `N`/`A`/absent with `FER` (zero on one case in sixteen),
+    /// the `FP` schedule as `FECL` alone, `FEANX` with `FECL`, `FEANX`
+    /// alone or neither, a carried `FEAC` on 30 percent, mixed with
+    /// progressed, purchased or terminated and (amortizers) `IPCB` cases
+    /// (PAM, LAM, NAM, ANN; SI-021).
     Fees,
 }
 

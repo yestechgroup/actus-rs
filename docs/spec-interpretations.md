@@ -155,6 +155,9 @@ SWAPS and SWPPV still accept only their leg roles `RFL`/`PFL`.
   and `BUY`/`SEL` only where the old mappings already agreed.
 - *Unset role.* +1 keeps every testbed that omits the role (for example the
   SWAPS legs) unchanged.
+- *Orientation.* With `Nt = sgn · NT`, the PAM `IED` payoff is
+  `−sgn · (NT + PDIED)` and the `IP` payoff `Ipac + Y · Ipnr · Nt`: a lender
+  (`RPA`) pays out the principal and receives the interest (pam01, pam03).
 
 ---
 
@@ -280,6 +283,17 @@ reading.
   elements, reaches zero. The last segment rolls its cycle
   `ceil(remaining / ARPRNXT)` times, as the LAM inference does. This
   matches every expected maturity in lax04 to lax18.
+- Segment defaults. `ARPRNXT[i]` falls back to `PRNXT`, then to the LAM
+  default (the notional over the schedule elements, SI-026), and
+  `ARINCDEC[i]` defaults to `DEC`. A `DEC` element redeems like a LAM `PR`:
+  capped at the remaining notional (SI-027), paying `sgn · Nsc · redemption`.
+- The `IP` series runs on the array interest schedule (`ARIPANX`/`ARIPCL`)
+  when present; else on the scalar `IPANX`/`IPCL` schedule with the `IPCI`
+  series as in LAM; else on the principal schedule dates plus the maturity
+  (the paper §7.4 alignment of interest with redemption). Without an array
+  rate schedule, the `RR` series is the scalar one with LAM's `RRF`
+  (SI-022). Everything else (`IED`, `MD`, `IPCB`, `SC`, `PRD`/`TD`, the
+  same-timestamp order, progressed contracts) is LAM's.
 - Not settled: when the cycle array is shorter than the anchor array, the
   techspec reuses the first cycle and `schedule::array_series` reuses the
   last. No testbed case has a shorter cycle array, so the engine keeps
@@ -341,6 +355,17 @@ partly agrees with the testbeds:
   past the status date (`common::OPEN_SCHEDULE_CAP_MONTHS`). With a
   termination date it stops strictly before `TD`, as before.
 - Each dividend date is shifted by the business day convention and calendar.
+  Without `DVCL` only the anchor pays. The ex-dividend date `DVEX` is not
+  read: dividends are attributed to their schedule dates.
+- **Entry.** The purchase price settles at `purchaseDate`, or at
+  `initialExchangeDate` when that is set and coincides. When both are set
+  and differ, `IED` is a zero-payoff agreement event and the price settles
+  at `PRD`.
+- **Sale.** `TD` pays `sgn · QT ·` the per-unit sale price and reports the
+  terminated status. The price is the observation of `marketObjectCode` at
+  `TD` (rate view, then index view), else `priceAtTerminationDate`, else
+  `marketValueObserved`; with none, the attribute is reported missing.
+- Events at or before the status date are not observed.
 
 **Evidence.** STK 10/10 and COM 4/4 at the pinned commit `f7a8064`.
 Flipping the notional state breaks every case. Requiring the quantity
@@ -387,7 +412,14 @@ testbed also departs from the techspec in three places:
 - An `exerciseDate` attribute is an exercise that already happened: its
   `exerciseAmount` is paid without an observation (option13/14,
   future13/14). Events at or before the status date are not reported.
-- The underlying is the `UDL`/`MOC` reference, else `marketObjectCode`.
+- The underlying is the `UDL`/`MOC` reference, else `marketObjectCode`,
+  observed through the index view first.
+- The option `Xa` is `max(S − OPS1, 0)` for a call, `max(OPS1 − S, 0)` for
+  a put and their sum for `CP`. Without an observation at `XD` the
+  `exerciseAmount` attribute is used. `IED` is emitted only when
+  `premiumDiscountAtIED` is set, paying `−sgn · PDIED`.
+- Only European exercise is implemented; another `optionExerciseType`
+  reports an invalid transition.
 - Payoffs are per unit, and every event reports `notionalPrincipal = 0`.
 
 **Event order.** The testbeds order the same-day events `MD, XD, STD`,
@@ -525,6 +557,19 @@ because `Nt` already includes it. The testbed applies it once (guarantee06:
     The period is one regular fee cycle even where a long stub ends the
     schedule (guarantee14: 80/92 × 10000).
   - For `FEB = N`, `Feac` is `FER · NT · Y(t_prev, t)`.
+- **Fee series.** `FP` on `FEANX`/`FECL`. `FEB = N` (the default) pays
+  `sgn · FER · NT · Y` over the period since the previous fee date (the
+  anchor itself accrues zero); `FEB = A` pays `sgn · FER`. `NT` is
+  re-aggregated from the covered contracts at every fee date, so an
+  amortizing exposure pays declining fees.
+- **After a trigger.** `XD` (zero payoff, the guaranteed notional as state)
+  at the credit event and `STD` at the event plus `settlementPeriod`
+  (default `P0D`), business-day shifted. Fees at or before the credit event
+  remain; nothing follows the settlement. Without a trigger the fees run to
+  maturity and a zero-payoff `MD` closes the stream.
+- **Exposure from the covered streams.** `NI` is the notional plus the
+  interest accrued since the covered contract's last event; `MV` its own
+  market value observation.
 - **guarantee14.** The testbed expects a truncated amount (vendor README
   known quirk 11), so the case stays off the gate.
 
@@ -543,6 +588,18 @@ to 1009.88 over a year) and ends the series strictly before its `to`
   ten years past the status date).
 - Observed `IP` and `PR` events are unchanged. The techspec also reads an
   observed `PI` as a principal increase; SI-012 adds its replay.
+- An observed `PR` redeems the `PRNXT` state, held constant across
+  redemptions and capped at the outstanding notional, after folding the
+  period accrual into `IPAC`; it pays `sgn · Nsc · PRNXT`. An observed `IP`
+  pays `Isc · (Ipac + Y · Ipnr · Nt)` (the PAM `IP` row) and resets `Ipac`.
+  Rate resets follow the PAM `RR` row on the same window.
+- `TD` pays `sgn · (PTD + Ipac + Y · Ipnr · Nt)` (the PAM `TD` row), zeroes
+  the notional states and reports the terminated status. Without `TD` the
+  stream ends after the last event with the active status: a synthetic
+  maturity would contradict the undefined maturity.
+- Events at or before the status date, observed events at or before `IED`
+  and events after `TD` are not observed (the CLM window, SI-034). `IED`
+  pays `−sgn · NT`; `premiumDiscountAtIED` is not applicable to UMP.
 
 **Evidence.** CEG 13/14 and UMP 9/9 at the pinned commit `f7a8064`. CEC
 stays 15/15 under the shared credit event matching.
@@ -579,8 +636,9 @@ bounds (#43). Several details are open:
   row `Ipnr⁺ = IPNR`, both without bounds, so neither is clamped.
 - **CAPFL.** The capped run is the underlying evaluated with `RRLC`/`RRLF`
   set to the strikes, and the uncapped run with both cleared, exactly as the
-  CAPFL schedule row states. The underlying's own `RR` transition applies
-  them, after `RRMLT`/`RRSP` and together with any period bounds it
+  CAPFL schedule row states. The strikes are the parent's `RRLC`/`RRLF`,
+  falling back to the underlying's own when the parent carries none. The
+  underlying's own `RR` transition applies them, after `RRMLT`/`RRSP` and together with any period bounds it
   carries. Consequently the initial `IPNR` and `RRNXT` are no longer
   clamped in the capped run.
 - **SWPPV is unchanged.** Its `RR` row (l. 2223) has no bounds.
@@ -950,7 +1008,9 @@ maturity is dropped, so `MD` redeems what the roll would have redeemed.
 Under `CS*` conventions the calculation stays on the unshifted date, so the
 roll stays a separate event even when its emission shifts onto the
 maturity. The `IP` series is not affected: it keeps its maturity element
-(nam14, ann01).
+(nam14, ann01). The `RR` series also ends before the maturity: neither the
+reference nor the testbeds emit an `RR` at the maturity, so its terminal
+element is not part of the series.
 
 **Evidence.** No testbed shifts a roll onto its maturity. The progressed
 slice of the differential corpus (#10) is the first to: in
@@ -1164,6 +1224,328 @@ the rows leaves these points open:
 - *Differential gate.* The fee slice of the corpus (#10) compares 384 PAM,
   LAM, NAM and ANN cases, `Feac` included, against the oracle's independent
   reading of the rows above.
+
+---
+
+## SI-022: Schedule construction: the last stub, the fixed reset and the end of capitalization
+
+**Section.** Schedule function (techspec section 3.1, `S(s, c, T)` and its
+stub rule); PAM schedule `RR`, `RRF` and `IPCI` rows, repeated by LAM, NAM,
+ANN and LAX; CLM `RR` "Same as PAM".
+
+**Question.** Three details of the schedule rows are open:
+- the section 3.1 stub rule says that, for a short last stub, "`t_n` is
+  removed from the schedule". Read literally on the terminal date, it
+  removes `T` itself and ends the contract before `MD`;
+- which reset applies `RRNXT` as the fixed reset `RRF` (techspec
+  `t^RRY = inf t > SD`), and what a reset anchor without a reset cycle
+  produces;
+- where the `IPCI` series ends when `IPCED` precedes the interest anchor.
+
+**Chosen.**
+- **Stubs.** The stub rule applies to the last cyclic roll. The schedule end
+  `T` always terminates the schedule: a long stub (`0`) drops the last roll
+  before `T`, a short stub (`1`) keeps it.
+- **`RRF`.** With `RRNXT` set, the first rate reset point after the status
+  date is a fixed reset `RRF` applying `RRNXT`; the remaining points are
+  variable resets `RR` observing the market object with multiplier and
+  spread. For the amortizers the reset points roll on the rate reset cycle
+  as for PAM. A progressed contract skips earlier resets (SI-018).
+- **Anchor only.** A reset anchor without a reset cycle is a single reset
+  point, `S(s, ∅, T) = (s, T)` without the terminal element.
+- **End of capitalization.** When `IPCED` precedes the interest anchor, the
+  `IPCI` series is `IPCED` alone: the contract capitalizes once, at `IPCED`,
+  and the `IP` series runs from the anchor.
+
+**Evidence.**
+- *Testbeds.* lam09 (long stub) and lam19 (short stub) pin the stub rule;
+  lam14 (the first testbed exercise of `RRF` in LAM) and nam13 pin the fixed
+  reset; clm15 pins the anchor-only reset series; lam22, nam19 and ann14
+  capitalize at `IPCED` alone.
+- *Differential gate.* The oracle (`crates/actus-conformance/src/oracle.rs`)
+  implements the same readings independently, and the corpus draws both
+  stubs on every cycle.
+
+---
+
+## SI-023: Business day shifts: calculation time versus emission time
+
+**Section.** Business Day Shift Convention (techspec section 3.4,
+l. 474–497): under `SC*` conventions "calculation of the event happens
+after the shift"; under `CS*` conventions it happens on the unshifted date.
+
+**Question.** The rule is stated once, for the schedule. Open points:
+- whether it applies to every event kind, `IPCI` included;
+- which date a rate observation reads under `SC*`;
+- where the CLM terminal events calculate.
+
+**Chosen.**
+- **Uniform rule.** Every series, `IPCI` included, emits at the shifted date.
+  `SC*` conventions calculate on the shifted date; `CS*` conventions
+  calculate payoffs and accrual anchors on the unshifted date. The `IP`/
+  `IPCI` schedule deduplication compares calculation times, so it holds
+  under both families.
+- **Rate observation.** A reset under `SC*` calculates on the shifted date
+  but observes the market object at the unshifted roll date.
+- **CLM terminal pair.** The terminal `IP`/`MD` pair of CLM calculates on
+  the business-day-adjusted maturity and emits at the raw maturity date.
+- **Maturity.** A roll whose calculation time is the maturity belongs to
+  `MD` (SI-017).
+
+**Evidence.**
+- *Testbeds.* pam06 to pam11 pin the `CS*`/`SC*` split. clm10 pins the
+  observation date (a reset calculated Friday 2015-08-14 from the Sunday
+  roll 2015-08-16, with the value observed for 2015-08-16) and the terminal
+  pair (accrual ends Friday 2015-09-18, events dated Sunday 2015-09-20).
+- *Differential gate.* The corpus draws `NOS`, `SCF`, `SCMF`, `CSF`,
+  `CSMF`, `SCP` and `SCMP` on the `NC` and `MF` calendars. The oracle
+  applies the rule to every event kind; the uniform `IPCI` reading is what
+  section 3.4 says, and the engine follows it.
+
+---
+
+## SI-024: Same-timestamp order and the accrual anchor
+
+**Section.** Event sequence (dictionary `sequence`, `EventType::priority`);
+the `Sd` line of every state transition; ANN `PRF` row.
+
+**Question.** Several events can share a timestamp. Open points:
+- which rate a same-date `IP` and `RR` pair accrues with;
+- whether a `PR` accrues before the same-date `IP` pays;
+- where the ANN principal fixing `PRF` (dictionary sequence 5) falls
+  against a same-date rate reset.
+
+**Chosen.**
+- **Accrual anchor.** Every state transition accrues up to its calculation
+  time and advances `Sd` to it. A same-date `IP` (sequence 8) before `RR`
+  therefore accrues with the pre-reset rate, and the reset applies to the
+  next period.
+- **`PR` before `IP`.** Every transition accrues `Y · Ipnr · Ipcb` into
+  `Ipac` first, `PR` included, although the techspec LAM `PR` row omits the
+  accrual line. The `PR` post-state holds the period accrual, which the
+  same-date `IP` then pays.
+- **`PRF` after `RR`.** The ANN fixing sorts after the same-date `RR`/`RRF`
+  (`event::sequence_rank`), so the recalculated payment uses the rate the
+  reset has just set. This deviates from the dictionary sequence 5; every
+  other kind keeps its dictionary rank (OPTNS, FUTUR and BCS also keep the
+  dictionary rank of `XD`, SI-008, SI-030).
+
+**Evidence.** pam21 to pam24 pin the pre-reset accrual. lam01 pins the `PR`
+accrual (its `PR` post-state holds the accrual its `IP` pays). ann15 and
+ann16 pin the `PRF` order: the fixing recalculates `PRNXT` from the reset
+rate. The oracle implements the same order.
+
+---
+
+## SI-025: Events that apply but are not reported: before `IED`, around `PRD` and after `TD`
+
+**Section.** PAM schedule and functions, `IED`, `PRD` and `TD` rows; LAM,
+NAM, ANN and LAX "Same as PAM"; SWAPS parent `PRD`/`TD`.
+
+**Question.** The techspec defines the events but not which of them a
+consumer sees. Open points:
+- a business day shift can move the emission of an anchor-date element
+  before `IED` while its calculation stays on the schedule date;
+- whether the events before a purchase, or at its date before `PRD` in the
+  sequence, mutate the state;
+- what `PRD` does with the accrued interest it pays into the price;
+- what `TD` resets.
+
+**Chosen.**
+- **Before `IED`.** Events emitted before the initial exchange date mutate
+  the state but are not reported, in every type of the fixed-income family.
+- **Purchase.** Events before `PRD`, and at its date before it in the
+  sequence, apply but are not reported; only `PRD` is. `PRD` pays the
+  accrued interest as part of the price (SI-001) and keeps it in `Ipac`.
+- **Termination.** `TD` zeroes `Nt`, `Ipac` and `Ipcb` and keeps `Ipnr`;
+  nothing after it is reported. The techspec `TD` row also resets `Ipnr`,
+  which the reference implementation does not do.
+- **SWAPS.** A parent `PRD`/`TD` is an observation window around the leg
+  streams: leg events before `PRD` or after `TD` are not observed, and the
+  parent event is emitted once with the role-signed price and a zeroed
+  state (SI-036).
+
+**Evidence.** ann09 keeps the 2012-12-31 fixing out of the stream while its
+effect on the state remains. lam02 applies the `PR`/`IP` at the purchase
+date (the post-purchase `NT` reflects the redemption) and reports only
+`PRD`. lam18 and lam21 keep the accrual in `IPAC` after `PRD`. pam12 and
+pam20 hide the events before their purchase and keep `IPNR` after `TD`. swaps09 and swaps10 pin the parent window.
+
+---
+
+## SI-026: Maturity inference and the default redemption amount (LAM, NAM, ANN)
+
+**Section.** LAM states table `Md` and `Prnxt` rows; NAM states table `Md`;
+ANN states table `Md` ("Same as NAM") and `Prnxt`.
+
+**Question.** Without `MD`, the techspec infers the maturity from a
+year-fraction count formula, and without `PRNXT` it derives the LAM
+payment. The reference implementation counts schedule elements instead.
+The ANN `Prnxt(t0)` formula is left as a `todo` in the techspec.
+
+**Chosen.**
+- **LAM.** Maturity is the `ceil(NT / PRNXT)`-th element of the redemption
+  schedule, the date the notional is fully redeemed. A missing `PRNXT`
+  defaults to `NT` divided by the number of redemption schedule elements,
+  the maturity element included.
+- **NAM.** `n = ceil(NT / (PRNXT − NT · Y(t⁻, t⁻ + PRCL) · IPNR))`
+  redemption periods amortize the notional: the denominator is the net
+  principal portion of the first period payment, with the contract day
+  count and the terms rate. Maturity is the `n`-th element of the
+  redemption schedule (the anchor counts as the first), the anchor rolled
+  `n − 1` times.
+- **ANN.** With `MD` and the amortization date `AD` absent, the LAM element
+  count `n = ceil(NT / PRNXT)` applies and maturity is the shifted `n`-th
+  element of the redemption schedule. With `AD` set, the annuity is
+  dimensioned to amortize at `AD` and the events are cut at `MD`; with
+  `MD < AD` the contract matures early, paying the remaining notional as a
+  balloon. Without `MD`, `AD` is the maturity. A missing `PRNXT` is the
+  annuity amount (SI-029).
+- **LAX** infers its maturity from the array schedule (SI-006).
+
+**Evidence.** lam01 and lam05 pin the LAM maturity, lam27 and lam29 to lam31
+the `PRNXT` default; the techspec's year-fraction formula diverges from them.
+nam15 (2013-12-01) and nam19 (2014-08-01) pin the NAM count. ann11
+(2013-09-01) and ann28 (2013-09-02, the `SCF` shift of the Saturday roll)
+pin the ANN count: the NAM net count is indistinguishable on the fixtures,
+but the shifted date needs the redemption schedule's own times. ann12 pins
+the `AD` balloon. The corpus always carries `MD` and `PRNXT`, so the
+differential gate does not cover inference.
+
+---
+
+## SI-027: The principal redemption and maturity rows of the amortizers
+
+**Section.** LAM functions table `PR` row; NAM functions table `PR` and
+`IPCI` rows (ANN reuses the NAM `PR` row); PAM `MD` row, repeated by LAM,
+NAM and ANN.
+
+**Question.** Open points:
+- whether a LAM redemption can exceed the remaining notional;
+- how the NAM net redemption `Prnxt − Ipac` signs under `RPL`, whether it is
+  capped, and whether `Prnxt` is recalculated after a negative redemption
+  or a capitalization;
+- the shape of the `MD` payoff, which `docs/actus.md` section 7.1 prints as
+  `Nsc − N + Isc Ipac + Feac`.
+
+**Chosen.**
+- **LAM `PR`.** `PRNXT` stays constant; the redemption is capped at `|Nt|`,
+  so once the notional is exhausted the next `PR` pays zero. The payoff
+  carries `Nsc`; the redemption itself is unscaled. LAM reports `PRNXT` in
+  its unsigned attribute form; NAM and ANN report the role-signed state.
+- **NAM and ANN `PR`.** The states carry the role sign (`Prnxt = sgn PRNXT`,
+  `Ipac` accrued on the signed base), so an `RPL` contract mirrors its
+  `RPA` twin. The payoff is `Nsc · (Prnxt − Ipac⁺)` and
+  `Nt⁺ = Nt⁻ − (Prnxt − Ipac⁺)`, the net redemption capped at the
+  outstanding notional (`common::apply_principal_redemption`). A negative
+  net redemption grows the notional. `Prnxt` is never recalculated by `PR`
+  or `IPCI` (ANN recalculates only at `PRF`, SI-029).
+- **NAM `IPCI`.** As LAM: `Nt += Ipac`, `Ipac` resets, and under `NT` the
+  base re-fixes to the capitalized notional. `PRNXT` stays the terms amount.
+- **NAM initial accrual.** A carried `IPAC` is role-signed (SI-004); without
+  one, an interest anchor before `IED` pre-accrues on the signed notional.
+- **`MD`.** `Nsc · Nt + Isc · Ipac + Feac` over the signed notional state,
+  as the LaTeX techspec writes it; the `docs/actus.md` print is a typo.
+
+**Evidence.**
+- lam25 pays a zero redemption once the notional is fully redeemed, and
+  lam26 keeps paying the unscaled `PRNXT` with a scaled payoff while
+  notional remains.
+- nam02 and nam04 pin the role mirror. nam17 pays negative redemptions
+  while the notional grows. nam19 and nam22 keep `PRNXT + IPAC` at the
+  terms amount across the capitalization (nam19 capitalizes 236.46 into
+  `NT = 5236.46`). ann13 pins the cap; no NAM fixture reaches it.
+- The `MD` shape is what every testbed and the oracle implement.
+
+---
+
+## SI-028: The `IP` series next to the `IPCI` capitalization
+
+**Section.** PAM schedule `IP` and `IPCI` rows (techspec section 7.1); NAM
+and ANN schedule `IP` row, `(u, v)` with `v = S(PRANX, PRCL, MD)`.
+
+**Question.** The techspec builds the PAM `IP` series from `IPED`-anchored
+rolls, and the NAM/ANN `IP` series as `(u, v)` over the redemption schedule.
+The official fixtures pin different machinery: nam19 emits no `IP` during
+the capitalization phase, and ann01 pays interest exactly at the redemption
+dates plus maturity.
+
+**Readings.**
+1. The techspec rows as written.
+2. The fixture-pinned machinery: the `IP` series runs from the interest
+   anchor `IPANX` to the maturity, keeps its maturity element (it pays the
+   final accrual before `MD`), and the `IPCI` calculation dates are removed
+   from it.
+
+**Chosen.** Reading 2, in the engine and the oracle alike.
+
+**Unpinned shape.** Where reading 2 places an `IPCI` date on a redemption
+date (the corpus NAM shape: `IPANX = PRANX`, `IPCED` two cycles past the
+anchor; no official fixture has it), the `PR` netting of `Ipac` and the
+`IPCI` capitalization of the same accrual both apply. Reading 1 would pay an
+`IP` at every redemption date and leave `IPCI` a no-op there. The testbeds
+do not decide it.
+
+**Evidence.**
+- *Testbeds.* nam19 and ann01 as above; nam14, nam22 and ann14 pay the
+  final accrual through the maturity `IP`.
+- *Differential gate.* PAM capitalization cases anchor the interest
+  schedule on a day of month at most 28, so `IPCED` is an exact roll of the
+  interest cycle under either end-of-month convention and the two readings
+  coincide for PAM. The NAM shape above is gated with both sides on
+  reading 2.
+
+---
+
+## SI-029: The ANN annuity amount and the `PRF` fixings
+
+**Section.** Annuity Amount Function (techspec, `A(s, T, n, a, r)`); ANN
+states table (`Prnxt(t0)` is a `todo`); ANN schedule `PRF` row and the
+`PRF`/`RR` functions rows.
+
+**Question.** The annuity function is defined, but the states table does
+not say how `Prnxt(t0)` uses it, which accrued term enters, which rate is
+used when resets are scheduled, and when `PRF` fixings exist.
+
+**Chosen.**
+- **Amount.** At a recalculation time `s`, `PRNXT = NT(s) / Σ_i Q(u_i)⁻¹`
+  over the remaining `PR` elements `u_1..u_m` after `s` (schedule
+  `S(PRANX, PRCL, T*)`, `T* = AD` when set, else `MD`), with
+  `Q(u_i) = Π_{j<i} (1 + r · Y(u_j, u_{j+1}))`. The chain starts one full
+  cycle before `u_1` (floored at `IED`), so the first payment is discounted
+  by one period of growth. The accrued-interest term is zero because the
+  same-date `IP` pays the interest portion separately. The oracle computes
+  the algebraically equivalent `A = (n + a) / (1 + Σ_{k<m} 1/G_k)`,
+  `G_k = Π_{j≤k} g_j`, as the reference does, with the numerator
+  `|NT + IPAC + grown|`, `grown` the accrual of the live state to the next
+  redemption.
+- **Rate.** The rate in effect at `s`, after the same-date `RR`/`RRF`
+  (SI-024), applied flat to every remaining period: future resets are not
+  anticipated.
+- **Fixings.** `PRF` exists only when `PRNXT` is absent: one fixing one day
+  before the first redemption emission, plus one at every rate reset date.
+  With the attribute present the payment stays constant. A fixing before
+  `IED` mutates the state without being reported (SI-025) and resolves
+  `PRNXT` from the attribute notional and rate without growth; a fixing
+  before `PRD` is suppressed like any earlier event. `PRF` pays zero and
+  accrues like any other event.
+- **Other rows.** `IED`, `IP`, `IPCI`, `IPCB`, `RR`, `RRF`, `SC`, `FP`,
+  `PRD`, `TD` and `MD` follow the NAM/LAM rows, and `PR` the NAM row
+  (SI-027).
+
+**Evidence.**
+- *Testbeds.* The closed form matches all 20 `PRNXT`-less fixtures: ann01
+  fixes 434.866594118346; ann09's zero-length first period leaves the
+  leading weight at 1 (400.071084163282); ann15 fixes 472.772962 at 8 % on
+  2013-02-28 although the April reset is already scheduled. ann23 pins the
+  first fixing (2013-01-31), ann15 and ann16 the fixings at resets, ann24
+  and ann25 the re-dimensioning at each reset, ann09 the unreported fixing
+  before `IED`, ann18 the suppression before `PRD`.
+- *Differential gate.* About 40 % of the corpus ANN cases omit `PRNXT`, so
+  the oracle's independent annuity function is gated through the `PRF`
+  series. The `AD` balloon stays covered by ann12 only.
+- *Property.* `crates/actus-engine/tests/properties.rs` checks
+  `ann::annuity_amount` against the equal-period closed form.
 
 ---
 
@@ -1393,3 +1775,122 @@ dictionary.
 generated table and that the preview tables only list dictionary terms,
 sorted, with required ⊆ applicable. `specs.rs` checks that the default
 terms of all three types validate and evaluate to a non-empty stream.
+
+---
+
+## SI-034: CLM, call money: the observation window, resets and the call settlement
+
+**Section.** CLM schedule, states and functions (techspec section 7.6 and the
+LaTeX section "CLM: Call Money"); `RR` "Same as PAM".
+
+**Question.** The CLM rows leave open:
+- whether events at exactly the status date are observed, and what state a
+  progressed contract starts from;
+- what the `XD` post-state and the final `IP` carry when settlement lies
+  `XDN` after the notice.
+
+**Chosen.**
+- **Schedule.** The `IPCI` series unrolls from `IPANX` (else `IED`) while
+  the rolled date stays strictly before the terminal date. A single `IP` at
+  the terminal date pays the residual accrual before `MD` repays the
+  capitalized notional. The terminal date is `MD` when set; otherwise one
+  observed `XD` (exercise notice) ends the rolling schedule and the
+  settlement `STD` follows `XDN` later.
+- **Window.** Events at or before the status date are not observed,
+  including events at exactly `t0`. A progressed contract starts from the
+  raw terms states (`sgn · NT`, `IPNR`, role-signed `IPAC`) without a
+  progression accrual, unlike the loan family (SI-018), so dropped schedule
+  points leave no trace.
+- **Resets.** The `RR` series mirrors PAM (from `RRANX`, else `IED`; long
+  last stub with the terminal element removed; anchor alone without a
+  cycle, SI-022). Shifts follow SI-023.
+- **Call settlement.** At a call the stream is `XD` (payoff 0), then the
+  final `IP` and `STD` (principal repayment) at the settlement date. The
+  accrual is frozen at the notice date; nothing accrues across the notice
+  window. When notice and settlement share the date, the `XD` post-state
+  carries the frozen accrual in `IPAC`. When settlement lies `XDN` later,
+  the `XD` post-state reports `IPAC = 0` and the `IP` payoff carries the
+  frozen accrual plus the pre-notice `IPAC`. `XD` sorts just before `IP`
+  (`event::sequence_rank`, SI-008).
+
+**Evidence.** `actus-tests-clm.json`, 15/15: clm01 drops the `IED`/`IPCI` at
+`IED == t0` and clm04 the `IPCI` at `t0`; clm03 and clm04 start from the raw
+terms states; clm15 has a single reset; clm10 pins the shifts; clm13 and
+clm14 settle on the notice date; clm07 and clm08 settle `XDN` later.
+
+---
+
+## SI-035: CEC, collateral: exposure, exercise and settlement
+
+**Section.** CEC states and functions (techspec section "CEC: Credit
+Enhancement Collateral", `docs/actus.md` §7.18), attribute
+`guaranteedExposure` (`CEGE`).
+
+**Question.** The states table aggregates the covered exposure `n_i`, scales
+it by the coverage `CECV` and caps it by the collateral value
+`v_j = obs(rf, MOC_j, t)`. It leaves open where the cap applies, how the
+covered contracts' roles combine with the parent's, and what a CEC without
+a qualifying credit event emits.
+
+**Chosen.**
+- **References.** Covered contracts are the `COVE` references, the
+  collateral the `COVI` references (a `COM` position with a market object
+  code, for example). The per-contract exposure is `Nt` for `NO`,
+  `Nt + Ipac` for `NI`, and the covered contract's own market value
+  observation for `MV`.
+- **Trigger.** An observed `CE` whose contract identifier names a covered
+  contract, whose performance equals `creditEventTypeCovered` (default
+  `DF`), at or before the CEC maturity (`MD`, else the latest covered
+  maturity). Matching is shared with CEG (SI-010).
+- **`XD`.** At the credit event time, zero payoff,
+  `Nt = sgn · CECV · Σ n_i`, not capped by the collateral.
+- **`STD`.** Pays `sgn · min(Σ v_j, Nt)`, capped by the collateral value,
+  and zeroes the notional. It falls at the credit event time plus
+  `settlementPeriod` (default `P0D`), business-day shifted.
+- **No trigger.** A single zero-payoff `MD` at the maturity.
+- **Roles.** Covered contracts are evaluated under their own roles; the
+  parent sign (`SEL` `−1`, else `+1`, SI-003) applies after aggregation.
+
+**Evidence.** `actus-tests-cec.json`, 15/15: collateral15 reports
+`Nt = 3.5M` against a 100k collateral observation on `XD` and pays the 100k
+on `STD`; collateral13 settles a Sunday (2020-09-20, `MF`/`CSF`) on Monday
+2020-09-21; collateral01, 03, 04, 05, 07 and 12 emit only `MD` (no event,
+an uncovered contract, an event after the covered maturity, another
+performance state); collateral08 and 09 (`SEL`) report the negative of the
+positive covered exposure.
+
+---
+
+## SI-036: SWAPS and composed SWPPV: leg roles, settlement modes and the parent window
+
+**Section.** Contract Composition (techspec section 4), Child Contract
+Observer (section 6, `U_ev`), SWAPS (section 7.13, the aggregate events
+`z_m^τ`) and SWPPV (section 7.12) with Example 14; dictionary Table 1.
+
+**Question.** The techspec composes the legs through the child observer but
+leaves open which role each leg runs under, when congruent leg events merge
+and what the merged states carry.
+
+**Chosen.**
+- **Legs.** The `FIL` and `SEL` references of `contractStructure`, matched
+  by role, else by array order. Each leg runs through its own engine with
+  the parent role propagated: `RFL` (and an unset role, `+1`) runs the first
+  leg as `RPA` and the second as `RPL`; `PFL` (`−1`) flips them
+  (Example 14: a `PFL` parent runs the first leg as `RPL`).
+- **SWAPS `DS = D`** (cash, pay as you go): leg events pass through
+  unmerged; congruent events (same time and type) stay separate rows, each
+  with its leg's post-event state.
+- **SWAPS `DS = S`** (single settlement): congruent events merge into one
+  aggregate event. The payoff and the notional are the sums over the legs;
+  `Ipnr` and `Ipac` collapse to the parent's own, unset and hence zero,
+  values.
+- **Composed SWPPV** always merges congruent events (net settlement, paper
+  §7.12): congruent `IED`/`MD` legs net to zero for equal notionals, and the
+  net `IP` is `R(CNTRL) · NT · (IPNR_fixed − IPNR_float) · Y`. The degenerate
+  mode without `contractStructure` is SI-009.
+- **Window.** The parent `PRD`/`TD` (SI-025).
+
+**Evidence.** `actus-tests-swaps.json`: swaps01 to swaps10 (`D`), swaps11
+(`S`), swaps09 and swaps10 (parent `PRD`/`TD`). The SWPPV testbed uses the
+degenerate mode only (SI-009); the composed SWPPV is pinned by the unit
+tests in `swppv.rs`, including the no-principal-exchange invariant.

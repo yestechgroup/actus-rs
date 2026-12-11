@@ -4,39 +4,24 @@
 //! v1.4 defines the type's terms (group "Boundary") and describes it as "a
 //! derivative contract with subcontract legs which can be activated
 //! (knocked in) or extinguished (knocked out) when the underlying asset
-//! price reaches a specified value", covering single-boundary knock-in and
-//! knock-out barrier options and bonus contracts. This engine reads it as
-//! follows (docs/spec-interpretations.md SI-030):
+//! price reaches a specified value". This engine reads it as follows:
 //!
-//! - **Legs.** `contractStructure` holds the first leg (`FIL`) and,
-//!   optionally, the second leg (`SEL`), matched by reference role, else by
-//!   array order, as SWAPS does. Each leg is evaluated through its own
-//!   engine under its own contract role (any non-composed type).
-//! - **Monitoring.** Boundary monitoring events `BDM` (dictionary
-//!   `boundaryMonitor`) run from `boundaryMonitoringAnchorDate` by
-//!   `boundaryMonitoringCycle` up to and including
-//!   `boundaryMonitoringEndDate`, capped by the maturity and termination.
-//!   At each, the underlying `marketObjectCode` is observed
-//!   (`obs(rf, MOC, t)`): direction `INCR` crosses when the observation is
-//!   `>= boundaryValue`, `DECR` when it is `<= boundaryValue` (the
-//!   dictionary's allowed-value descriptions). A monitoring time without an
-//!   observation does not cross. The first crossing emits a `BDC`
-//!   (dictionary `boundary`) at that time and monitoring stops.
-//! - **Switch.** Before and at the crossing the leg of
-//!   `boundaryLegInitiallyActive` (`FIL`, `SEL`, or the default `Null`: no
-//!   leg) is active; after it, the leg of `boundaryEffect` (`INFIL`,
-//!   `INSEL`, or `OUT`: no leg). The stream carries each leg's events while
-//!   that leg is active, multiplied by the parent role sign (payoff,
-//!   notional and accrued interest). A leg's events at the crossing time
-//!   belong to the pre-crossing side, matching the event sequence (every
-//!   leg event sorts before `BDC`, sequence 23).
-//! - **Window.** A `purchaseDate` emits `PRD` paying `-sgn x PPRD` and
-//!   hides earlier events (monitoring before the purchase still decides the
-//!   state acquired); a `terminationDate` emits `TD` paying `sgn x PTD` and
-//!   hides later events; a `maturityDate` hides later events and closes the
-//!   stream with a zero-payoff `MD` (unless terminated first).
+//! - **Legs.** The first (`FIL`) and optional second (`SEL`) leg of
+//!   `contractStructure`, each evaluated through its own engine under its own
+//!   role.
+//! - **Monitoring.** `BDM` events on `S(BMANX, BMCL, BMED)`, capped by the
+//!   maturity and termination, compare the observed `marketObjectCode` with
+//!   `boundaryValue` in the `boundaryDirection`. The first crossing emits a
+//!   `BDC` and stops monitoring; a time without an observation does not cross.
+//! - **Switch.** The `boundaryLegInitiallyActive` leg is active up to and
+//!   including the crossing, the `boundaryEffect` leg after it. The stream
+//!   carries each leg's events while it is active, times the parent role sign.
+//! - **Window.** `PRD` pays `-sgn x PPRD` and hides earlier events, `TD` pays
+//!   `sgn x PTD` and hides later ones, and `MD` closes with a zero payoff.
 //!
 //! Contract role sign per [`contract_role_sign`]: `BUY` `+1`, `SEL` `-1`.
+//!
+//! Spec readings (docs/spec-interpretations.md): SI-030.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;

@@ -31,8 +31,8 @@ pub trait ContractEngine {
 /// Registration-based dispatch: engines are looked up by
 /// [`ContractEngine::contract_type`], evaluated, and their events sorted.
 /// Evaluation is deterministic because registration order is fixed and the
-/// final event order comes from [`sort_events`], never from iteration order
-/// of hashed containers.
+/// final event order comes from [`sort_events`](crate::event::sort_events),
+/// never from iteration order of hashed containers.
 #[derive(Default)]
 pub struct EngineRegistry {
     engines: Vec<Box<dyn ContractEngine>>,

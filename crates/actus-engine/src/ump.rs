@@ -3,51 +3,29 @@
 //!
 //! A contract without a scheduled maturity, driven by unscheduled events
 //! observed through [`RiskFactorProvider::observed_events`] (paper section 5,
-//! the `'ev'` observer `O_ev(CID, k, t)`): every observed principal
-//! redemption (`PR`) repays part of the outstanding notional and every
-//! observed principal increase (`PI`) draws more of it (techspec UMP
-//! schedule `t^PR = O^ev(CID, i, t0)`, `i ∈ {PR, PI}`). The initial exchange at `IED` moves the notional (`-sgn x NT` payoff, no
-//! premium — `premiumDiscountAtIED` is not applicable to UMP).
+//! the `'ev'` observer `O_ev(CID, k, t)`, techspec UMP schedule
+//! `t^PR = O^ev(CID, i, t0)`, `i ∈ {PR, PI}`):
 //!
-//! Conventions implemented here, resolved against the paper and the sibling
-//! engines:
+//! - `IED` moves the notional (`-sgn x NT`, no premium);
+//! - an observed `PR` redeems the constant `PRNXT`, capped at the outstanding
+//!   notional, and an observed `PI` draws more principal;
+//! - an observed `IP` pays out the accrual; observed `AD` and `PP` follow the
+//!   PAM rows;
+//! - scheduled interest is capitalised (`IPCI` on `S(IPANX, IPCL, Md)`), and
+//!   rate resets follow the PAM `RR` row on the same window;
+//! - the window ends strictly before `terminationDate`, else before the open
+//!   schedule end (`common::open_schedule_end`);
+//! - `TD` pays the PAM `TD` row and reports [`ContractStatus::Terminated`];
+//!   without it the stream ends after the last event with
+//!   [`ContractStatus::Active`], since no maturity exists.
 //!
-//! - An observed `PI` ([`EventType::PrincipalIncrease`]) is a principal
-//!   increase, the token the LAX `INC` segments use (SI-005, SI-012): the
-//!   period accrual folds into `IPAC`, the notional grows by the role-signed
-//!   observed payoff and the payoff is its negation (a lender pays out the
-//!   drawdown). Older releases read `PI` as an interest payment (#51).
-//! - Observed analysis dates (`AD`) and principal prepayments (`PP`, unless
-//!   `prepaymentEffect = N`) follow the PAM rows, through the same helpers as
-//!   the fixed-income family (SI-012).
-//! - An observed `PR` redeems the state `PRNXT` amount (the terms
-//!   `nextPrincipalRedemptionPayment`, held constant across redemptions so a
-//!   facility with recurring fixed repayments redeems at every observed
-//!   event), capped at the outstanding notional magnitude like the shared
-//!   `apply_principal_redemption` helper of the amortizer family; the period
-//!   accrual folds into `IPAC` before the redemption. The `PR` payoff is
-//!   role-signed (`sgn x NSC x PRNXT`): a lender (`RPA`) receives redemptions.
-//! - An observed `IP` pays `ISC x (IPAC + Y x IPNR x NT)` (the PAM `IP` row)
-//!   and resets `IPAC`, so interest leaves as cash instead of capitalizing.
-//! - Scheduled interest (`IPANX`/`IPCL`) is capitalised: the techspec UMP
-//!   interest schedule is `IPCI = S(IPANX, IPCL, Md)`, adding the accrual
-//!   to the notional at a zero payoff (all eight UMP testbed cases with an
-//!   interest cycle; SI-010). Rate resets (`RRANX`/`RRCL` observing `MOCRR`
-//!   with multiplier and spread, PAM `RR` row) roll on the same window.
-//! - The window ends strictly before the termination date, or without one
-//!   strictly before the open schedule end
-//!   ([`crate::common::open_schedule_end`]: the analysis horizon, the
-//!   techspec's `Md = tmax`, else ten years past the status date). ump04
-//!   reports `to` = 2018-01-01 and its last `IPCI` on 2017-01-01.
-//! - Termination: when `terminationDate` is set, a terminal `TD` event pays
-//!   `sgn x (PTD + IPAC + Y x IPNR x NT)` (the PAM `TD` row), zeroes the
-//!   notional states and reports [`ContractStatus::Terminated`]. Without
-//!   `TD` the stream ends after the last observed event with status
-//!   [`ContractStatus::Active`] — a synthetic maturity would contradict the
-//!   undefined-maturity semantics, so no terminal event exists in that case.
-//! - Events at or before the status date `t0`, observed events at or before
-//!   `IED` (nothing can accrue or redeem before the contract exists) and
-//!   events after `TD` are not observed (the CLM analysis-window idiom).
+//! Events at or before the status date, observed events at or before `IED`
+//! and events after `TD` are not observed.
+//!
+//! Spec readings (docs/spec-interpretations.md): capitalisation, the window
+//! and the observed `PR`, `IP` and `TD` rows SI-010; observed `AD`, `PP` and
+//! `PI` SI-012; credit events SI-015; carried `IPAC` SI-004; rate caps
+//! SI-011.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;

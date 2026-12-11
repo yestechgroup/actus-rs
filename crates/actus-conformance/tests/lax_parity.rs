@@ -1,8 +1,8 @@
 //! LAX scalar-path gate: LAX without array attributes is a LAM, so every
 //! official LAM testbed case, re-typed as LAX, must reproduce the LAM
-//! reference results. LAX has no official testbed of its own; this gives
-//! its non-array paths (IPCI, IPCB, RR/RRF, SC, PRD/TD, progressed
-//! contracts) reference-level evidence.
+//! reference results. This gives its non-array paths (IPCI, IPCB, RR/RRF,
+//! SC, PRD/TD, progressed contracts) reference-level evidence beyond the
+//! array-focused LAX testbed.
 
 use actus_conformance::{cases, comparator, engine_registry};
 use actus_model::ContractType;

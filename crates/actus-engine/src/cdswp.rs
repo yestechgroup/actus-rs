@@ -1,37 +1,27 @@
 //! CDSWP: Credit Default Swap — **preview reading (tier C)**.
 //!
 //! Neither the techspec nor the dictionary v1.4 define the type beyond its
-//! taxonomy entry: the techspec has no CDSWP section and the applicability
-//! matrix has no CDSWP column. This engine implements the smallest reading
-//! that reuses the credit enhancement machinery of CEG
-//! (docs/spec-interpretations.md SI-031; applicability SI-033):
+//! taxonomy entry. This engine implements the smallest reading that reuses
+//! the credit enhancement machinery of CEG:
 //!
-//! - **Reference entity.** The covered contracts of `contractStructure`
-//!   (`COVE`-tagged references, else every embedded `CNT` reference; `CID`
-//!   references name a contract by identifier only), exactly as CEG reads
-//!   them ([`crate::ceg::covered_contracts`]).
-//! - **Protection leg** (CEG-style). The protected notional is
-//!   `CECV x exposure`: the swap's own `notionalPrincipal` when set, else the
-//!   covered contracts' aggregate per `guaranteedExposure`
-//!   ([`crate::ceg::exposure`]). The first qualifying observed credit event
-//!   (covered identifier, contract performance equal to
-//!   `creditEventTypeCovered`, default `DF`, at or before maturity)
-//!   triggers an `XD` at the credit event time (zero payoff, the signed
-//!   protected notional as state) and a `STD` at the credit event time plus
-//!   `settlementPeriod`, paying `sgn x (protection - accrued premium)`.
-//!   The swap then terminates.
-//! - **Premium leg.** The CEG fee schedule (`FEANX`/`FECL`/`FER`/`FEB`,
-//!   [`crate::ceg::fee_schedule`]) is the premium the protection buyer
-//!   pays: each `FP` pays `-sgn x premium`. Unlike CEG, whose testbed pays
-//!   the fee to the `BUY` side, the protection buyer is the premium payer.
-//!   Premiums at or before the credit event remain; the premium accrued
-//!   since the last premium date is netted into the settlement.
-//! - **Without a credit event** the premiums run to maturity (`MD` term,
-//!   else the latest covered maturity) and a zero-payoff `MD` closes the
-//!   stream. A purchase after the status date pays `-sgn x PPRD`.
+//! - **Reference entities.** The covered contracts of `contractStructure`,
+//!   read as CEG reads them (`ceg::covered_contracts`).
+//! - **Protection leg.** `CECV x exposure`, the exposure being the swap's own
+//!   `notionalPrincipal`, else the covered aggregate per `guaranteedExposure`.
+//!   The first qualifying credit event emits `XD` (zero payoff) and `STD`
+//!   `settlementPeriod` later, paying `sgn x (protection - accrued premium)`;
+//!   the swap then terminates.
+//! - **Premium leg.** The CEG fee schedule is the premium the protection buyer
+//!   pays: each `FP` pays `-sgn x premium`.
+//! - **Without a credit event** the premiums run to maturity and a
+//!   zero-payoff `MD` closes the stream. A purchase after the status date pays
+//!   `-sgn x PPRD`.
 //!
-//! Contract role sign: `BUY` (protection buyer) `+1`, `SEL` (protection
-//! seller) `-1`, per [`contract_role_sign`].
+//! Contract role sign per [`contract_role_sign`]: `BUY` (protection buyer)
+//! `+1`, `SEL` (protection seller) `-1`.
+//!
+//! Spec readings (docs/spec-interpretations.md): SI-031; applicability
+//! SI-033; the CEG machinery SI-010.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
