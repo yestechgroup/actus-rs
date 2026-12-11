@@ -1,5 +1,5 @@
 //! Differential gates for the sibling oracles (v0.4, #11): CSH, STK, COM,
-//! FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, LAX and CLM, each a pinned,
+//! FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, LAX, CLM and UMP, each a pinned,
 //! hash-locked corpus slice of [`sibling_corpus::SIBLING_CASES`] cases
 //! evaluated by the engine and by its independent oracle
 //! (`actus_conformance::sibling_oracle`) and compared event by event.
@@ -17,6 +17,7 @@
 //! | capfl | CAPFL | 384 | PAM/LAM/NAM/ANN underlyings, cap, floor or both, underlying strikes |
 //! | lax | LAX | 384 | array `PR`/`PI` segments, cycle arrays of any length, inferred `MD`, array `IP`, `RR`/`RRF`, `TD` |
 //! | clm | CLM | 384 | roles, `MD` or an observed call with `XDN`, `IPCI` stubs, resets, `RRNXT`, progressed, `AD` |
+//! | ump | UMP | 384 | roles, observed `PR`/`PI`/`IP`/`AD`, `IPCI`, `RR`/`RRF` with caps, `EOM`, `TD` or a horizon |
 //!
 //! Event types and times must match exactly; payoffs and the `NT`/`IPNR`/
 //! `IPAC` states must agree within the bound derived in the
@@ -56,6 +57,7 @@ fn pinned_hash(contract_type: ContractType) -> u64 {
         ContractType::Fxout => 0xCA8C_0BF6_D81F_4C1A,
         ContractType::Lax => 0x6236_8260_7136_1402,
         ContractType::Clm => 0xA3A9_55FA_81DA_AD82,
+        ContractType::Ump => 0xD948_024B_969E_DB34,
         _ => 0x809C_150D_386E_DB78,
     }
 }
@@ -451,6 +453,32 @@ fn clm_corpus_agrees_with_the_sibling_oracle() {
         (EventType::Exercise, 150),
         (EventType::Settlement, 150),
         (EventType::Monitoring, 60),
+    ] {
+        assert!(
+            counts.get(&event_type).copied().unwrap_or(0) > floor,
+            "{event_type}: {counts:?}"
+        );
+    }
+}
+
+#[test]
+fn ump_oracle_reproduces_the_official_testbed() {
+    assert_eq!(testbed_check("ump"), 9);
+}
+
+#[test]
+fn ump_corpus_agrees_with_the_sibling_oracle() {
+    let counts = gate(ContractType::Ump);
+    for (event_type, floor) in [
+        (EventType::InitialExchange, 200),
+        (EventType::PrincipalRedemption, 200),
+        (EventType::PrincipalIncrease, 200),
+        (EventType::InterestPayment, 200),
+        (EventType::InterestCapitalization, 15000),
+        (EventType::RateResetVariable, 8000),
+        (EventType::RateResetFixed, 25),
+        (EventType::Monitoring, 200),
+        (EventType::Termination, 150),
     ] {
         assert!(
             counts.get(&event_type).copied().unwrap_or(0) > floor,

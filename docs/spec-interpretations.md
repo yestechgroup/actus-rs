@@ -590,7 +590,8 @@ to 1009.88 over a year) and ends the series strictly before its `to`
   redemptions and capped at the outstanding notional, after folding the
   period accrual into `IPAC`; it pays `sgn · Nsc · PRNXT`. An observed `IP`
   pays `Isc · (Ipac + Y · Ipnr · Nt)` (the PAM `IP` row) and resets `Ipac`.
-  Rate resets follow the PAM `RR` row on the same window.
+  Rate resets follow the PAM `RR` row on the same window (with `RRF` and
+  the end of month convention, SI-049).
 - `TD` pays `sgn · (PTD + Ipac + Y · Ipnr · Nt)` (the PAM `TD` row), zeroes
   the notional states and reports the terminated status. Without `TD` the
   stream ends after the last event with the active status: a synthetic
@@ -2273,3 +2274,37 @@ disagreed before each fix
 `nothing_is_reported_before_the_initial_exchange`,
 `a_long_stub_capitalization_series_extends_its_last_period`,
 `only_the_first_reset_after_the_status_date_is_fixed`).
+
+---
+
+## SI-049: UMP: the fixed first reset and the end of month convention
+
+**Section.** UMP schedule (techspec section "UMP: Undefined Maturity
+Profile": `IPCI` `S(s, IPCL, Md)`, `RR` and `RRF` "Same as PAM"); PAM
+`RRF` row; schedule function `S` (section 3.1); dictionary applicability
+(`endOfMonthConvention` applies to UMP).
+
+**Question.** SI-010 settled the UMP window, the capitalization and the
+observed events. The sibling oracle slice found two departures from the
+rows UMP refers to:
+- the engine rolled both series under `SD` whatever the terms said, so a
+  month-end anchor under `EOM` drifted to the 28th or 29th;
+- `RRNXT` was ignored: every reset observed the market, where PAM fixes
+  the first reset after `t0` at `RRNXT` (`RRF`).
+
+**Readings.**
+1. Keep `SD` and market-only resets as UMP simplifications.
+2. Follow PAM and `S`: the series honour `endOfMonthConvention`, and the
+   first reset after `t0` is an `RRF` at `RRNXT`.
+
+**Chosen.** Reading 2: the techspec defers both rows to PAM. No testbed
+case is affected (no UMP case sets `EOM` or `RRNXT`).
+
+**Not settled.** The dictionary also applies `businessDayConvention` and
+`calendar` to UMP; the engine does not shift UMP dates and the oracle slice
+excludes conventions other than `NOS`.
+
+**Evidence.** The UMP sibling oracle slice: 13 and 43 of 384 cases
+disagreed before each fix
+(`ump::tests::a_month_end_series_follows_the_end_of_month_convention`,
+`the_first_reset_takes_the_next_reset_rate`).

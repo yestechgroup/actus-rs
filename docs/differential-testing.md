@@ -151,9 +151,8 @@ anchors; the `DefaultAnchors` slice omits them, so both sides read
 ## Sibling oracles
 
 `actus_conformance::sibling_oracle` extends the scheme to CSH, STK, COM,
-FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, LAX and CLM (v0.4, #11) under the
-same
-independence rules, reading the techspec section of each type and the
+FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, LAX, CLM and UMP (v0.4, #11)
+under the same independence rules, reading the techspec section of each type and the
 SI entries it cites. Each oracle first reproduces its official testbed
 (`tests/differential_siblings.rs`), then is gated against the engine on its
 own pinned slice of 384 cases (`actus_conformance::sibling_corpus`).
@@ -185,6 +184,10 @@ own pinned slice of 384 cases (`actus_conformance::sibling_corpus`).
   scales the carried error by `1 + Y x Ipnr`, which stays below `1.5` over
   a corpus lifetime of at most 600 days and 100 steps; the error stays
   within `1e-6`.
+- UMP capitalizes the same way over a longer window: at most about 230
+  steps over 1530 days, with a carried-error factor below `2`, so the
+  error stays within `2e-6`; observed redemptions and increases move the
+  notional by exact two-decimal amounts.
 
 Every sibling error therefore stays far below the `1e-5` absolute floor,
 and the gates keep the fixed-income bound unchanged.
@@ -252,6 +255,13 @@ and the gates keep the fixed-income bound unchanged.
   contracts progressed, half of those with a carried `IPAC`; observed
   analysis dates; the `NC` and `MF` calendars with every business day
   convention.
+- UMP: every role; a termination (`TD`/`PTD`), sometimes past the analysis
+  horizon, or the horizon alone; capitalization and reset cycles of days,
+  weeks and months under `SD` and `EOM`, anchored at `IED + cycle` or
+  later; resets with `RRMLT`, `RRSP`, period and life bounds and a fixed
+  first reset (`RRNXT`); zero to five observed `PR`, `PI`, `IP` and `AD`
+  events, a constant `PRNXT` or none; progressed contracts with a carried
+  `IPAC`.
 
 **Exclusions.**
 
@@ -269,4 +279,6 @@ CAPFL carries no `PRD`/`TD` and its underlying shares its status date. LAX start
 always carries `ARPRNXT`, and has no fees, scaling, prepayments, `PRD`,
 scalar interest or reset schedules, or base other than `NT`; its anchors
 fall on days 1 to 28 of a month. CLM carries no fees, `PRD` or `TD`,
-and always has a maturity or an observed notice.
+and always has a maturity or an observed notice. UMP carries no fees,
+business day convention (the engine shifts no UMP date, SI-049),
+prepayments or credit events.

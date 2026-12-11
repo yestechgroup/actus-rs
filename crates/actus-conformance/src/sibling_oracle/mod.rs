@@ -3,7 +3,7 @@
 //! #11). [`crate::oracle`] covers PAM, LAM, NAM and ANN; this module covers
 //! CSH ([`csh`]), STK ([`stk`]), COM ([`com`]), SWPPV ([`swppv`]), SWAPS
 //! ([`swaps`]), OPTNS and FUTUR ([`optns`]), FXOUT ([`fxout`]), CAPFL
-//! ([`capfl`]), LAX ([`lax`]) and CLM ([`clm`]).
+//! ([`capfl`]), LAX ([`lax`]), CLM ([`clm`]) and UMP ([`ump`]).
 //!
 //! Invariants:
 //!
@@ -33,6 +33,7 @@ pub mod optns;
 pub mod stk;
 pub mod swaps;
 pub mod swppv;
+pub mod ump;
 
 use std::collections::BTreeMap;
 
@@ -43,7 +44,7 @@ use actus_model::{ContractRole, ContractTerms, ContractType, EventType};
 
 /// The contract types the sibling oracles evaluate, for the verification
 /// tier table (`verification.toml`).
-pub const COVERED_TYPES: [ContractType; 11] = [
+pub const COVERED_TYPES: [ContractType; 12] = [
     ContractType::Csh,
     ContractType::Stk,
     ContractType::Com,
@@ -55,6 +56,7 @@ pub const COVERED_TYPES: [ContractType; 11] = [
     ContractType::Futur,
     ContractType::Lax,
     ContractType::Clm,
+    ContractType::Ump,
 ];
 
 /// One externally observed event `O^ev`: time, event type and the observed
@@ -137,6 +139,7 @@ pub fn evaluate(
         ContractType::Capfl => capfl::evaluate(terms, observations),
         ContractType::Lax => lax::evaluate(terms, observations),
         ContractType::Clm => clm::evaluate(terms, observations),
+        ContractType::Ump => ump::evaluate(terms, observations),
         other => Err(format!("sibling oracle scope excludes {other}")),
     }
 }

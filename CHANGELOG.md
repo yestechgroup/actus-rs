@@ -28,13 +28,17 @@ Milestone v0.4, Verification depth (#11).
 - A CLM sibling oracle (#11): capitalization, resets, the maturity or the
   observed call with its notice period, reproducing all 15 CLM testbed
   cases and gated on its own pinned 384-case slice.
+- A UMP sibling oracle (#11): observed redemptions, increases and interest
+  payments, capitalization and resets to the termination or the horizon,
+  reproducing all 9 UMP testbed cases and gated on its own pinned 384-case
+  slice.
 - The fixed-income oracle matures an ANN without `maturityDate` at its
   `amortizationDate` (the lifetime `min(MD, AMD, ...)`), so the SWAPS
   oracle reproduces all 11 SWAPS testbed cases; a third of the SWAPS slice's
   ANN legs take that shape (slice re-pinned).
 - `actus_conformance::oracle_covered_types()`: the types any oracle covers.
-  CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, LAX and CLM move
-  to verification tier A; BCS, CDSWP and MAR enter the tier table as tier C
+  CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, LAX, CLM and UMP
+  move to verification tier A; BCS, CDSWP and MAR enter the tier table as tier C
   (#11).
 - `docs/differential-testing.md`: a "Sibling oracles" section with the
   per-type error bound, corpus coverage and exclusions.
@@ -43,7 +47,8 @@ Milestone v0.4, Verification depth (#11).
   settlement merging, SWPPV interest elements at the initial exchange,
   OPTNS and FUTUR terminations, CAPFL strikes); SI-046 and SI-047 (LAX
   cycle arrays of another length, the end of an array schedule); SI-048
-  (CLM `IED`, `IPCI` stub, fixed first reset).
+  (CLM `IED`, `IPCI` stub, fixed first reset); SI-049 (UMP fixed first
+  reset and end of month convention).
 
 ### Fixed
 
@@ -78,6 +83,9 @@ Milestone v0.4, Verification depth (#11).
   - CLM shifted `IED` under a business day convention, ignored a long last
     stub of the `IPCI` cycle, and fixed every reset after `t0` at `RRNXT`
     instead of the first one (SI-048).
+  - UMP rolled its `IPCI` and `RR` series under `SD` whatever the end of
+    month convention, and ignored `RRNXT` instead of fixing the first reset
+    after `t0` (SI-049).
 
 ## [0.3.0] - 2026-12-11
 

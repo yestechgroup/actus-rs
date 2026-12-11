@@ -96,6 +96,7 @@ pub fn generate(contract_type: ContractType, seed: u64, count: usize) -> Vec<Sib
         ContractType::Capfl => (0xCAF, "capfl"),
         ContractType::Lax => (0x1A8, "lax"),
         ContractType::Clm => (0xC1, "clm"),
+        ContractType::Ump => (0x0A9, "ump"),
         other => panic!("no sibling corpus for {other}"),
     };
     let mut rng = SplitMix64::new(seed ^ salt.wrapping_mul(0xD1B5_4A32_D192_ED03));
@@ -113,6 +114,7 @@ pub fn generate(contract_type: ContractType, seed: u64, count: usize) -> Vec<Sib
                 ContractType::Fxout => build_fxout(&mut rng, &id),
                 ContractType::Lax => build_lax(&mut rng, &id),
                 ContractType::Clm => build_clm(&mut rng, &id),
+                ContractType::Ump => build_ump(&mut rng, &id),
                 _ => build_capfl(&mut rng, &id),
             };
             SiblingCase {
@@ -1195,6 +1197,114 @@ fn build_clm(rng: &mut SplitMix64, id: &str) -> (ContractTerms, Observations) {
                 value: Decimal::ZERO,
             });
         }
+    }
+    (terms, observations)
+}
+
+/// The rate series code of the UMP resets.
+const UMP_RATE_CODE: &str = "CORPUS-UMP-RF";
+
+/// UMP: capitalization and reset series to the termination date or the
+/// horizon, observed redemptions, increases, interest payments and analysis
+/// dates, progressed contracts.
+#[allow(clippy::too_many_lines)]
+fn build_ump(rng: &mut SplitMix64, id: &str) -> (ContractTerms, Observations) {
+    let start = start_date(rng);
+    let ied = maybe_month_end(rng, start);
+    let mut terms = ContractTerms::new(ContractType::Ump);
+    terms.contract_id = Some(id.to_string());
+    terms.contract_role = *rng.pick(&ALL_ROLES);
+    terms.currency = Some("USD".to_string());
+    terms.initial_exchange_date = Some(ied);
+    let notional = price(rng, 100_000, 100_000_000);
+    terms.notional_principal = Some(notional);
+    terms.nominal_interest_rate = Some(rng.decimal(0, 1500, 4) - Decimal::new(300, 4));
+    terms.day_count_convention = Some(*rng.pick(&[
+        DayCountConvention::A360,
+        DayCountConvention::A365,
+        DayCountConvention::Aa,
+        DayCountConvention::ThirtyE360,
+    ]));
+    terms.end_of_month_convention = Some(if rng.flip() {
+        EndOfMonthConvention::Eom
+    } else {
+        EndOfMonthConvention::Sd
+    });
+    let end = add_days(ied, rng.range(90, 1500) as i64);
+    let progressed = rng.below(10) < 3;
+    let status_date = if progressed {
+        add_days(ied, rng.range(0, 60) as i64)
+    } else {
+        add_days(ied, -(rng.range(1, 20) as i64))
+    };
+    terms.status_date = Some(status_date);
+    terms.contract_deal_date = Some(add_days(status_date.min(ied), -2));
+    if rng.flip() {
+        terms.accrued_interest = Some(price(rng, 0, 1_000_000));
+    }
+    let mut observations = Observations::default();
+    if rng.flip() {
+        terms.termination_date = Some(end);
+        terms.price_at_termination_date = Some(price(rng, 0, 100_000_000));
+        if rng.below(4) == 0 {
+            observations.horizon = Some(add_days(end, -(rng.range(1, 60) as i64)));
+        }
+    } else {
+        observations.horizon = Some(end);
+    }
+    if rng.below(10) != 0 {
+        terms.cycle_of_interest_payment = Some(clm_cycle(rng));
+        if rng.flip() {
+            let anchor = add_days(ied, rng.range(1, 90) as i64);
+            terms.cycle_anchor_date_of_interest_payment = Some(maybe_month_end(rng, anchor));
+        }
+    }
+    if rng.flip() {
+        terms.cycle_of_rate_reset = Some(clm_cycle(rng));
+        if rng.flip() {
+            terms.cycle_anchor_date_of_rate_reset = Some(add_days(ied, rng.range(1, 120) as i64));
+        }
+        terms.market_object_code_of_rate_reset = Some(UMP_RATE_CODE.to_string());
+        observations.series.insert(
+            UMP_RATE_CODE.to_string(),
+            observation_series(rng, ied, add_days(end, 30)),
+        );
+        if rng.below(4) == 0 {
+            terms.rate_multiplier = Some(rng.decimal(5_000, 15_000, 4));
+        }
+        if rng.below(4) == 0 {
+            terms.rate_spread = Some(rng.decimal(0, 200, 4));
+        }
+        if rng.below(5) == 0 {
+            terms.period_floor = Some(Decimal::new(-50, 4));
+            terms.period_cap = Some(Decimal::new(50, 4));
+        }
+        if rng.below(5) == 0 {
+            terms.life_floor = Some(Decimal::new(100, 4));
+            terms.life_cap = Some(Decimal::new(900, 4));
+        }
+        if rng.below(5) == 0 {
+            terms.next_reset_rate = Some(rng.decimal(0, 1000, 4));
+        }
+    }
+    if rng.below(4) != 0 {
+        terms.next_principal_redemption_payment =
+            Some((notional * Decimal::new(rng.range(5, 40) as i64, 2)).round_dp(2));
+    }
+    let span = (end - ied).num_days() as u64 + 30;
+    for _ in 0..rng.range(0, 6) {
+        let time = add_days(ied, rng.range(0, span) as i64);
+        let (event_type, value) = match rng.below(4) {
+            0 => (EventType::PrincipalRedemption, Decimal::ZERO),
+            1 => (EventType::PrincipalIncrease, price(rng, 100, 10_000_000)),
+            2 => (EventType::InterestPayment, Decimal::ZERO),
+            _ => (EventType::Monitoring, Decimal::ZERO),
+        };
+        observations.events.push(ObservedEvent {
+            time,
+            event_type,
+            value,
+        });
     }
     (terms, observations)
 }
