@@ -721,6 +721,9 @@ fn render_applicability(types: &[ContractTypeInfo], tables: &[ApplicabilityTable
     out.push_str("}\n\n");
 
     for t in types {
+        // INVARIANT: the applicability JSON carries one table per taxonomy
+        // type; the build-time generator fails loudly if the vendored
+        // dictionary ever breaks that.
         let table = tables
             .iter()
             .find(|a| a.acronym == t.acronym)

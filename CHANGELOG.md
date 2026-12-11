@@ -93,6 +93,23 @@ Everything since the crates were imported from `onboarding-os`.
     default.
   - A contract whose terms are already `DF` reports no events (#4).
 - `ContractPerformance` implements `Default` (`PF`).
+- Differential feature slices (#10). The oracle models `SC` scaling,
+  observed `PP` with `PY` penalties, `PRD`/`TD`, progressed contracts
+  (`IED` < `SD`), the `AA`, `30E360ISDA` and `28E336` day counts and the
+  `NTIED`/`NTL` interest calculation bases. `corpus::generate_feature`
+  draws one 384-case slice per feature (PAM, LAM, NAM and ANN; LAM, NAM and
+  ANN for the base), each gated against the engine under its own pinned
+  hash (`tests/differential_features.rs`), also comparing `NSC`, `ISC` and
+  `IPCB`. The 2048-case corpus and its hash are unchanged. Fees stay
+  excluded: the fixed-income engines have no `FP` event.
+- PAM and ANN schedule the `SC` series and start their scaling multipliers
+  from `SCNT`/`SCIP`; PAM used `SCCDD`, an index level, as the multiplier.
+  NAM and ANN lower the notional by the unscaled net redemption (SI-016).
+- `30E360ISDA` counts a month-end start date as day 30 in every month, not
+  only in February (SI-019).
+- `docs/spec-interpretations.md`: SI-016 to SI-020 (scaling, elements
+  calculated at the maturity, progressed contracts, day counts, interest
+  calculation bases).
 - Preview (tier C) engines for the last three dictionary types, so every
   one of the 21 has an engine. None has a techspec section or testbed;
   each is a documented reading with hand-computed unit tests:
@@ -155,9 +172,19 @@ Everything since the crates were imported from `onboarding-os`.
 - `ContractTerms::array_fixed_variable` is an `Option<Vec<ArrayFixVar>>`,
   as the dictionary's `Enum[]` type requires (#44). RUSTSEC-2026-0543 (chrono
   unmaintained) is ignored with a reason in `deny.toml`; see #32.
+- Every remaining `unwrap`, `expect` and `panic!` outside tests in
+  `actus-engine`, `actus-model` and `actus-wasm` carries an
+  `// INVARIANT:` comment, and `tests/invariant_comments.rs` keeps it that
+  way. `actus_web::serve` returns an error instead of panicking when the
+  built assets are missing.
 
 ### Fixed
 
+- ACTUS Explorer default terms validate and evaluate for all 18 engine
+  types (#42). LAX, UMP, STK, COM, FXOUT, SWPPV, CAPFL, OPTNS, FUTUR and
+  CEG get authored forms; CAPFL, OPTNS, FUTUR and CEG build their
+  `contractStructure` (underlying or covered contract) from the form, and
+  LAX uses the dictionary's `array*` schedule attributes.
 - Terms the official testbeds use and the model rejected: the calendar
   spelling `NOCALENDAR`, one-element array attributes written as bare
   scalars, `arrayFixedVariable` arrays (#44), and `contractStructure`

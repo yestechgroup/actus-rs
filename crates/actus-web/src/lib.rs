@@ -162,6 +162,7 @@ fn file_response(path: &Path, mime: &str) -> Response {
 }
 
 fn internal_error() -> Response {
+    // INVARIANT: a static status and body with no headers always build.
     Response::builder()
         .status(StatusCode::INTERNAL_SERVER_ERROR)
         .body(axum::body::Body::from("internal error"))
@@ -190,6 +191,7 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response {
         if let Some((file, mime)) = static_file(&app.wasm_pkg_dir, &path) {
             return file_response(&file, mime);
         }
+        // INVARIANT: a static status and body with no headers always build.
         return Response::builder()
             .status(StatusCode::NOT_FOUND)
             .body(axum::body::Body::from("not found"))
@@ -197,6 +199,8 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response {
     }
 
     // Everything else renders the explorer document (SSR state included).
+    // INVARIANT: the builders below set a static status and a static,
+    // valid content-type header, so building the response cannot fail.
     match render_document(&app, &path) {
         Ok(html) => Response::builder()
             .status(StatusCode::OK)
@@ -222,9 +226,10 @@ pub fn router(app: Arc<App>) -> Router {
 /// Loads the app and serves it on [`BIND_ADDR`] (or `$ACTUS_WEB_ADDR`).
 ///
 /// # Errors
-/// Binding the listener fails.
+/// Loading the app (built assets or the WASM package) or binding the listener
+/// fails.
 pub async fn serve() -> std::io::Result<()> {
-    let app = Arc::new(App::load().unwrap_or_else(|e| panic!("{e}")));
+    let app = Arc::new(App::load().map_err(std::io::Error::other)?);
     let addr = std::env::var("ACTUS_WEB_ADDR").unwrap_or_else(|_| BIND_ADDR.to_string());
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     println!("ACTUS Explorer serving on http://{addr}");

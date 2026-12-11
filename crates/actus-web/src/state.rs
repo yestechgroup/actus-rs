@@ -732,6 +732,8 @@ pub fn build_state(selected_acronym: &str) -> Value {
     let entries = type_entries();
     let selected: Result<ContractType, _> = selected_acronym.parse();
     let selected_type = selected.unwrap_or(ContractType::Pam);
+    // INVARIANT: the catalogue lists every engine type, PAM included, and an
+    // unparseable selection falls back to PAM above.
     let selected_entry = entries
         .iter()
         .find(|e| e.acronym == selected_type.as_acronym())

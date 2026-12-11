@@ -53,24 +53,43 @@
 //! comparison bound is `|engine - oracle| <= 1e-5 + 1e-8 x max(|engine|,
 //! |oracle|)` per numeric quantity; times and event types compare exactly.
 //!
-//! ## Scope (v2, honest)
+//! The v0.3 feature slices keep that bound. The `SC` series adds at most
+//! one event per month (46 more per contract), and the observed
+//! prepayments, penalties, `PRD`/`TD` and `IPCB` fixings a few more, so a
+//! contract carries at most about 150 events. The scaling multipliers
+//! (rate scale, at most about 1.4) and the `PPEF = A` redemption ratio each
+//! add one truncating money-scale operation to the events that use them.
+//! The accumulated absolute error then stays below
+//! `150 x 4 x 1e-9 x 3 x 1.4 = 2.6e-6`, still under the `1e-5` floor. The
+//! `AA` year fraction sums at most five per-year pieces, each truncated at
+//! the 1e-18 year scale, so it adds nothing measurable to the relative
+//! error; `30E360ISDA` and `28E336` are exact day counts like `30E360`.
 //!
-//! Covered: the full fixed-income core event set of PAM, LAM, NAM and ANN —
-//! `IED`, `PR`, `PRF` (ANN, `PRNXT` attribute absent), `IP`, `IPCI`, `RR`
-//! (with the `RRPF`/`RRPC` period and `RRLF`/`RRLC` life bounds), `RRF`,
-//! `MD` — with role signs, the section 3 schedule (stubs, `EOMC`,
-//! `BDC`, `NC`/`MF` calendars), the `A365`, `A360`, `30E360` day counts,
+//! ## Scope (v3, honest)
+//!
+//! Covered: the fixed-income event set of PAM, LAM, NAM and ANN — `IED`,
+//! `PR`, `PRF` (ANN, `PRNXT` attribute absent), `IP`, `IPCI`, `IPCB`
+//! (`NTL`), `RR` (with the `RRPF`/`RRPC` period and `RRLF`/`RRLC` life
+//! bounds), `RRF`, `SC`, `PRD`, `TD`, the observed `PP` with its `PY`
+//! penalty, and `MD` — with role signs, the section 3 schedule (stubs,
+//! `EOMC`, `BDC`, `NC`/`MF` calendars), the `A365`, `A360`, `AA`, `30E360`,
+//! `30E360ISDA` and `28E336` day counts, the `NT`, `NTIED` and `NTL`
+//! interest calculation bases, the scaling multipliers `NSC`/`ISC`,
+//! progressed contracts (`IED` < `SD`, starting from the states at `t0`),
 //! the LAM redemption machinery (`PRNXT` constant, capped at the remaining
-//! notional), the NAM net-redemption machinery and the ANN annuity amount
-//! function over the reference `PRF` fixing series.
-//! Not covered (and rejected with an error when met): fees, penalties,
-//! prepayment, purchase/termination, scaling, progressed contracts
-//! (`IED` < `SD`), `IPCB` semantics other than the `NT` default, LAM/NAM
-//! maturity inference and the LAM `PRNXT` default (the maturity and
-//! redemption attributes are required), NAM without `PRNXT`, the ANN
-//! amortization date horizon `AD` (the maturity attribute is required and
-//! dimensions the annuity), settlement currency conversion, and day counts
-//! other than the three above.
+//! notional), the NAM net-redemption machinery, the `prepaymentEffect`
+//! readings of SI-014 and the ANN annuity amount function over the
+//! reference `PRF` fixing series.
+//!
+//! Not covered: fees (`FER` set and non-zero is rejected with an error: the
+//! fixed-income engines schedule no `FP` event and never accrue `Feac`, so
+//! there is nothing to compare yet), observed analysis dates (`AD`) and
+//! credit events (`CE`, SI-015), LAM/NAM maturity inference and the LAM
+//! `PRNXT` default (the maturity and redemption attributes are required),
+//! NAM without `PRNXT`, the ANN amortization date horizon `AD` (the maturity
+//! attribute is required and dimensions the annuity), zero-coupon terms
+//! (`IPNR` absent; the corpus always carries a rate), `fixingDays`, and
+//! settlement currency conversion.
 //!
 //! ## Spec readings where the text required interpretation
 //!
@@ -160,13 +179,48 @@
 //!   evaluated after the reset by the dictionary sequence). With the
 //!   attribute present the payment stays constant (every recalculation
 //!   fixture is `PRNXT`-less).
+//! - Scaling (SI-016): every type starts from the `SCNT`/`SCIP` multipliers
+//!   (default 1) and the `SC` row re-fixes them to `O(SCMO, t) / SCCDD`, the
+//!   ratio form the official lam25/lam26 fixtures pin; the techspec spells
+//!   the update `(O - SCIED) / SCIED` with states starting from an index
+//!   level. `PR` and `MD` payoffs carry `Nsc`, `IP` and `MD` carry `Isc`; the
+//!   NAM/ANN notional falls by the unscaled net redemption (`STF_PR_NAM`).
+//! - The `PR`, `SC` and `IPCB` series drop the element calculated at the
+//!   maturity, which `MD` calculates, including a roll an `SC*` shift moves
+//!   onto the maturity (SI-017).
+//! - Progressed contracts (SI-018) start from the terms as at `t0`: `Nt =
+//!   sgn NT`, `Ipnr = IPNR`, `Ipcb` as at `IED`, `Ipac` the carried value or
+//!   the accrual on `Ipcb` since the last `IP` calculation time before `t0`;
+//!   every slot calculated before `t0` is history and is skipped, `IED`
+//!   included.
+//! - `PRD`/`TD` follow the PAM rows with the literal role sign (SI-001):
+//!   `PRD` pays `-sgn (PPRD + Ipac)` and keeps the accrual in `Ipac`; `TD`
+//!   pays `sgn (PTD + Ipac)` and zeroes `Nt`, `Ipac` and `Ipcb` but keeps
+//!   `Ipnr` (pam12, pam20). Events before the purchase, and at the purchase
+//!   date before `PRD` in the sequence, apply but are not reported (lam02);
+//!   nothing after `TD` is reported.
+//! - Observed prepayments (SI-012 to SI-014): a `PP` pays `sgn` times the
+//!   observed amount capped at the outstanding notional, accrues first and
+//!   re-fixes `Ipcb` unless the base is `NTL`; none is replayed under
+//!   `PPEF = N`. Each brings a `PY` before it (sequence 6 before 7) unless
+//!   the penalty type is absent or `N`: `A` pays `sgn PYRT`, `R` pays
+//!   `Y(Sd, t) Nt PYRT` and `I` pays `Y(Sd, t) Nt max(0, Ipnr -
+//!   O(RRMO, t))`, the signed notional carrying the role. Under `PPEF = A`
+//!   LAM and NAM scale `Prnxt` by `|Nt+| / |Nt-|` and ANN re-dimensions the
+//!   annuity over the remaining schedule.
+//! - The interest calculation base (SI-020): `NT` follows the notional;
+//!   `NTIED` starts at `sgn IPCBA` and follows `PR` and `PP` but not
+//!   `IPCI`; `NTL` starts at `sgn IPCBA` and changes only at the `IPCB`
+//!   fixings (`Ipcb+ = Nt-`). The ANN annuity grows the accrual on the
+//!   notional whatever the base.
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Weekday};
 use rust_decimal::Decimal;
 
+use actus_model::enums::{PenaltyType, PrepaymentEffect};
 use actus_model::{
     BusinessDayConvention, Calendar, ContractRole, ContractTerms, ContractType, Cycle, CyclePeriod,
-    DayCountConvention, EndOfMonthConvention, EventType,
+    DayCountConvention, EndOfMonthConvention, EventType, InterestCalculationBase, ScalingEffect,
 };
 
 /// Money fixed point: nano currency units.
@@ -201,6 +255,13 @@ pub struct OracleEvent {
     /// Post-event next principal redemption payment `PRNXT`, money fixed
     /// point (unsigned for LAM, role-signed for NAM and ANN; zero for PAM).
     pub next_principal_redemption: i128,
+    /// Post-event interest calculation base `IPCB`, money fixed point,
+    /// role-signed (PAM accrues on the notional and reports it here).
+    pub calculation_base: i128,
+    /// Post-event notional scaling multiplier `NSC`, rate fixed point.
+    pub notional_scaling: i128,
+    /// Post-event interest scaling multiplier `ISC`, rate fixed point.
+    pub interest_scaling: i128,
 }
 
 /// Converts oracle money fixed point to `Decimal` for comparison and
@@ -249,6 +310,30 @@ fn rate_of(value: Decimal) -> Result<i128, String> {
     rescale(value, RATE_DIGITS)
 }
 
+/// The observed inputs of one oracle evaluation, each a step function read
+/// at or before the requested time (techspec section "Risk Factor
+/// Observer"): the rate series of `marketObjectCodeOfRateReset`, the index
+/// series of `marketObjectCodeOfScalingIndex`, and the observed principal
+/// prepayments (`O^ev(CID, PP, t)`: time and unsigned amount).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OracleInputs<'a> {
+    /// Observed rate series (`RRMO`), ascending by time.
+    pub rates: &'a [(NaiveDateTime, Decimal)],
+    /// Observed scaling index series (`SCMO`), ascending by time.
+    pub scaling_index: &'a [(NaiveDateTime, Decimal)],
+    /// Observed principal prepayments: time and unsigned amount.
+    pub prepayments: &'a [(NaiveDateTime, Decimal)],
+}
+
+/// Evaluates a PAM, LAM, NAM or ANN contract independently of the engine,
+/// with every observed input (rates, scaling index, prepayments).
+pub fn evaluate(
+    terms: &ContractTerms,
+    inputs: &OracleInputs<'_>,
+) -> Result<Vec<OracleEvent>, String> {
+    evaluate_family(terms, inputs, Family::of(terms)?)
+}
+
 /// Evaluates a PAM contract independently of the engine.
 ///
 /// `risk` is the observed rate series for the terms' rate reset market
@@ -258,7 +343,7 @@ pub fn evaluate_pam(
     terms: &ContractTerms,
     risk: &[(NaiveDateTime, Decimal)],
 ) -> Result<Vec<OracleEvent>, String> {
-    evaluate_family(terms, risk, Family::Pam)
+    evaluate_family(terms, &rates_only(risk), Family::Pam)
 }
 
 /// Evaluates a LAM contract independently of the engine (see
@@ -267,7 +352,7 @@ pub fn evaluate_lam(
     terms: &ContractTerms,
     risk: &[(NaiveDateTime, Decimal)],
 ) -> Result<Vec<OracleEvent>, String> {
-    evaluate_family(terms, risk, Family::Lam)
+    evaluate_family(terms, &rates_only(risk), Family::Lam)
 }
 
 /// Evaluates a NAM contract independently of the engine (see
@@ -276,7 +361,7 @@ pub fn evaluate_nam(
     terms: &ContractTerms,
     risk: &[(NaiveDateTime, Decimal)],
 ) -> Result<Vec<OracleEvent>, String> {
-    evaluate_family(terms, risk, Family::Nam)
+    evaluate_family(terms, &rates_only(risk), Family::Nam)
 }
 
 /// Evaluates an ANN contract independently of the engine (see
@@ -285,7 +370,14 @@ pub fn evaluate_ann(
     terms: &ContractTerms,
     risk: &[(NaiveDateTime, Decimal)],
 ) -> Result<Vec<OracleEvent>, String> {
-    evaluate_family(terms, risk, Family::Ann)
+    evaluate_family(terms, &rates_only(risk), Family::Ann)
+}
+
+fn rates_only(risk: &[(NaiveDateTime, Decimal)]) -> OracleInputs<'_> {
+    OracleInputs {
+        rates: risk,
+        ..OracleInputs::default()
+    }
 }
 
 /// The fixed-income contract family the oracle evaluates.
@@ -309,10 +401,73 @@ impl Family {
     }
 }
 
+/// The interest calculation base semantics (techspec LAM states table,
+/// `Ipcb`; dictionary `interestCalculationBase`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BaseMode {
+    /// `NT`: interest accrues on the notional outstanding.
+    Notional,
+    /// `NTIED`: the base is fixed at the initial exchange (to `IPCBA`, or
+    /// the notional) and follows the notional through redemptions and
+    /// prepayments only (SI-020).
+    AtInitialExchange,
+    /// `NTL`: the lagged notional, re-fixed at the `IPCB` schedule only.
+    Lagged,
+}
+
+impl BaseMode {
+    fn of(terms: &ContractTerms, family: Family) -> BaseMode {
+        if family == Family::Pam {
+            return BaseMode::Notional;
+        }
+        match terms.interest_calculation_base {
+            Some(InterestCalculationBase::Ntied) => BaseMode::AtInitialExchange,
+            Some(InterestCalculationBase::Ntl) => BaseMode::Lagged,
+            _ => BaseMode::Notional,
+        }
+    }
+
+    /// Whether redemptions and prepayments re-fix the base to the notional.
+    fn follows_redemptions(self) -> bool {
+        self != BaseMode::Lagged
+    }
+}
+
+/// The signed interest calculation base at the initial exchange (or at a
+/// progressed `t0`): `sgn NT` under `NT`, otherwise `sgn IPCBA` with the
+/// notional standing in for an absent `IPCBA`.
+fn initial_base(terms: &ContractTerms, mode: BaseMode, sgn: i128) -> Result<i128, String> {
+    let notional = terms
+        .notional_principal
+        .ok_or("notionalPrincipal required")?;
+    let amount = match mode {
+        BaseMode::Notional => notional,
+        _ => terms.interest_calculation_base_amount.unwrap_or(notional),
+    };
+    Ok(sgn * money_of(amount)?)
+}
+
+/// Whether the scaling effect scales the notional (`SCEF = [x]N[x]`) and
+/// the interest (`SCEF = I[x][x]`).
+fn scaling_directions(effect: Option<ScalingEffect>) -> (bool, bool) {
+    match effect {
+        Some(ScalingEffect::Notional) => (true, false),
+        Some(ScalingEffect::Interest) => (false, true),
+        Some(ScalingEffect::InterestAndNotional) => (true, true),
+        Some(ScalingEffect::NoScaling) | None => (false, false),
+    }
+}
+
+/// `x` scaled by a rate fixed point multiplier, truncating.
+fn scaled(multiplier: i128, x: i128) -> Result<i128, String> {
+    checked_div(checked_mul(multiplier, x)?, RATE_ONE)
+}
+
 /// Evaluates one fixed-income contract independently of the engine.
+#[allow(clippy::too_many_lines)]
 fn evaluate_family(
     terms: &ContractTerms,
-    risk: &[(NaiveDateTime, Decimal)],
+    inputs: &OracleInputs<'_>,
     family: Family,
 ) -> Result<Vec<OracleEvent>, String> {
     let resolved = Family::of(terms)?;
@@ -322,22 +477,12 @@ fn evaluate_family(
             terms.contract_type
         ));
     }
-    if terms.scaling_effect.is_some()
-        || terms.notional_scaling_multiplier.is_some()
-        || terms.interest_scaling_multiplier.is_some()
-    {
-        return Err("oracle scope excludes scaling terms".to_string());
-    }
-    if terms.purchase_date.is_some() || terms.termination_date.is_some() {
-        return Err("oracle scope excludes purchase and termination".to_string());
+    if terms.fee_rate.is_some_and(|rate| !rate.is_zero()) {
+        return Err("oracle scope excludes fees (the engines schedule no FP)".to_string());
     }
     let dcc = terms
         .day_count_convention
         .ok_or("dayCountConvention required")?;
-    match dcc {
-        DayCountConvention::A365 | DayCountConvention::A360 | DayCountConvention::ThirtyE360 => {}
-        other => return Err(format!("oracle day count scope excludes {other}")),
-    }
     let ied = terms
         .initial_exchange_date
         .ok_or("initialExchangeDate required")?;
@@ -346,9 +491,7 @@ fn evaluate_family(
         .status_date
         .or(terms.contract_deal_date)
         .unwrap_or(ied);
-    if ied < t0 {
-        return Err("oracle scope excludes progressed contracts".to_string());
-    }
+    let progressed = ied < t0;
     let amortizing = matches!(family, Family::Lam | Family::Nam | Family::Ann);
     let (pranx, prcl) = if amortizing {
         (
@@ -384,6 +527,8 @@ fn evaluate_family(
         Some(ContractRole::Rpl) => -1,
         _ => 1,
     };
+    let mode = BaseMode::of(terms, family);
+    let (scales_notional, scales_interest) = scaling_directions(terms.scaling_effect);
 
     let redemption_times = pranx
         .zip(prcl.as_ref())
@@ -407,20 +552,35 @@ fn evaluate_family(
             emit: maturity,
         },
     ];
+    if let Some(prd) = terms.purchase_date {
+        slots.push(Slot {
+            kind: Kind::Purchase,
+            calc: prd,
+            emit: prd,
+        });
+    }
+    if let Some(td) = terms.termination_date {
+        slots.push(Slot {
+            kind: Kind::Termination,
+            calc: td,
+            emit: td,
+        });
+    }
     let mut first_redemption_emit = None;
     if let (Some(anchor), Some(cycle)) = (pranx.as_ref(), prcl.as_ref()) {
-        for (unshifted, emit) in schedule_series(*anchor, cycle, maturity, eomc, bdc, calendar) {
-            if unshifted == maturity {
-                continue;
-            }
+        for slot in fixing_slots(
+            Kind::PrincipalRedemption,
+            *anchor,
+            cycle,
+            maturity,
+            eomc,
+            bdc,
+            calendar,
+        ) {
             if first_redemption_emit.is_none() {
-                first_redemption_emit = Some(emit);
+                first_redemption_emit = Some(slot.emit);
             }
-            slots.push(Slot {
-                kind: Kind::PrincipalRedemption,
-                calc: calculation_time(bdc, unshifted, emit),
-                emit,
-            });
+            slots.push(slot);
         }
     }
     let mut resets = Vec::new();
@@ -445,7 +605,68 @@ fn evaluate_family(
             });
         }
     }
+    if scales_notional || scales_interest {
+        if let (Some(anchor), Some(cycle)) = (
+            terms.cycle_anchor_date_of_scaling_index,
+            terms.cycle_of_scaling_index.as_ref(),
+        ) {
+            slots.extend(fixing_slots(
+                Kind::Scaling,
+                anchor,
+                cycle,
+                maturity,
+                eomc,
+                bdc,
+                calendar,
+            ));
+        }
+    }
+    if mode == BaseMode::Lagged {
+        if let (Some(anchor), Some(cycle)) = (
+            terms.cycle_anchor_date_of_interest_calculation_base,
+            terms.cycle_of_interest_calculation_base.as_ref(),
+        ) {
+            slots.extend(fixing_slots(
+                Kind::BaseFixing,
+                anchor,
+                cycle,
+                maturity,
+                eomc,
+                bdc,
+                calendar,
+            ));
+        }
+    }
     slots.sort_by_key(|slot| (slot.calc, sequence_rank(slot.kind.event_type())));
+    // Observed prepayments (techspec PAM schedule rows PP and PY): none
+    // under `PPEF = N`; each brings a penalty at the same time unless the
+    // penalty type is `N` (the techspec's `'O'`). The schedule ends with
+    // the contract, so later observations are dropped (SI-012, SI-013).
+    if terms.prepayment_effect != Some(PrepaymentEffect::NoPrepayment) {
+        let end = slots.iter().map(|slot| slot.calc).max().unwrap_or(maturity);
+        let penalised = terms
+            .penalty_type
+            .is_some_and(|kind| kind != PenaltyType::NoPenalty);
+        let mut observed = Vec::new();
+        for (time, amount) in inputs.prepayments.iter().filter(|(time, _)| *time <= end) {
+            if penalised {
+                observed.push(Slot {
+                    kind: Kind::Penalty,
+                    calc: *time,
+                    emit: *time,
+                });
+            }
+            observed.push(Slot {
+                kind: Kind::Prepayment(money_of(amount.abs())?),
+                calc: *time,
+                emit: *time,
+            });
+        }
+        if !observed.is_empty() {
+            slots.extend(observed);
+            slots.sort_by_key(|slot| (slot.calc, sequence_rank(slot.kind.event_type())));
+        }
+    }
 
     let initial_redemption = match family {
         Family::Ann => match terms.next_principal_redemption_payment {
@@ -464,26 +685,38 @@ fn evaluate_family(
                     money_of(terms.accrued_interest.unwrap_or(Decimal::ZERO))?,
                     rate_of(terms.nominal_interest_rate.unwrap_or(Decimal::ZERO))?,
                     false,
-                )?
+                )
+                .unwrap_or(0)
             }
         },
-        Family::Lam | Family::Nam => match terms.next_principal_redemption_payment {
-            Some(prnxt) => money_of(prnxt)?,
-            None => 0,
-        },
+        Family::Lam => money_of(terms.next_principal_redemption_payment.unwrap_or_default())?,
+        Family::Nam => sgn * money_of(terms.next_principal_redemption_payment.unwrap_or_default())?,
         Family::Pam => 0,
     };
     let mut state = State {
         notional: 0,
         rate: 0,
         accrued: 0,
+        base: 0,
         next_principal_redemption: initial_redemption,
+        notional_scaling: rate_of(terms.notional_scaling_multiplier.unwrap_or(Decimal::ONE))?,
+        interest_scaling: rate_of(terms.interest_scaling_multiplier.unwrap_or(Decimal::ONE))?,
         status_date: t0,
     };
+    if progressed {
+        progressed_state(
+            terms, &mut state, mode, sgn, t0, maturity, dcc, eomc, bdc, calendar,
+        )?;
+    }
     let mut events = Vec::new();
     for slot in slots {
+        // A progressed contract starts from its states at `t0`: schedule
+        // elements calculated before the status date are history.
+        if slot.calc < t0 {
+            continue;
+        }
         let year = year_fraction(state.status_date, slot.calc, dcc)?;
-        let accrual = interest(year, state.rate, state.notional)?;
+        let accrual = interest(year, state.rate, state.base)?;
         let payoff = match slot.kind {
             Kind::InitialExchange => {
                 let notional = money_of(
@@ -495,41 +728,30 @@ fn evaluate_family(
                 state.notional = sgn * notional;
                 state.rate = rate_of(terms.nominal_interest_rate.unwrap_or(Decimal::ZERO))?;
                 state.accrued = initial_accrued(terms, ied, dcc, state.notional, state.rate, sgn)?;
-                match family {
-                    Family::Lam => {
-                        state.next_principal_redemption = money_of(
-                            terms
-                                .next_principal_redemption_payment
-                                .ok_or("nextPrincipalRedemptionPayment required")?,
-                        )?;
-                    }
-                    Family::Nam => {
-                        state.next_principal_redemption = sgn
-                            * money_of(
-                                terms
-                                    .next_principal_redemption_payment
-                                    .ok_or("nextPrincipalRedemptionPayment required")?,
-                            )?;
-                    }
-                    _ => {}
-                }
+                state.base = initial_base(terms, mode, sgn)?;
                 sgn * -checked_add(notional, premium)?
             }
             Kind::PrincipalRedemption if family == Family::Lam => {
                 state.accrued = checked_add(state.accrued, accrual)?;
-                let redemption = state.next_principal_redemption;
+                let redemption = state.next_principal_redemption.min(state.notional.abs());
                 state.notional = checked_sub(state.notional, sgn * redemption)?;
+                if mode.follows_redemptions() {
+                    state.base = state.notional;
+                }
                 state.next_principal_redemption = redemption.min(state.notional.abs());
-                sgn * redemption
+                sgn * scaled(state.notional_scaling, redemption)?
             }
             Kind::PrincipalRedemption => {
                 state.accrued = checked_add(state.accrued, accrual)?;
-                let mut payoff = checked_sub(state.next_principal_redemption, state.accrued)?;
-                if payoff.abs() > state.notional.abs() {
-                    payoff = state.notional;
+                let mut principal = checked_sub(state.next_principal_redemption, state.accrued)?;
+                if principal.abs() > state.notional.abs() {
+                    principal = state.notional;
                 }
-                state.notional = checked_sub(state.notional, payoff)?;
-                payoff
+                state.notional = checked_sub(state.notional, principal)?;
+                if mode.follows_redemptions() {
+                    state.base = state.notional;
+                }
+                scaled(state.notional_scaling, principal)?
             }
             Kind::PrincipalFixing => {
                 state.accrued = checked_add(state.accrued, accrual)?;
@@ -563,13 +785,16 @@ fn evaluate_family(
                 0
             }
             Kind::Interest => {
-                let payoff = checked_add(state.accrued, accrual)?;
+                let payoff = scaled(state.interest_scaling, checked_add(state.accrued, accrual)?)?;
                 state.accrued = 0;
                 payoff
             }
             Kind::Capitalization => {
                 state.notional = checked_add(state.notional, checked_add(state.accrued, accrual)?)?;
                 state.accrued = 0;
+                if mode == BaseMode::Notional {
+                    state.base = state.notional;
+                }
                 0
             }
             Kind::Reset => {
@@ -578,7 +803,7 @@ fn evaluate_family(
                     .market_object_code_of_rate_reset
                     .as_deref()
                     .ok_or("marketObjectCodeOfRateReset required for resets")?;
-                let observed = rate_of(observe(risk, code, slot.calc)?)?;
+                let observed = rate_of(observe(inputs.rates, code, slot.calc)?)?;
                 let multiplier = rate_of(terms.rate_multiplier.unwrap_or(Decimal::ONE))?;
                 let spread = rate_of(terms.rate_spread.unwrap_or(Decimal::ZERO))?;
                 let updated = checked_div(checked_mul(observed, multiplier)?, RATE_ONE)?;
@@ -609,15 +834,133 @@ fn evaluate_family(
                 state.rate = rate_of(terms.next_reset_rate.ok_or("nextResetRate required")?)?;
                 0
             }
-            Kind::Maturity => {
-                let payoff = checked_add(state.notional, state.accrued)?;
+            Kind::Scaling => {
+                // Techspec PAM SC row with the fixture-pinned ratio form
+                // (SI-016): the multiplier becomes O(SCMO, t) / SCCDD in
+                // each direction the scaling effect names.
+                state.accrued = checked_add(state.accrued, accrual)?;
+                let code = terms
+                    .market_object_code_of_scaling_index
+                    .as_deref()
+                    .ok_or("marketObjectCodeOfScalingIndex required for SC")?;
+                let observed = rate_of(observe(inputs.scaling_index, code, slot.calc)?)?;
+                let reference = rate_of(
+                    terms
+                        .scaling_index_at_contract_deal_date
+                        .ok_or("scalingIndexAtContractDealDate required for SC")?,
+                )?;
+                let factor = checked_div(checked_mul(observed, RATE_ONE)?, reference)?;
+                if scales_notional {
+                    state.notional_scaling = factor;
+                }
+                if scales_interest {
+                    state.interest_scaling = factor;
+                }
+                0
+            }
+            Kind::BaseFixing => {
+                state.accrued = checked_add(state.accrued, accrual)?;
+                state.base = state.notional;
+                0
+            }
+            Kind::Purchase => {
+                // Techspec PAM PRD row: the buyer pays the price plus the
+                // accrued interest, which stays in `Ipac` (SI-001 sign).
+                state.accrued = checked_add(state.accrued, accrual)?;
+                let price = money_of(
+                    terms
+                        .price_at_purchase_date
+                        .ok_or("priceAtPurchaseDate required")?,
+                )?;
+                sgn * -checked_add(price, state.accrued)?
+            }
+            Kind::Termination => {
+                state.accrued = checked_add(state.accrued, accrual)?;
+                let price = money_of(
+                    terms
+                        .price_at_termination_date
+                        .ok_or("priceAtTerminationDate required")?,
+                )?;
+                let payoff = sgn * checked_add(price, state.accrued)?;
                 state.notional = 0;
                 state.accrued = 0;
+                state.base = 0;
+                payoff
+            }
+            Kind::Penalty => {
+                // Techspec PAM PY row over the states before the
+                // prepayment (SI-013): `c = Y(Sd, t) Nt` carries the role
+                // sign through the signed notional.
+                let rate = terms.penalty_rate.unwrap_or(Decimal::ZERO);
+                let payoff = match terms.penalty_type {
+                    Some(PenaltyType::FixedPenalty) => sgn * money_of(rate)?,
+                    Some(PenaltyType::RelativePenalty) => {
+                        interest(year, rate_of(rate)?, state.notional)?
+                    }
+                    Some(PenaltyType::InterestRateDifferential) => {
+                        let code = terms
+                            .market_object_code_of_rate_reset
+                            .as_deref()
+                            .ok_or("marketObjectCodeOfRateReset required for PY")?;
+                        let market = rate_of(observe(inputs.rates, code, slot.calc)?)?;
+                        let differential = checked_sub(state.rate, market)?.max(0);
+                        interest(year, differential, state.notional)?
+                    }
+                    Some(PenaltyType::NoPenalty) | None => 0,
+                };
+                state.accrued = checked_add(state.accrued, accrual)?;
+                payoff
+            }
+            Kind::Prepayment(amount) => {
+                state.accrued = checked_add(state.accrued, accrual)?;
+                let before = state.notional;
+                let paid = sgn * amount.min(state.notional.abs());
+                state.notional = checked_sub(state.notional, paid)?;
+                if mode.follows_redemptions() {
+                    state.base = state.notional;
+                }
+                if terms.prepayment_effect == Some(PrepaymentEffect::ReducesRedemptionAmount) {
+                    // SI-014: LAM and NAM keep the redemption profile's
+                    // shape at the lower notional; ANN re-dimensions the
+                    // annuity over the remaining schedule.
+                    match family {
+                        Family::Lam | Family::Nam if before != 0 => {
+                            state.next_principal_redemption = checked_div(
+                                checked_mul(state.next_principal_redemption, state.notional.abs())?,
+                                before.abs(),
+                            )?;
+                        }
+                        Family::Ann if redemption_times.iter().any(|time| *time > slot.calc) => {
+                            state.next_principal_redemption = sgn
+                                * annuity_amount(
+                                    terms,
+                                    dcc,
+                                    &redemption_times,
+                                    slot.calc,
+                                    state.notional,
+                                    state.accrued,
+                                    state.rate,
+                                    true,
+                                )?;
+                        }
+                        _ => {}
+                    }
+                }
+                paid
+            }
+            Kind::Maturity => {
+                let payoff = checked_add(
+                    scaled(state.notional_scaling, state.notional)?,
+                    scaled(state.interest_scaling, state.accrued)?,
+                )?;
+                state.notional = 0;
+                state.accrued = 0;
+                state.base = 0;
                 payoff
             }
         };
         state.status_date = slot.calc;
-        if slot.emit >= ied {
+        if reported(terms, ied, t0, slot) {
             events.push(OracleEvent {
                 event_type: slot.kind.event_type(),
                 time: slot.emit,
@@ -626,6 +969,9 @@ fn evaluate_family(
                 rate: state.rate,
                 accrued: state.accrued,
                 next_principal_redemption: state.next_principal_redemption,
+                calculation_base: state.base,
+                notional_scaling: state.notional_scaling,
+                interest_scaling: state.interest_scaling,
             });
         }
     }
@@ -634,6 +980,111 @@ fn evaluate_family(
             .cmp(&(right.time, sequence_rank(right.event_type)))
     });
     Ok(events)
+}
+
+/// Whether an applied slot is reported: emitted at or after the initial
+/// exchange and the status date, and inside the purchase/termination
+/// window. At the purchase date only `PRD` and the kinds that follow it in
+/// the sequence are reported (an `IP` or `PR` due that day settles with the
+/// seller); nothing after the termination date is reported.
+fn reported(terms: &ContractTerms, ied: NaiveDateTime, t0: NaiveDateTime, slot: Slot) -> bool {
+    let emit = slot.emit;
+    if emit < ied || emit < t0 {
+        return false;
+    }
+    if let Some(prd) = terms.purchase_date {
+        let rank = sequence_rank(slot.kind.event_type());
+        if emit < prd || (emit == prd && rank < EventType::Purchase.priority()) {
+            return false;
+        }
+    }
+    if let Some(td) = terms.termination_date {
+        if emit > td {
+            return false;
+        }
+    }
+    true
+}
+
+/// The states at `t0` of a progressed contract (`IED < SD`, techspec PAM
+/// and LAM states tables): the terms describe the contract as at the status
+/// date, so `Nt = sgn NT`, `Ipnr = IPNR`, `Ipcb` as at the initial
+/// exchange, and `Ipac` the carried `IPAC` (role-signed) or the accrual
+/// since the last interest schedule time before `t0`
+/// (`Y(t^-, t0) Ipcb Ipnr`).
+#[allow(clippy::too_many_arguments)]
+fn progressed_state(
+    terms: &ContractTerms,
+    state: &mut State,
+    mode: BaseMode,
+    sgn: i128,
+    t0: NaiveDateTime,
+    maturity: NaiveDateTime,
+    dcc: DayCountConvention,
+    eomc: EndOfMonthConvention,
+    bdc: BusinessDayConvention,
+    calendar: Calendar,
+) -> Result<(), String> {
+    let notional = money_of(
+        terms
+            .notional_principal
+            .ok_or("notionalPrincipal required")?,
+    )?;
+    state.notional = sgn * notional;
+    state.rate = rate_of(terms.nominal_interest_rate.unwrap_or(Decimal::ZERO))?;
+    state.base = initial_base(terms, mode, sgn)?;
+    state.accrued = match (terms.nominal_interest_rate, terms.accrued_interest) {
+        (None, _) => 0,
+        (Some(_), Some(carried)) => sgn * money_of(carried)?,
+        (Some(_), None) => {
+            let previous = match (
+                terms.cycle_anchor_date_of_interest_payment,
+                terms.cycle_of_interest_payment.as_ref(),
+            ) {
+                (Some(anchor), Some(cycle)) => {
+                    schedule_series(anchor, cycle, maturity, eomc, bdc, calendar)
+                        .into_iter()
+                        .map(|(unshifted, emit)| calculation_time(bdc, unshifted, emit))
+                        .filter(|time| *time < t0)
+                        .max()
+                }
+                _ => None,
+            };
+            match previous {
+                Some(previous) => {
+                    interest(year_fraction(previous, t0, dcc)?, state.rate, state.base)?
+                }
+                None => 0,
+            }
+        }
+    };
+    Ok(())
+}
+
+/// A series `S(anchor, cycle, MD)` of `kind` slots without the maturity
+/// element (the shared shape of the `PR`, `SC` and `IPCB` schedule rows;
+/// the final element belongs to `MD`). An element whose calculation time
+/// is the maturity is the maturity element too: under an `SC*` convention
+/// a roll the shift moves onto the maturity date is calculated by `MD`
+/// (SI-017).
+fn fixing_slots(
+    kind: Kind,
+    anchor: NaiveDateTime,
+    cycle: &Cycle,
+    maturity: NaiveDateTime,
+    eomc: EndOfMonthConvention,
+    bdc: BusinessDayConvention,
+    calendar: Calendar,
+) -> Vec<Slot> {
+    schedule_series(anchor, cycle, maturity, eomc, bdc, calendar)
+        .into_iter()
+        .map(|(unshifted, emit)| Slot {
+            kind,
+            calc: calculation_time(bdc, unshifted, emit),
+            emit,
+        })
+        .filter(|slot| slot.calc != maturity)
+        .collect()
 }
 
 fn checked_add(left: i128, right: i128) -> Result<i128, String> {
@@ -768,6 +1219,13 @@ enum Kind {
     Capitalization,
     Reset,
     ResetFixed,
+    Scaling,
+    BaseFixing,
+    Purchase,
+    Termination,
+    Penalty,
+    /// A prepayment of the given unsigned money amount.
+    Prepayment(i128),
     Maturity,
 }
 
@@ -781,18 +1239,27 @@ impl Kind {
             Kind::Capitalization => EventType::InterestCapitalization,
             Kind::Reset => EventType::RateResetVariable,
             Kind::ResetFixed => EventType::RateResetFixed,
+            Kind::Scaling => EventType::ScalingIndexFixing,
+            Kind::BaseFixing => EventType::InterestCalculationBaseFixing,
+            Kind::Purchase => EventType::Purchase,
+            Kind::Termination => EventType::Termination,
+            Kind::Penalty => EventType::PenalytPayment,
+            Kind::Prepayment(_) => EventType::PrincipalPrepayment,
             Kind::Maturity => EventType::Maturity,
         }
     }
 }
 
-/// Interest calculation state (`NT`, `IPNR`, `IPAC`, `PRNXT`, `SD`), fixed
-/// point.
+/// Interest calculation state (`NT`, `IPNR`, `IPAC`, `IPCB`, `PRNXT`,
+/// `NSC`, `ISC`, `SD`), fixed point (the multipliers at rate scale).
 struct State {
     notional: i128,
     rate: i128,
     accrued: i128,
+    base: i128,
     next_principal_redemption: i128,
+    notional_scaling: i128,
+    interest_scaling: i128,
     status_date: NaiveDateTime,
 }
 
@@ -1164,10 +1631,22 @@ fn is_business_day(t: NaiveDateTime, calendar: Calendar) -> bool {
     }
 }
 
-/// The year fraction `Y(start, end, DCC)` for the covered conventions
-/// (techspec section "Year Fraction Convention"; the convention formulas
-/// are the standard act/365, act/360 and 30E/360 eurobond definitions).
-/// Result in year fixed point; truncating.
+/// The year fraction `Y(start, end, DCC)` (techspec section "Year Fraction
+/// Convention" defines the interface only; the convention formulas are the
+/// dictionary `dayCountConvention` descriptions in their standard market
+/// definitions). Result in year fixed point; truncating.
+///
+/// - `A365`, `A360`: actual days over a fixed 365 or 360.
+/// - `AA` (actual/actual, ISDA): each calendar year the period touches
+///   contributes its actual days over that year's length (366 in a leap
+///   year, else 365).
+/// - `30E360` (Eurobond): day of month capped at 30 on both ends.
+/// - `30E360ISDA`: a day of month that is the last day of its month counts
+///   as 30 on both ends (February included). The ISDA exception that keeps
+///   a February month end unadjusted when it is the termination date is not
+///   applied: the year fraction interface `Y(s, t)` carries no termination
+///   date (SI-019).
+/// - `28E336`: 28 days per month, 336 per year, day of month capped at 28.
 fn year_fraction(
     start: NaiveDateTime,
     end: NaiveDateTime,
@@ -1180,16 +1659,66 @@ fn year_fraction(
     match dcc {
         DayCountConvention::A365 => checked_div(checked_mul(days, YEAR_ONE)?, 365),
         DayCountConvention::A360 => checked_div(checked_mul(days, YEAR_ONE)?, 360),
+        DayCountConvention::Aa => actual_actual(start, end),
         DayCountConvention::ThirtyE360 => {
             let d1 = i128::from(start.day().min(30));
             let d2 = i128::from(end.day().min(30));
-            let month_span = i64::from(end.year() - start.year()) * 12 + i64::from(end.month())
-                - i64::from(start.month());
-            let span = i128::from(month_span * 30) + d2 - d1;
-            checked_div(checked_mul(span, YEAR_ONE)?, 360)
+            month_based(start, end, d1, d2, 30, 360)
         }
-        other => Err(format!("oracle day count scope excludes {other}")),
+        DayCountConvention::ThirtyE360Isda => {
+            let month_end = |t: NaiveDateTime| {
+                if t.day() == days_in_month(i64::from(t.year()), t.month()) {
+                    30
+                } else {
+                    i128::from(t.day())
+                }
+            };
+            month_based(start, end, month_end(start), month_end(end), 30, 360)
+        }
+        DayCountConvention::TwentyEightE336 => {
+            let d1 = i128::from(start.day().min(28));
+            let d2 = i128::from(end.day().min(28));
+            month_based(start, end, d1, d2, 28, 336)
+        }
     }
+}
+
+/// `((y2 - y1) x 12 + m2 - m1) x month + d2 - d1` days over `year` days.
+fn month_based(
+    start: NaiveDateTime,
+    end: NaiveDateTime,
+    d1: i128,
+    d2: i128,
+    month: i128,
+    year: i128,
+) -> Result<i128, String> {
+    let month_span = i128::from(end.year() - start.year()) * 12 + i128::from(end.month())
+        - i128::from(start.month());
+    let span = month_span * month + d2 - d1;
+    checked_div(checked_mul(span, YEAR_ONE)?, year)
+}
+
+/// Actual/actual: the period is cut at every January 1 it crosses; each
+/// piece counts its days over the length of its own calendar year.
+fn actual_actual(start: NaiveDateTime, end: NaiveDateTime) -> Result<i128, String> {
+    let mut total = 0i128;
+    let mut from = start;
+    while from < end {
+        let next_year = midnight(from.year() + 1, 1, 1);
+        let to = if next_year < end { next_year } else { end };
+        let year_length = if days_in_month(i64::from(from.year()), 2) == 29 {
+            366
+        } else {
+            365
+        };
+        let days = i128::from((to - from).num_days());
+        total = checked_add(
+            total,
+            checked_div(checked_mul(days, YEAR_ONE)?, year_length)?,
+        )?;
+        from = to;
+    }
+    Ok(total)
 }
 
 /// The interest accrual `Y x IPNR x NT` in money fixed point; every
