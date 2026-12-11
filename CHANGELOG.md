@@ -41,6 +41,15 @@ minor versions may break the API).
   #72). A note (`UDL`, any bond type) on reference entities (`COVE`): the
   first qualifying credit event after issue cuts the note with `XD` and an
   `STD` repaying `(1 - CECV) x Nt`; the accrued coupon is forfeited.
+- REP, repurchase agreement, as a preview engine (tier C, SI-056): a cash
+  leg (a PAM paying the repo interest at the repurchase) against collateral
+  (`COVI`), with optional two-way margining on the MAR schedule terms
+  (`MR` settles `CECV x cash owed - collateral value` beyond the minimum
+  transfer; the margin held returns at maturity).
+- TRSWP, total return swap, as a preview engine (tier C, SI-057): a funding
+  leg (`FIL`, any bond type, no principal exchange) against the growth of a
+  total return index (`UDL`) on the funding leg's interest dates, gross or
+  netted (`deliverySettlement = S`).
 
 ### Changed
 

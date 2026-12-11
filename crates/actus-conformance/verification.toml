@@ -166,3 +166,13 @@ note = "preview reading SI-054"
 tier = "C"
 issue = 11
 note = "preview reading SI-055"
+
+[REP]
+tier = "C"
+issue = 11
+note = "preview reading SI-056"
+
+[TRSWP]
+tier = "C"
+issue = 11
+note = "preview reading SI-057"

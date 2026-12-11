@@ -78,10 +78,10 @@ impl EngineRegistry {
     }
 
     /// A registry with every contract type engine of this crate: the 21
-    /// released dictionary types and the six unreleased taxonomy types.
-    /// BCS, CDSWP, MAR, BNDCP, PBN, ANX, NAX, BNDWR and CLNTE are preview
-    /// (tier C) readings without a techspec section or testbed (SI-030 to
-    /// SI-033, SI-051 to SI-055).
+    /// released dictionary types and the eight unreleased taxonomy types.
+    /// BCS, CDSWP, MAR, BNDCP, PBN, ANX, NAX, BNDWR, CLNTE, REP and TRSWP
+    /// are preview (tier C) readings without a techspec section or testbed
+    /// (SI-030 to SI-033, SI-051 to SI-057).
     ///
     /// This is the registry [`evaluate`] uses, and the one the conformance
     /// harness and the WASM bindings use.
@@ -115,6 +115,8 @@ impl EngineRegistry {
         registry.register(Box::new(crate::anx::AnxEngine));
         registry.register(Box::new(crate::nax::NaxEngine));
         registry.register(Box::new(crate::clnte::ClnteEngine));
+        registry.register(Box::new(crate::rep::RepEngine));
+        registry.register(Box::new(crate::trswp::TrswpEngine));
         registry
     }
 
@@ -257,6 +259,8 @@ mod tests {
             ContractType::Bndcp,
             ContractType::Bndwr,
             ContractType::Clnte,
+            ContractType::Rep,
+            ContractType::Trswp,
         ] {
             let err = evaluate(&terms_of(contract_type), &StateProviderStub).unwrap_err();
             assert!(
@@ -286,7 +290,7 @@ mod tests {
             reached += usize::from(registered);
         }
         assert_eq!(
-            reached, 27,
+            reached, 29,
             "one engine per dictionary type, plus the five preview types"
         );
         assert_eq!(reached, ContractType::ALL.len());

@@ -1,0 +1,118 @@
+[
+ {
+  "name": "repo-cash-leg",
+  "terms": {
+   "contractType": "REP",
+   "contractID": "rep01",
+   "contractRole": "RPA",
+   "statusDate": "2025-12-31T00:00:00",
+   "contractDealDate": "2025-12-31T00:00:00",
+   "currency": "USD",
+   "notionalPrincipal": "1000000",
+   "nominalInterestRate": "0.036",
+   "dayCountConvention": "30E360",
+   "initialExchangeDate": "2026-01-01T00:00:00",
+   "maturityDate": "2026-04-01T00:00:00",
+   "contractStructure": [
+    {
+     "object": {
+      "marketObjectCode": "BOND-X"
+     },
+     "referenceType": "MOC",
+     "referenceRole": "COVI"
+    }
+   ]
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {},
+   "observedEvents": [],
+   "creditEvents": []
+  }
+ },
+ {
+  "name": "repo-margined",
+  "terms": {
+   "contractType": "REP",
+   "contractID": "rep01",
+   "contractRole": "RPA",
+   "statusDate": "2025-12-31T00:00:00",
+   "contractDealDate": "2025-12-31T00:00:00",
+   "currency": "USD",
+   "notionalPrincipal": "1000000",
+   "nominalInterestRate": "0.036",
+   "dayCountConvention": "30E360",
+   "initialExchangeDate": "2026-01-01T00:00:00",
+   "maturityDate": "2026-04-01T00:00:00",
+   "contractStructure": [
+    {
+     "object": {
+      "marketObjectCode": "BOND-X"
+     },
+     "referenceType": "MOC",
+     "referenceRole": "COVI"
+    }
+   ],
+   "coverageOfCreditEnhancement": "1.02",
+   "boundaryValue": "5000",
+   "boundaryMonitoringAnchorDate": "2026-01-31T00:00:00",
+   "boundaryMonitoringCycle": "P1ML0"
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {
+    "BOND-X": {
+     "2026-01-31T00:00:00": "1020000",
+     "2026-02-28T00:00:00": "1000000",
+     "2026-03-31T00:00:00": "1030000"
+    }
+   },
+   "observedEvents": [],
+   "creditEvents": []
+  }
+ },
+ {
+  "name": "repo-borrower-margined",
+  "terms": {
+   "contractType": "REP",
+   "contractID": "rep01",
+   "contractRole": "RPL",
+   "statusDate": "2025-12-31T00:00:00",
+   "contractDealDate": "2025-12-31T00:00:00",
+   "currency": "USD",
+   "notionalPrincipal": "1000000",
+   "nominalInterestRate": "0.036",
+   "dayCountConvention": "30E360",
+   "initialExchangeDate": "2026-01-01T00:00:00",
+   "maturityDate": "2026-04-01T00:00:00",
+   "contractStructure": [
+    {
+     "object": {
+      "marketObjectCode": "BOND-X"
+     },
+     "referenceType": "MOC",
+     "referenceRole": "COVI"
+    }
+   ],
+   "coverageOfCreditEnhancement": "1.02",
+   "boundaryValue": "5000",
+   "boundaryMonitoringAnchorDate": "2026-01-31T00:00:00",
+   "boundaryMonitoringCycle": "P1ML0"
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {
+    "BOND-X": {
+     "2026-01-31T00:00:00": "1020000",
+     "2026-02-28T00:00:00": "1000000",
+     "2026-03-31T00:00:00": "1030000"
+    }
+   },
+   "observedEvents": [],
+   "creditEvents": []
+  }
+ }
+]
