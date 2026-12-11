@@ -870,3 +870,231 @@ periods:
   - the ignored observations and the initial default.
 
   The unit tests in `performance.rs` pin the change list itself.
+
+
+## SI-030: BCS, a preview reading of the boundary controlled switch
+
+**Status.** Preview, tier C: no techspec section, no testbed, no
+independently read reference implementation. The behaviour is a reading
+of the dictionary alone and may change when the standard defines the type.
+
+**Missing spec.** The techspec (`vendor/actus/techspecs/actus-techspecs.tex`)
+has no BCS section: no schedule, states or functions tables. The dictionary
+v1.4 does define the type:
+- Taxonomy `boundaryControlledSwitch`: "a derivative contract with
+  subcontract legs which can be activated (knocked in) or extinguished
+  (knocked out) when the underlying asset price reaches a specified
+  value … with a single boundary". Coverage: single-boundary knock-in and
+  knock-out barrier options, and bonus contracts.
+- Terms (group "Boundary"): `boundaryValue` (BV), `boundaryDirection` (BDR:
+  `INCR` triggers when the observed value is `>=` BV, `DECR` when it is
+  `<=` BV), `boundaryEffect` (BEF: `INFIL`, `INSEL` knock a leg in, `OUT`
+  knocks the active leg out; "monitoring of the boundary stops"),
+  `boundaryLegInitiallyActive` (BLIA: `FIL`, `SEL`, `Null`, default "no
+  active subcontract"), and the monitoring schedule `BMANX`, `BMCL`, `BMED`.
+  The BCS matrix makes them applicable together with `marketObjectCode`,
+  `contractStructure`, `purchaseDate`, `terminationDate` and `maturityDate`.
+- Events: `BDM` (boundaryMonitor, "compare asset price with boundary
+  value", sequence 22) and `BDC` (boundary, "underlying asset price crossed
+  boundary", sequence 23).
+- States: `boundaryLeg1ActiveFlag`, `boundaryLeg2ActiveFlag`,
+  `boundaryCrossedFlag` (version history v1.4 items 2 to 5).
+
+**Readings considered.**
+1. *Crossing test.* (a) A level test at each monitoring time, as the BDR
+   allowed-value descriptions state. (b) A motion test, a crossing between
+   two consecutive observations from the other side. (a) is chosen: it is
+   what the dictionary text says, and (b) needs an observation the
+   contract does not carry before the first monitoring time.
+2. *Missing observation.* (a) An error, as OPTNS raises for a missing
+   underlying. (b) No crossing. (b) is chosen, as CEC and CEG treat an
+   unobserved credit event: an unobserved boundary cannot be proven
+   crossed. The step function of `RiskFactorProvider::index` applies, so
+   an earlier observation still counts.
+3. *Events at the crossing time.* A leg event at the crossing time goes
+   (a) to the leg active before the crossing, or (b) to the one after it.
+   (a) is chosen because every leg event type has a lower sequence number
+   than `BDC` (23), so at that instant the leg's event happens before the
+   boundary is crossed.
+4. *Role sign.* (a) Override the leg roles, as SWAPS does, or (b) evaluate
+   each leg under its own role and multiply by the parent sign. (b) is
+   chosen: BCS legs are any contract type (options, bonds), and the
+   dictionary gives no leg-role mapping for BCS.
+
+**Chosen.** `crates/actus-engine/src/bcs.rs`:
+- **Legs.** `FIL`/`SEL` references by role, else by array order. The second
+  leg is optional unless the boundary terms activate it. Each leg runs
+  through its own engine (every non-composed type) under its own role.
+- **Monitoring.** `BDM` on `S(BMANX, BMCL, BMED)` (the end date included,
+  business-day shifted), capped by `TD` and `MD`. The first crossing emits
+  a `BDC` at that time and stops monitoring.
+- **Switch.** BLIA's leg is active up to and including the crossing time,
+  BEF's leg after it (`OUT`: none). The stream carries each leg's events
+  while it is active; payoff, notional and accrued interest are multiplied
+  by the parent role sign (`BUY` `+1`, `SEL` `-1`).
+- **Window.** `PRD` pays `-sgn · PPRD` and hides earlier events (monitoring
+  before the purchase still decides which leg the buyer acquires); `TD`
+  pays `sgn · PTD` and hides later events; `MD` hides later events and
+  closes with a zero payoff. `PRD`, `TD` and `MD` are optional for the
+  engine although the matrix marks `PRD`, `PPRD` and `MD` base-required.
+- **Order.** BCS keeps the dictionary rank of `XD` (20) in
+  `event::sequence_rank_for`, like OPTNS and FUTUR, so an option leg's
+  `MD, XD, STD` order survives the parent sort.
+- **Unread.** The states are not added to `ContractState`: the active leg
+  and the crossing are visible as the `BDC` event. `boundaryCrossedFlag`
+  is not in the BCS matrix and is not modelled. `quantity`,
+  `deliverySettlement` and `settlementPeriod` are applicable but unread.
+
+**Evidence.**
+- Dictionary text and version history as cited above.
+- *Reference.* actus-core's `BoundaryControlledSwitch` was not read: the
+  mirror cited at the top is actus-core 1.0.1, which predates v1.4. As far
+  as it is known, it monitors the underlying, knocks child contracts in or
+  out at a crossing and evaluates them as child contracts, which this
+  reading follows; the dictionary event names `BDM`/`BDC` are used.
+- *Tests.* Nine hand-computed unit tests in `bcs.rs`: no crossing, a step-up
+  switch, knock-out, knock-in from no leg, the seller role with a
+  purchase window, termination, the step function and missing
+  observations, and the error paths. Seeds:
+  `crates/actus-testgen/seeds/bcs.json` (including a knock-in call over an
+  OPTNS leg).
+
+## SI-031: CDSWP, a preview reading of the credit default swap
+
+**Status.** Preview, tier C (see SI-030).
+
+**Missing spec.** The taxonomy entry (`creditDefaultSwap`, family
+"Combined", status "Implemented": "a payment is triggered if one or more
+of the underlying counterparties defaults") is all the standard defines.
+The techspec has no CDSWP section, the applicability matrix has no CDSWP
+column (the generated tables are empty) and no dictionary term mentions
+the type.
+
+**Readings considered.**
+1. *No engine*, recording a decision to defer. Rejected by the v0.3
+   decision to implement the three remaining types.
+2. *Protection leg only*: CEG with the swap's roles. Rejected: a CDS
+   without its premium is a guarantee, which CEG already is.
+3. *CEG protection plus a premium leg paid by the buyer.* Chosen: the
+   smallest reading that is a CDS, built entirely from existing terms and
+   the CEG machinery.
+
+**Chosen.** `crates/actus-engine/src/cdswp.rs`:
+- **Reference entities.** The covered references of `contractStructure`,
+  read as CEG reads them (`ceg::covered_contracts`: `COVE`-tagged, else
+  embedded `CNT`; `CID` references name a contract by identifier).
+- **Protection.** `CECV · exposure`, with the exposure the swap's own
+  `notionalPrincipal` when set, else the covered aggregate per
+  `guaranteedExposure` (`ceg::exposure`, SI-010). `CECV` (default 1) is
+  where a recovery convention goes (0.6 for a 40 % recovery). The first
+  qualifying credit event (`credit_enhancement::credit_event_trigger`:
+  covered identifier, performance equal to `CETC`, default `DF`, at or
+  before maturity) emits `XD` (zero payoff, the signed protection as
+  state) and `STD` at the event plus `settlementPeriod`, paying
+  `sgn · (protection − accrued premium)`. The swap then terminates.
+- **Premium.** The CEG fee schedule (`FEANX`, `FECL`, `FER`, `FEB`) is the
+  premium. Each `FP` pays `−sgn · premium`: the protection buyer pays.
+  This deliberately differs from CEG, whose testbed pays the fee to the
+  `BUY` side. Premiums after the credit event are dropped; the premium
+  accrued since the last premium date (`ceg::accrued_fee`) is netted into
+  the settlement, as a CDS settles the accrued premium on default.
+- **Without a credit event** the premiums run to maturity (`MD`, else the
+  latest covered maturity) and a zero-payoff `MD` closes. `PRD` after the
+  status date pays `−sgn · PPRD` (an upfront payment).
+- **Roles.** `BUY` (protection buyer) `+1`, `SEL` (seller) `−1`.
+
+**Evidence.** Taxonomy text only; the CEG reading (SI-010) is reused
+unchanged. Nine hand-computed unit tests in `cdswp.rs` (premiums, default
+net of the accrued premium, seller mirror, coverage, reference-entity
+exposure, settlement delay, non-qualifying events, upfront payment,
+errors) and the seeds `crates/actus-testgen/seeds/cdswp.json`.
+
+## SI-032: MAR, a preview reading of margining
+
+**Status.** Preview, tier C (see SI-030).
+
+**Missing spec.** The taxonomy entry (`margining`, family "Credit
+Enhancement": "traces the value changes and the different margin
+categories like initial and variation margin"; coverage "margin contracts
+as applied in central depositories for any underlying or portfolio") and
+the event `MR` (marginCall, "scheduled margin call", sequence 15) are all
+the standard defines. There is no techspec section, no applicability
+column and no margining term.
+
+**Readings considered.**
+1. *Which value.* (a) The covered contracts' own cash-flow states (CEG
+   `NO`/`NI`). (b) Their observed market values, as CEC values `MV`
+   exposures and covering collateral. (b) is chosen: the taxonomy says
+   MAR "traces the value changes", and margins follow market value.
+2. *Which schedule.* No margining cycle term exists. Candidates: the fee
+   cycle (`FEANX`/`FECL`), the optionality cycle (`OPANX`/`OPCL`) and the
+   boundary monitoring cycle (`BMANX`/`BMCL`/`BMED`). The boundary terms
+   are chosen: they are the only dictionary terms whose description is a
+   periodic check of an observed market value ("how often the system
+   checks … the market value of the underlying asset"); fees and
+   optionality carry other meanings in other types.
+3. *Which threshold.* `boundaryValue`, for the same reason, read as the
+   minimum transfer amount; the alternative was no threshold at all.
+4. *Which margin categories.* Initial margin as an independent amount
+   (`notionalPrincipal` at `initialExchangeDate`), variation margin as the
+   scaled change of value. Credit events and close-out are left to CEC and
+   CEG, which already model them, to keep the reading small.
+
+**Chosen.** `crates/actus-engine/src/mar.rs`:
+- **Covered value.** `V(t) = Σ obs(rf, MOC_i, t)` over the covered
+  references (`COVE`, else all): an embedded contract's
+  `marketObjectCode`, or a `MOC` reference's code. A date with any value
+  unobserved is skipped (as in SI-030).
+- **Schedule.** `S(BMANX, BMCL, BMED)`, with `BMED` defaulting to and capped
+  at the maturity (`maturityDate`, else the latest covered maturity);
+  dates after the status date only.
+- **Initial margin.** `MR` paying `sgn · NT` at `IED` (default `BMANX`). At
+  or before the status date it is history: the balance starts at `NT`.
+- **Variation margin.** The reference value starts at
+  `marketValueObserved`, else at the first valuation. A call is
+  `VM = CECV · (V(t) − V_ref)`. When `|VM| ≥ |BV|` and `VM ≠ 0`, `MR` pays
+  `sgn · VM` and the reference resets to `V(t)`; below it nothing moves and
+  moves accumulate. Calls are two-way.
+- **Maturity.** `MD` returns the balance: `−sgn · balance`.
+- **States and roles.** Every event's notional is the signed collateral
+  balance. The secured party (`RPA`, `+1`) receives margin as the covered
+  value rises; the poster (`RPL`, `−1`) mirrors it.
+
+**Evidence.** Taxonomy and event dictionary text only. Seven hand-computed
+unit tests in `mar.rs` (variation margin past the minimum transfer, the
+poster mirror, the first-valuation reference with coverage, initial margin
+as history, several covered values with the covered maturity, missing
+terms, invalid references) and the seeds
+`crates/actus-testgen/seeds/mar.json`.
+
+## SI-033: Preview applicability tables for CDSWP and MAR
+
+**Missing spec.** The applicability matrix has no CDSWP or MAR column, so
+the generated `applicability::tables` are empty for both: every attribute
+would be "not applicable", and no CDSWP or MAR terms could validate.
+
+**Readings considered.** (a) Leave the tables empty and skip validation
+for the two types. (b) Add the columns to the generated tables through a
+codegen extension, like the event types of SI-005. (c) Keep the generated
+tables as the dictionary's truth and add hand-written preview tables next
+to them. (c) is chosen: (b) would make the generated code claim a
+dictionary matrix that does not exist, and (a) would let the validator
+accept any attribute.
+
+**Chosen.** `crates/actus-model/src/interpreted.rs`: `interpreted::tables`
+returns the generated table for every type except CDSWP and MAR, whose
+tables list exactly the attributes their engines read (SI-031, SI-032)
+plus the administrative identifiers. The required sets are what the
+engines need to evaluate (`contractRole`, `contractStructure`,
+`statusDate`, and for MAR the margining anchor and cycle). The WASM
+validator (`dto::validate_terms`), the WASM forms (`specs::param_specs`)
+and the Explorer use these tables; the applicability metadata and the
+Explorer's matrix still show the dictionary, where both columns are
+empty. BCS needs no preview table: the dictionary matrix covers it. No
+new event type was needed: `BDM`, `BDC` and `MR` are in the v1.4 event
+dictionary.
+
+**Evidence.** `interpreted.rs` tests check that every other type keeps its
+generated table and that the preview tables only list dictionary terms,
+sorted, with required ⊆ applicable. `specs.rs` checks that the default
+terms of all three types validate and evaluate to a non-empty stream.

@@ -7,7 +7,7 @@ differential conformance harness against the official actusfrf testbeds.
 | Crate | Purpose |
 |-------|---------|
 | `actus-model` | Contract terms vocabulary generated from the ACTUS dictionary; vendored testbed vectors |
-| `actus-engine` | Schedule generation, state variables, event sequencing, day counts; contract types PAM, ANN, LAM, LAX, NAM, CEC, CLM, CSH, UMP, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, CEG |
+| `actus-engine` | Schedule generation, state variables, event sequencing, day counts; contract types PAM, ANN, LAM, LAX, NAM, CEC, CLM, CSH, UMP, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, CEG, and the preview types BCS, CDSWP, MAR |
 | `actus-conformance` | Deterministic seeded corpus, oracle, comparator; differential tests vs the actusfrf testbeds |
 | `actus-wasm` | wasm-bindgen bindings: JSON terms → evaluated event schedules, applicability metadata and validation for browsers |
 | `actus-web` | "ACTUS Explorer" web visualizer: WebUI (Microsoft SSR framework) frontend + axum server, driven by `actus-wasm` |
@@ -19,15 +19,20 @@ the actusfrf dictionary/techspecs/tests are vendored under `vendor/actus/`).
 
 ## Status: pre-1.0, under active development
 
-Engines exist for 18 of the 21 dictionary contract types (BCS, CDSWP and
-MAR have none yet), and `actus_engine::evaluate` dispatches to all of them.
-How thoroughly each type is checked varies:
+Engines exist for all 21 dictionary contract types, and
+`actus_engine::evaluate` dispatches to all of them. How thoroughly each type
+is checked varies:
 
 - PAM, LAM, NAM and ANN pass their official actusfrf testbeds and agree
   with an independent oracle on a 2048-case differential corpus.
 - LAX is gated on the LAM testbed and corpus (a LAX without arrays is a LAM).
 - CSH, CLM, SWAPS and CEC pass their official testbeds.
 - The remaining types have hand-computed unit tests only.
+- BCS, CDSWP and MAR are **preview (tier C)** engines: the techspec has no
+  section for them, no testbed exists, and the dictionary defines terms for
+  BCS only. Each implements a documented reading
+  ([`docs/spec-interpretations.md`](docs/spec-interpretations.md) SI-030 to
+  SI-033) that may change when the standard defines the type.
 
 CI runs all of it on every push, with a 95% line coverage floor. The plan
 to v1.0, including formal verification and the web explorer, is in

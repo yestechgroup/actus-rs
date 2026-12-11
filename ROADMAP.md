@@ -35,7 +35,9 @@ issues (it needs `gh` with write access).
 - **Generated vocabulary.** Terms, events, contract types and applicability
   are generated from the vendored ACTUS dictionary v1.4, and tests check that
   the generated code covers the dictionary exactly.
-- **Engines exist for 18 of the 21 dictionary contract types.**
+- **Engines exist for all 21 dictionary contract types.** BCS, CDSWP and
+  MAR are preview (tier C) readings without a techspec section or testbed
+  (SI-030 to SI-033).
 - **Tests:** 336, all green in about 1 s. Workspace line coverage is
   **88.2 %** (cargo-llvm-cov).
 
@@ -43,10 +45,10 @@ issues (it needs `gh` with write access).
 
 | Area | Finding |
 |------|---------|
-| Verification breadth | All 18 engines now run against official testbeds: 275/277 contracts pass, and the two failures are documented testbed quirks (vendor README 10 and 11). Only the 4 fixed-income types have the oracle; the other 14 have no independent implementation to compare against. |
+| Verification breadth | The 18 non-preview engines now run against official testbeds: 275/277 contracts pass, and the two failures are documented testbed quirks (vendor README 10 and 11). Only the 4 fixed-income types have the oracle; the other 14 have no independent implementation to compare against. |
 | Known defects | Issues #2–#8 are spec-behaviour gaps in the loan family: PP/PY events, contract performance, scaling re-fixing, post-t0 status date crash, LAM over-redemption. PP/PY (SI-012, SI-013) and contract performance (SI-015, #4) are now addressed. |
 | Corpus exclusions | Scaling (`SC`), fees, prepayment/penalty (the engines replay `PP` and emit `PY`, SI-012 and SI-013, but the oracle does not model them), purchase/termination, progressed contracts (`IED < SD`), the `Aa`/`30E360ISDA`/`28E336` day counts, and non-`NT` interest calculation base are all excluded from differential testing (`corpus.rs` docs). |
-| Missing types | BCS, CDSWP and MAR are in the dictionary as "Implemented" but have no engine. |
+| Preview types | BCS, CDSWP and MAR now have preview (tier C) engines. The techspec has no section for any of them, no testbed exists, and the dictionary gives terms for BCS only; CDSWP and MAR read existing terms (SI-030 to SI-033). Their behaviour is a documented reading, verified by hand-computed unit tests only. |
 | No formal methods | There are no proofs yet. Schedule and day count code is small, total and bounded, which makes it a natural target for Kani. |
 | Panics in library code | There are 24 `unwrap`/`expect`/`panic!` sites outside test modules in engine, model and wasm, 11 of them in `schedule.rs` and 3 in `daycount.rs`. They look like invariants, but none are documented or proven, and untrusted JSON reaches them through WASM. These are good first targets for Kani. |
 | Public API footgun | `actus_engine::evaluate()` uses an **empty** registry and always returns `UnsupportedContractType`. Its doc comment still says "in this wave". The real registry is copy-pasted in `actus-conformance` and `actus-wasm`. |

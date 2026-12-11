@@ -13,7 +13,8 @@ Everything since the crates were imported from `onboarding-os`.
 
 - Engines for 18 of the 21 ACTUS dictionary v1.4 contract types: PAM, LAM,
   LAX, NAM, ANN, CLM, UMP, CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS,
-  FUTUR, CEG and CEC. BCS, CDSWP and MAR have no engine yet.
+  FUTUR, CEG and CEC. BCS, CDSWP and MAR followed as preview engines (see
+  the end of this list).
 - `actus-wasm`: wasm-bindgen bindings for validation, evaluation and
   applicability metadata, tested natively and in a real wasm runtime.
 - `actus-web`: the ACTUS Explorer web visualizer (issue #1), with client unit
@@ -33,7 +34,7 @@ Everything since the crates were imported from `onboarding-os`.
   - `fuzz/`: cargo-fuzz targets `json_raw` and `terms_structured`, with a
     nightly CI job.
   - `crates/actus-testgen`: a structure-aware generator of extreme but
-    well-formed terms for all 18 engine types, with seed contracts in
+    well-formed terms for all 21 engine types, with seed contracts in
     `seeds/*.json`.
   - A stable "never panic, bounded time" property test
     (`tests/never_panics.rs`).
@@ -92,6 +93,32 @@ Everything since the crates were imported from `onboarding-os`.
     default.
   - A contract whose terms are already `DF` reports no events (#4).
 - `ContractPerformance` implements `Default` (`PF`).
+- Preview (tier C) engines for the last three dictionary types, so every
+  one of the 21 has an engine. None has a techspec section or testbed;
+  each is a documented reading with hand-computed unit tests:
+  - BCS (SI-030): boundary monitoring events `BDM` on the underlying, a
+    `BDC` at the first crossing, and the knock-in or knock-out switch
+    between the `FIL` and `SEL` legs, whose events pass through a
+    `PRD`/`TD`/`MD` window.
+  - CDSWP (SI-031): the CEG credit-event protection (`XD`, `STD` net of the
+    accrued premium) with the fee schedule as the premium the protection
+    buyer pays (`FP`).
+  - MAR (SI-032): initial and variation margin calls (`MR`) on the observed
+    value of the covered contracts, past a minimum transfer amount, on the
+    boundary monitoring schedule; `MD` returns the collateral.
+- `ContractTerms` gains the dictionary boundary terms `boundaryValue`,
+  `boundaryDirection`, `boundaryEffect`, `boundaryLegInitiallyActive`,
+  `boundaryMonitoringAnchorDate`, `boundaryMonitoringCycle` and
+  `boundaryMonitoringEndDate`, with the enums `BoundaryDirection`,
+  `BoundaryEffect` and `BoundaryLeg` (breaking for struct literals).
+- `actus_model::interpreted::tables`: the applicability the engines read,
+  with preview tables for CDSWP and MAR, whose dictionary matrix is empty
+  (SI-033). The WASM validator and the Explorer forms use it.
+- BCS keeps the dictionary rank of `XD` in `sequence_rank_for`, like OPTNS
+  and FUTUR.
+- The Explorer, the WASM default terms and the test generator cover BCS,
+  CDSWP and MAR, with hand-written seeds in
+  `crates/actus-testgen/seeds/{bcs,cdswp,mar}.json`.
 
 ### Changed
 
