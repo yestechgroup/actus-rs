@@ -228,6 +228,8 @@ pub(crate) fn add_period(
         "W" => at
             .checked_add_signed(Duration::weeks(n))
             .ok_or_else(|| EngineError::InvalidTransition("settlementPeriod overflow".into())),
+        // A zero period is the time itself (no cycle has length zero).
+        "M" | "Y" if n == 0 => Ok(at),
         "M" | "Y" => {
             let cycle_period = if period == "M" {
                 CyclePeriod::Month

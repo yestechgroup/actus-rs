@@ -14,8 +14,9 @@
 //!
 //! **Capped run** (techspec CAPFL schedule): the underlying is evaluated
 //! once without `RRLC`/`RRLF` and once with the strikes set as its life cap
-//! `RRLC` and life floor `RRLF` (the parent's values, falling back to the
-//! underlying's own when the parent carries none). The underlying engine's
+//! `RRLC` and life floor `RRLF`: the parent's values, a strike the parent
+//! leaves unset staying undefined (SI-045), and the underlying's own only
+//! when the parent carries neither. The underlying engine's
 //! own rate reset transition `Ipnr+ = min(max(Ipnr + Δr, RRLF), RRLC)`
 //! applies them (`common::reset_rate`, #43), after `RRMLT` and `RRSP` and
 //! together with any period cap or floor the underlying carries. Both runs
@@ -63,8 +64,14 @@ impl ContractEngine for CapflEngine {
         risk: &dyn RiskFactorProvider,
     ) -> Result<Vec<ContractEvent>, EngineError> {
         let child = underlying_terms(terms)?;
-        let cap = terms.life_cap.or(child.life_cap);
-        let floor = terms.life_floor.or(child.life_floor);
+        // The capped run takes the CAPFL strikes, an unset one staying
+        // undefined (SI-045); only a CAPFL without either strike falls back
+        // to the underlying's own.
+        let (cap, floor) = if terms.life_cap.is_some() || terms.life_floor.is_some() {
+            (terms.life_cap, terms.life_floor)
+        } else {
+            (child.life_cap, child.life_floor)
+        };
         if cap.is_none() && floor.is_none() {
             return Err(EngineError::InvalidTransition(
                 "CAPFL needs a lifeCap (RRLC) or lifeFloor (RRLF) strike".to_string(),
@@ -380,6 +387,38 @@ mod tests {
                 Decimal::ZERO,
                 Decimal::ZERO,
                 dec!(5000),
+                Decimal::ZERO,
+                Decimal::ZERO
+            ]
+        );
+    }
+
+    /// Techspec CAPFL schedule (SI-045): the capped run sets `RRLC = RRLC`
+    /// and `RRLF = RRLF` of the CAPFL terms, so a strike the parent leaves
+    /// unset is undefined in both runs, whatever the underlying carries.
+    #[test]
+    fn the_underlying_strikes_do_not_complete_a_one_sided_parent() {
+        let mut child = embedded_underlying(&golden()).expect("child");
+        child.life_cap = Some(dec!(0.08));
+        child.life_floor = Some(dec!(0.015));
+        let mut capfl = golden();
+        capfl.life_floor = None;
+        capfl.contract_structure = Some(vec![ContractReference::contract(
+            child,
+            ContractReferenceRole::Underlying,
+        )]);
+        let events = CapflEngine
+            .evaluate(&capfl, &crossing_risk())
+            .expect("events");
+        let ips: Vec<Decimal> = events.iter().map(|e| e.payoff).collect();
+        // Only the 6% observation above the parent's 5% cap is clamped; the
+        // underlying's 1.5% floor does not apply.
+        assert_eq!(
+            ips,
+            vec![
+                Decimal::ZERO,
+                Decimal::ZERO,
+                dec!(2500),
                 Decimal::ZERO,
                 Decimal::ZERO
             ]

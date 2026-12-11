@@ -1201,3 +1201,64 @@ accrues from `IED` to the next element without a split.
 **Evidence.** No testbed has a non-business-day `IED` with a shift
 convention. The SWPPV sibling oracle slice has 12 such cases
 (`swppv::tests::the_shifted_initial_exchange_element_is_no_interest_event`).
+
+---
+
+## SI-044: OPTNS and FUTUR terminate at `TD`
+
+**Section.** OPTNS schedule (`TD` "Same as PAM") and functions
+(`POF_TD = X · PTD`, `STF_TD` as STK; techspec l. 2395–2475); FUTUR
+(`TD` "Same as PAM", `POF_TD` as OPTNS).
+
+**Question.** Both techspec schedules have a `TD` event, but the engine
+ignored `terminationDate`: a sold option still reported its maturity,
+exercise and settlement. Two details are open:
+- the sign of the payoff: the techspec row is unsigned (`PTD`), as the
+  OPTNS `PRD` row is (`(−1) · PPRD`), which the testbed signs (SI-008); the
+  FXOUT and SWPPV testbeds pay an unsigned `TD` (SI-009), the STK testbed a
+  signed one (SI-007);
+- which events a termination ends.
+
+**Readings.**
+1. Keep ignoring `TD`.
+2. Pay the unsigned `PTD`, as FXOUT and SWPPV do.
+3. Pay `sgn · PTD`, as the OPTNS/FUTUR `PRD` is signed (SI-008).
+
+**Chosen.** Reading 3. `TD` pays `sgn · PTD`, reports the terminated
+status, and ends the contract: events after it in time and dictionary
+sequence (`MD`, `XD`, `STD` at the same time rank after `TD`) are not
+reported, so a termination before the exercise settles nothing.
+
+**Evidence.** No OPTNS or FUTUR testbed case sets `terminationDate`. The
+OPTNS and FUTUR sibling oracle slices hold 61 and 65 terminations
+(`optns::tests::a_termination_sells_the_option_and_ends_the_stream`). The
+same slices found two plain bugs, fixed without a reading: a collar (`CP`)
+put its leg at `OPS1` instead of `OPS2` (techspec OPTNS `XD` row), and a
+zero settlement period in months or years (`P0M`) added one period.
+
+---
+
+## SI-045: CAPFL strikes come from the CAPFL terms only
+
+**Section.** CAPFL schedule (techspec l. 2323–2340): the underlying is
+evaluated "once without `RRLC`, `RRLF` defined and once with the attributes
+defined", the second with `RRLC = RRLC` and `RRLF = RRLF` of the CAPFL.
+
+**Question.** The engine took each strike from the CAPFL terms, else from
+the underlying's own `lifeCap`/`lifeFloor`. A cap-only CAPFL on an
+underlying that carries its own floor then also floored the capped run,
+paying the floor's difference although the contract is a pure cap.
+
+**Readings.**
+1. Complete each missing strike from the underlying.
+2. Set both strikes from the CAPFL terms, an unset one staying undefined.
+
+**Chosen.** Reading 2, as the schedule row states. When the CAPFL sets
+neither strike, which the techspec leaves meaningless, the engine still
+uses the underlying's own pair (the previous behaviour), and without any
+strike it reports an invalid transition.
+
+**Evidence.** The four CAPFL testbed underlyings carry no strikes. The
+CAPFL sibling oracle slice gives a quarter of its underlyings strikes of
+their own; 11 of 384 cases disagreed before the fix
+(`capfl::tests::the_underlying_strikes_do_not_complete_a_one_sided_parent`).

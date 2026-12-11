@@ -23,6 +23,9 @@
 //!   `exerciseAmount` (option13/14, future13/14).
 //! - `STD` at the exercise date plus `settlementPeriod`, business-day
 //!   shifted: `sgn x Xa`.
+//! - `TD` at `terminationDate`: `sgn x PTD`, signed as `PRD`; it ends the
+//!   contract, so events after it in time and sequence are not reported
+//!   (SI-044).
 //!
 //! Same-timestamp events run in the dictionary order `MD, XD, STD`
 //! ([`crate::event::sequence_rank_for`]). Events at or before the status
@@ -30,7 +33,8 @@
 //! only the pending `STD`.
 //!
 //! The option exercise amount is `max(S - OPS1, 0)` for a call,
-//! `max(OPS1 - S, 0)` for a put, and their sum for `CP`, with `S` the
+//! `max(OPS1 - S, 0)` for a put, and `max(S - OPS1, 0) + max(OPS2 - S, 0)`
+//! for `CP` (a collar; `OPS1` again when `OPS2` is unset), with `S` the
 //! underlying observed at the exercise date. Without an observation the
 //! `exerciseAmount` attribute is used. Only European exercise is supported:
 //! another `optionExerciseType` reports an invalid transition. Only cash
@@ -89,18 +93,27 @@ impl ContractEngine for OptnsEngine {
             .or(terms.option_exercise_end_date)
             .map(normalize_timestamp)
             .ok_or(EngineError::MissingAttribute("maturityDate"))?;
+        // Techspec OPTNS `XD` row: the put leg of a collar is struck at
+        // `OPS2` (`OPS1` when unset).
+        let put_strike = match option_type {
+            OptionType::CallPut => terms.option_strike2.unwrap_or(strike),
+            _ => strike,
+        };
         evaluate_exercised(terms, risk, maturity, |underlying| {
-            option_exercise_amount(option_type, underlying, strike)
+            option_exercise_amount(option_type, underlying, strike, put_strike)
         })
     }
 }
 
 /// The option exercise amount (techspec OPTNS `XD` row): the intrinsic
-/// value of the call, the put, or both for `CP`, per unit.
+/// value of the call, the put, or both for `CP`, per unit. The call is
+/// struck at `strike` (`OPS1`), the put at `put_strike` (`OPS2` for a
+/// collar, else `OPS1`).
 fn option_exercise_amount(
     option_type: OptionType,
     underlying: Decimal,
     strike: Decimal,
+    put_strike: Decimal,
 ) -> Result<Decimal, EngineError> {
     let call = || {
         (ck(underlying) - strike)
@@ -108,7 +121,7 @@ fn option_exercise_amount(
             .map(|v| v.max(Decimal::ZERO))
     };
     let put = || {
-        (ck(strike) - underlying)
+        (ck(put_strike) - underlying)
             .get()
             .map(|v| v.max(Decimal::ZERO))
     };
@@ -158,12 +171,20 @@ pub(crate) fn evaluate_exercised(
         .unwrap_or(maturity);
     let settlement = settlement_date(terms, exercise)?;
     let mut events = Vec::new();
+    // Techspec OPTNS/FUTUR `TD` (SI-044): the sale ends the contract, so
+    // nothing after it in time and sequence is reported.
+    let termination = terms.termination_date.map(normalize_timestamp);
+    let after_termination = |event_type: EventType, time: NaiveDateTime| {
+        termination.is_some_and(|td| {
+            time > td || (time == td && event_type.priority() > EventType::Termination.priority())
+        })
+    };
     let mut push = |event_type: EventType, time: NaiveDateTime, payoff: Decimal| {
-        if time > t0 {
-            let status = if event_type == EventType::Settlement {
-                ContractStatus::Matured
-            } else {
-                ContractStatus::Active
+        if time > t0 && !after_termination(event_type, time) {
+            let status = match event_type {
+                EventType::Settlement => ContractStatus::Matured,
+                EventType::Termination => ContractStatus::Terminated,
+                _ => ContractStatus::Active,
             };
             events.push(ContractEvent {
                 event_type,
@@ -197,9 +218,15 @@ pub(crate) fn evaluate_exercised(
             push(EventType::Purchase, purchase, (-ck(sign) * price).get()?);
         }
     }
+    if let Some(td) = termination.filter(|td| *td > t0) {
+        let price = terms
+            .price_at_termination_date
+            .ok_or(EngineError::MissingAttribute("priceAtTerminationDate"))?;
+        push(EventType::Termination, td, (ck(sign) * price).get()?);
+    }
     push(EventType::Maturity, maturity, Decimal::ZERO);
     push(EventType::Exercise, exercise, Decimal::ZERO);
-    if settlement > t0 {
+    if settlement > t0 && !after_termination(EventType::Settlement, settlement) {
         let amount = settled_amount(terms, risk, exercise, &exercise_amount)?;
         push(
             EventType::Settlement,
@@ -330,6 +357,68 @@ mod tests {
             .evaluate(&straddle, &risk(dec!(93)))
             .expect("events");
         assert_eq!(events.last().expect("STD").payoff, dec!(7));
+    }
+
+    /// Techspec OPTNS `XD` row: the put leg of a collar (`CP`) is struck at
+    /// `OPS2`, the call leg at `OPS1`.
+    #[test]
+    fn a_collar_puts_at_the_second_strike() {
+        let mut collar = call();
+        collar.option_type = Some(OptionType::CallPut);
+        collar.option_strike2 = Some(dec!(90));
+        let events = OptnsEngine
+            .evaluate(&collar, &risk(dec!(85)))
+            .expect("events");
+        assert_eq!(events.last().expect("STD").payoff, dec!(5));
+        let events = OptnsEngine
+            .evaluate(&collar, &risk(dec!(104)))
+            .expect("events");
+        assert_eq!(events.last().expect("STD").payoff, dec!(4));
+        let events = OptnsEngine
+            .evaluate(&collar, &risk(dec!(95)))
+            .expect("events");
+        assert_eq!(events.last().expect("STD").payoff, Decimal::ZERO);
+    }
+
+    /// A zero settlement period in months settles at the exercise date.
+    #[test]
+    fn a_zero_month_settlement_period_settles_at_the_exercise() {
+        let mut option = call();
+        option.settlement_period = Some("P0M".to_string());
+        let events = OptnsEngine
+            .evaluate(&option, &risk(dec!(110)))
+            .expect("events");
+        assert_eq!(events.last().expect("STD").time, t("2025-06-30T00:00:00"));
+    }
+
+    /// The techspec OPTNS schedule has `TD` (SI-044): it pays `sgn x PTD`
+    /// and ends the contract, so the maturity, exercise and settlement
+    /// after it are not reported.
+    #[test]
+    fn a_termination_sells_the_option_and_ends_the_stream() {
+        let mut option = call();
+        option.contract_role = Some(ContractRole::Sel);
+        option.termination_date = Some(t("2025-03-14T00:00:00"));
+        option.price_at_termination_date = Some(dec!(7));
+        let events = OptnsEngine
+            .evaluate(&option, &risk(dec!(110)))
+            .expect("events");
+        assert_eq!(
+            payoffs(&events),
+            vec![
+                (EventType::Purchase, t("2025-01-02T00:00:00"), dec!(10)),
+                (EventType::Termination, t("2025-03-14T00:00:00"), dec!(-7)),
+            ]
+        );
+        assert_eq!(
+            events.last().expect("TD").state.contract_status,
+            ContractStatus::Terminated
+        );
+        option.price_at_termination_date = None;
+        assert!(matches!(
+            OptnsEngine.evaluate(&option, &risk(dec!(110))),
+            Err(EngineError::MissingAttribute("priceAtTerminationDate"))
+        ));
     }
 
     #[test]
