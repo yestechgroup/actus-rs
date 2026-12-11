@@ -69,7 +69,13 @@ npm run build
 npx wrangler deploy
 ```
 
-CI deploys every push to `main`. It needs two repository secrets:
+Cloudflare Workers Builds is connected to this repository: every push to
+`main` builds in `explorer/` with `npm run build:cf` (which installs Rust and
+wasm-pack, builds the engine and the app) and deploys with
+`npx wrangler deploy`.
+
+The GitHub Actions `deploy-explorer` job can deploy instead. It needs two
+repository secrets:
 `CLOUDFLARE_API_TOKEN` (a token with the *Edit Cloudflare Workers*
 permission) and `CLOUDFLARE_ACCOUNT_ID`. Without them the deploy step is
 skipped.
