@@ -12,15 +12,17 @@
 //!
 //! - `D` (cash, pay as you go): leg events pass through unmerged, each with
 //!   its leg's post-event state;
-//! - `S` (single settlement): congruent events (same time and type) merge
-//!   into aggregate events summing payoffs and notionals, with the parent's
-//!   own, zero, interest states (`swaps::merge_congruent`).
+//! - `S` (single settlement): congruent `IED`, `IP`, `PR` and `MD` events
+//!   (same time and type) merge into aggregate events summing payoffs and
+//!   notionals, with the parent's own, zero, interest states
+//!   (`swaps::merge_congruent`); other congruent events stay leg events.
 //!
-//! A parent `PRD`/`TD` is an observation window around the leg streams and is
-//! emitted once with the role-signed price and a zeroed state.
+//! A parent `PRD`/`TD` is an observation window around the leg streams (leg
+//! events at the `PRD` time that precede it in the sequence are outside it)
+//! and is emitted once with the role-signed price and a zeroed state.
 //!
 //! Spec readings (docs/spec-interpretations.md): leg roles, settlement modes
-//! and the parent window SI-036, SI-025; role sign SI-003.
+//! and the parent window SI-036, SI-025, SI-041, SI-042; role sign SI-003.
 
 use rust_decimal::Decimal;
 
@@ -33,7 +35,7 @@ use crate::ann::AnnEngine;
 use crate::clm::ClmEngine;
 use crate::daycount::normalize_timestamp;
 use crate::engine::{ContractEngine, EngineRegistry};
-use crate::event::{sort_events, ContractEvent};
+use crate::event::{sequence_rank, sort_events, ContractEvent};
 use crate::lam::LamEngine;
 use crate::nam::NamEngine;
 use crate::num::ck;
@@ -174,7 +176,12 @@ fn apply_observation_window(
     parent_sign: Decimal,
 ) -> Result<(), EngineError> {
     if let Some(prd) = terms.purchase_date.map(normalize_timestamp) {
-        stream.retain(|event| event.time >= prd);
+        // Leg events at the purchase time that precede `PRD` in the
+        // sequence settle with the seller (SI-041).
+        let rank = sequence_rank(EventType::Purchase);
+        stream.retain(|event| {
+            event.time > prd || (event.time == prd && sequence_rank(event.event_type) >= rank)
+        });
         let price = terms.price_at_purchase_date.unwrap_or(Decimal::ZERO);
         stream.push(parent_event(
             EventType::Purchase,
@@ -212,6 +219,19 @@ fn parent_event(
     }
 }
 
+/// Whether congruent events of this type merge (SI-042): the techspec's
+/// `m in {IED, IP, PR}`, with the maturity `MD` the fixed-income legs
+/// report for their final principal redemption (swaps11).
+fn merges(event_type: EventType) -> bool {
+    matches!(
+        event_type,
+        EventType::InitialExchange
+            | EventType::InterestPayment
+            | EventType::PrincipalRedemption
+            | EventType::Maturity
+    )
+}
+
 /// Merges congruent events into aggregate events `z_m^tau` (techspec 7.13).
 ///
 /// `stream` arrives sorted, so congruent events (same time and event type)
@@ -228,7 +248,10 @@ pub(crate) fn merge_congruent(
     let mut merged: Vec<ContractEvent> = Vec::with_capacity(stream.len());
     for event in stream {
         if let Some(last) = merged.last_mut() {
-            if last.time == event.time && last.event_type == event.event_type {
+            if merges(event.event_type)
+                && last.time == event.time
+                && last.event_type == event.event_type
+            {
                 last.payoff = (ck(last.payoff) + event.payoff).get()?;
                 last.state.notional_principal =
                     (ck(last.state.notional_principal) + event.state.notional_principal).get()?;
@@ -496,6 +519,52 @@ mod tests {
             .filter(|e| e.time == t("2013-04-01T00:00:00"))
             .collect();
         assert_eq!(april.len(), 2);
+    }
+
+    /// The purchase window (SI-041): leg events at the purchase time that
+    /// precede `PRD` in the sequence settle with the seller.
+    #[test]
+    fn leg_events_at_the_purchase_time_before_prd_are_not_observed() {
+        let mut terms = swaps01();
+        terms.purchase_date = Some(t("2013-04-01T00:00:00"));
+        terms.price_at_purchase_date = Some(dec!(1000));
+        let events = SwapsEngine.evaluate(&terms, &risk()).expect("events");
+        assert_eq!(events[0].event_type, EventType::Purchase);
+        assert_eq!(events[0].time, t("2013-04-01T00:00:00"));
+        assert!(events[1..]
+            .iter()
+            .all(|e| e.time > t("2013-04-01T00:00:00")));
+    }
+
+    /// Single settlement merges only the techspec's `IED`, `IP` and `PR`
+    /// (with the maturity `MD`) events (SI-042): same-day leg resets stay
+    /// leg events with their own states.
+    #[test]
+    fn single_settlement_keeps_congruent_resets_apart() {
+        let mut terms = swaps01();
+        terms.delivery_settlement = Some(DeliverySettlement::S);
+        for reference in terms.contract_structure.as_mut().expect("legs") {
+            if let Some(actus_model::ReferenceObject::Contract(leg)) = reference.object.as_mut() {
+                leg.cycle_anchor_date_of_rate_reset = Some(t("2013-02-01T00:00:00"));
+                leg.cycle_of_rate_reset = Some("P3ML1".parse().expect("cycle"));
+                leg.market_object_code_of_rate_reset = Some("US_TREASURY".to_string());
+            }
+        }
+        let observed =
+            StateProvider::new().with_rate("US_TREASURY", t("2013-01-01T00:00:00"), dec!(0.05));
+        let events = SwapsEngine.evaluate(&terms, &observed).expect("events");
+        let resets: Vec<Decimal> = events
+            .iter()
+            .filter(|e| e.event_type == EventType::RateResetVariable)
+            .map(|e| e.state.notional_principal)
+            .collect();
+        assert_eq!(resets.len(), 8);
+        assert_eq!(&resets[..2], &[dec!(1000), dec!(-1200)]);
+        let ied: Vec<&ContractEvent> = events
+            .iter()
+            .filter(|e| e.event_type == EventType::InitialExchange)
+            .collect();
+        assert_eq!(ied.len(), 1);
     }
 
     #[test]

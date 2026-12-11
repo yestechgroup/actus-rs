@@ -294,10 +294,8 @@ reading.
   rate schedule, the `RR` series is the scalar one with LAM's `RRF`
   (SI-022). Everything else (`IED`, `MD`, `IPCB`, `SC`, `PRD`/`TD`, the
   same-timestamp order, progressed contracts) is LAM's.
-- Not settled: when the cycle array is shorter than the anchor array, the
-  techspec reuses the first cycle and `schedule::array_series` reuses the
-  last. No testbed case has a shorter cycle array, so the engine keeps
-  reusing the last.
+- When the cycle array is shorter than the anchor array, the techspec
+  reuses the first cycle; settled by SI-046 (the engine reused the last).
 
 **Evidence.** `actus-tests-lax.json` at the pinned commit `f7a8064`: 18/18
 cases pass. Techspec l. 1298 and l. 1402.
@@ -561,7 +559,8 @@ because `Nt` already includes it. The testbed applies it once (guarantee06:
   `sgn · FER · NT · Y` over the period since the previous fee date (the
   anchor itself accrues zero); `FEB = A` pays `sgn · FER`. `NT` is
   re-aggregated from the covered contracts at every fee date, so an
-  amortizing exposure pays declining fees.
+  amortizing exposure pays declining fees; each period accrues on the
+  notional of its previous fee date (SI-050).
 - **After a trigger.** `XD` (zero payoff, the guaranteed notional as state)
   at the credit event and `STD` at the event plus `settlementPeriod`
   (default `P0D`), business-day shifted. Fees at or before the credit event
@@ -592,7 +591,8 @@ to 1009.88 over a year) and ends the series strictly before its `to`
   redemptions and capped at the outstanding notional, after folding the
   period accrual into `IPAC`; it pays `sgn · Nsc · PRNXT`. An observed `IP`
   pays `Isc · (Ipac + Y · Ipnr · Nt)` (the PAM `IP` row) and resets `Ipac`.
-  Rate resets follow the PAM `RR` row on the same window.
+  Rate resets follow the PAM `RR` row on the same window (with `RRF` and
+  the end of month convention, SI-049).
 - `TD` pays `sgn · (PTD + Ipac + Y · Ipnr · Nt)` (the PAM `TD` row), zeroes
   the notional states and reports the terminated status. Without `TD` the
   stream ends after the last event with the active status: a synthetic
@@ -1791,7 +1791,8 @@ LaTeX section "CLM: Call Money"); `RR` "Same as PAM".
 
 **Chosen.**
 - **Schedule.** The `IPCI` series unrolls from `IPANX` (else `IED`) while
-  the rolled date stays strictly before the terminal date. A single `IP` at
+  the rolled date stays strictly before the terminal date (with the
+  cycle's stub, SI-048). A single `IP` at
   the terminal date pays the residual accrual before `MD` repays the
   capitalized notional. The terminal date is `MD` when set; otherwise one
   observed `XD` (exercise notice) ends the rolling schedule and the
@@ -2002,3 +2003,348 @@ snapshot of every testbed case is byte-identical, and the report stays at
 CLM and the degenerate SWPPV; `ceg.rs` covers the fee. The default-anchor
 differential slice places anchors at or past maturity on a third of its
 cases, and the oracle implements reading 2 on its own.
+
+---
+
+## SI-040: CSH reports no analysis date before the status date
+
+**Section.** CSH schedule (`AD` "Same as PAM", a custom input) and
+functions table; "t0-Time" (techspec l. 302–305: events are derived for
+`t > t0`, not for `s < t0`).
+
+**Question.** The CSH engine replayed every observed `AD`, also those
+before the status date. The loan family drops replayed events before
+`t0` and keeps one at `t0` (SI-012: "replayed events pass the same status
+date … filters as scheduled slots").
+
+**Readings.**
+1. Report every observed analysis date.
+2. Drop those before `t0`; keep one at `t0`, as the loan family does.
+3. Drop those at or before `t0` (the strict `t > t0` of the techspec).
+
+**Chosen.** Reading 2. An analysis at the status date values the contract
+as at its own terms, which is what the loan family reports there; one
+before it describes a state the terms cannot derive.
+
+**Evidence.** No testbed observes an `AD` before the status date (csh01 to
+csh04 stay 4/4). The CSH sibling oracle
+(`actus_conformance::sibling_oracle::csh`) implements reading 2 and its
+corpus slice draws analysis dates before, at and after `t0`; 101 of its
+384 cases disagreed with the engine before the fix
+(`csh::tests::analysis_dates_before_the_status_date_are_not_reported`).
+
+---
+
+## SI-041: The purchase window of SWPPV and SWAPS
+
+**Section.** SWPPV and SWAPS `PRD` rows (techspec l. 2186, l. 2283); event
+sequence (l. 373; `PRD` is sequence 14, after `IP` 8 and `RR` 12).
+
+**Question.** SWPPV and SWAPS report nothing before a purchase. At the
+purchase timestamp itself, SWPPV reported every event and SWAPS every leg
+event, so an interest payment due on the purchase date reached the buyer.
+The loan family reports at the purchase date only `PRD` and the events that
+follow it in the sequence (#28; the fixed-income oracle's `reported`).
+
+**Readings.**
+1. Report every event at the purchase time.
+2. Report only `PRD` and the events ranked after it, as the loan family
+   does: an `IP` (sequence 8) or `RR` (12) at the purchase time happens
+   before the purchase and settles with the seller.
+
+**Chosen.** Reading 2, for both types. The events before `PRD` still
+apply to the states (SWPPV accrues through them).
+
+**Evidence.** No testbed places a purchase on an interest date (swppv12 to
+swppv14 and swaps09 purchase at `23:59:59`, between interest dates; all
+stay green). The SWPPV and SWAPS sibling oracle slices draw a third of
+their purchases on interest dates; the engine tests
+`swppv::tests::events_at_the_purchase_time_before_prd_are_not_reported`
+and `swaps::tests::leg_events_at_the_purchase_time_before_prd_are_not_observed`
+pin the reading.
+
+---
+
+## SI-042: SWAPS single settlement merges `IED`, `IP`, `PR` and `MD` only
+
+**Section.** SWAPS schedule, `k` row (techspec l. 2240–2262): congruent
+events `x_t^k`, `y_s^l` merge into `z_tau^m` for `m = k = l ∈ {IED, IP,
+PR}`; SWAPS functions table, `z_tau^m` row.
+
+**Question.** Under `DS = S` the engine merged every pair of congruent leg
+events: also same-day rate resets (`RR`, `RRF`), capitalizations (`IPCI`)
+and annuity fixings (`PRF`), reporting the merged reset with the parent's
+zero rate instead of either leg's new rate.
+
+**Readings.**
+1. Merge every congruent pair.
+2. Merge only the techspec's `IED`, `IP` and `PR`.
+3. Reading 2 plus the maturity `MD`.
+
+**Chosen.** Reading 3. The fixed-income legs report their final principal
+redemption as `MD` (the techspec's `PR` at maturity in older releases), and
+swaps11 expects the two legs' `MD` merged (`-200` with a zero notional).
+Every other congruent event stays a leg event with its leg's state. SWPPV's
+composed mode shares the merge.
+
+**Evidence.** swaps11 (the only `DS = S` case, fixed legs) stays green. The
+SWAPS sibling oracle slice draws floating, capitalizing and annuity legs
+under `DS = S` and exposed the merged resets, `RRF` and `IPCI` events
+(`swaps::tests::single_settlement_keeps_congruent_resets_apart`).
+
+---
+
+## SI-043: The SWPPV interest element at `IED` is no event, shifted or not
+
+**Section.** SWPPV schedule, `IP`, `IP(fix)` and `IP(var)` rows (techspec
+l. 2121–2135): `S(s, IPCL, Md)` with `s = IPANX`; section 3.4 business day
+shift.
+
+**Question.** With `IPANX = IED` the first schedule element is the initial
+exchange itself. SI-009 drops it (no interest has accrued; swppv12 expects
+no `IP` at `IED`). When `IED` falls on a non-business day, an `SC*`
+convention shifts the element and calculates it after the shift. The engine
+then saw a calculation time after `IED` and emitted an interest payment for
+the days between the exchange and the next business day.
+
+**Readings.**
+1. Keep the shifted element as an interest event when its calculation time
+   follows `IED`.
+2. Identify schedule elements by their unshifted dates (as the engine's
+   `stub_series_unshifted` does for the `IP`/`IPCI` deduplication): the
+   element at `IED` opens the first period and is never an event.
+
+**Chosen.** Reading 2, also for the reset series (an element is in the
+contract life by its unshifted date). The first interest period then
+accrues from `IED` to the next element without a split.
+
+**Evidence.** No testbed has a non-business-day `IED` with a shift
+convention. The SWPPV sibling oracle slice has 12 such cases
+(`swppv::tests::the_shifted_initial_exchange_element_is_no_interest_event`).
+
+---
+
+## SI-044: OPTNS and FUTUR terminate at `TD`
+
+**Section.** OPTNS schedule (`TD` "Same as PAM") and functions
+(`POF_TD = X · PTD`, `STF_TD` as STK; techspec l. 2395–2475); FUTUR
+(`TD` "Same as PAM", `POF_TD` as OPTNS).
+
+**Question.** Both techspec schedules have a `TD` event, but the engine
+ignored `terminationDate`: a sold option still reported its maturity,
+exercise and settlement. Two details are open:
+- the sign of the payoff: the techspec row is unsigned (`PTD`), as the
+  OPTNS `PRD` row is (`(−1) · PPRD`), which the testbed signs (SI-008); the
+  FXOUT and SWPPV testbeds pay an unsigned `TD` (SI-009), the STK testbed a
+  signed one (SI-007);
+- which events a termination ends.
+
+**Readings.**
+1. Keep ignoring `TD`.
+2. Pay the unsigned `PTD`, as FXOUT and SWPPV do.
+3. Pay `sgn · PTD`, as the OPTNS/FUTUR `PRD` is signed (SI-008).
+
+**Chosen.** Reading 3. `TD` pays `sgn · PTD`, reports the terminated
+status, and ends the contract: events after it in time and dictionary
+sequence (`MD`, `XD`, `STD` at the same time rank after `TD`) are not
+reported, so a termination before the exercise settles nothing.
+
+**Evidence.** No OPTNS or FUTUR testbed case sets `terminationDate`. The
+OPTNS and FUTUR sibling oracle slices hold 61 and 65 terminations
+(`optns::tests::a_termination_sells_the_option_and_ends_the_stream`). The
+same slices found two plain bugs, fixed without a reading: a collar (`CP`)
+put its leg at `OPS1` instead of `OPS2` (techspec OPTNS `XD` row), and a
+zero settlement period in months or years (`P0M`) added one period.
+
+---
+
+## SI-045: CAPFL strikes come from the CAPFL terms only
+
+**Section.** CAPFL schedule (techspec l. 2323–2340): the underlying is
+evaluated "once without `RRLC`, `RRLF` defined and once with the attributes
+defined", the second with `RRLC = RRLC` and `RRLF = RRLF` of the CAPFL.
+
+**Question.** The engine took each strike from the CAPFL terms, else from
+the underlying's own `lifeCap`/`lifeFloor`. A cap-only CAPFL on an
+underlying that carries its own floor then also floored the capped run,
+paying the floor's difference although the contract is a pure cap.
+
+**Readings.**
+1. Complete each missing strike from the underlying.
+2. Set both strikes from the CAPFL terms, an unset one staying undefined.
+
+**Chosen.** Reading 2, as the schedule row states. When the CAPFL sets
+neither strike, which the techspec leaves meaningless, the engine still
+uses the underlying's own pair (the previous behaviour), and without any
+strike it reports an invalid transition.
+
+**Evidence.** The four CAPFL testbed underlyings carry no strikes. The
+CAPFL sibling oracle slice gives a quarter of its underlyings strikes of
+their own; 11 of 384 cases disagreed before the fix
+(`capfl::tests::the_underlying_strikes_do_not_complete_a_one_sided_parent`).
+
+---
+
+## SI-046: A LAX cycle array of another length repeats its first cycle
+
+**Section.** LAX schedule (techspec l. 1278–1320, the `PR`, `PI`, `RR` and
+`RRF` rows): `C = ARPRCL` if `|ARPRCL| = |ARPRANX|`, else `c_k = ARPRCL_1`
+for every `k`.
+
+**Question.** SI-006 left this open: the engine reused the *last* cycle for
+the anchors beyond the cycle array, the techspec the *first* for every
+segment. The `IP` row (`S~(ARIPANX, ARIPCL, Md)`) states no rule.
+
+**Readings.**
+1. Reuse the last cycle for the remaining anchors (the previous engine).
+2. Apply the first cycle to every segment, as the techspec rows state.
+
+**Chosen.** Reading 2, for the principal, interest and rate arrays alike
+(`schedule::array_series`), and in the maturity inference.
+
+**Evidence.** No LAX testbed case has arrays of different lengths. The LAX
+sibling oracle slice gives a fifth of its arrays a single cycle or one
+cycle fewer than anchors; 13 of 384 cases disagreed before the fix
+(`schedule::tests::array_series_repeats_the_first_cycle_when_the_lengths_differ`,
+`lax::tests::a_shorter_cycle_array_repeats_its_first_cycle`).
+
+---
+
+## SI-047: A LAX array schedule ends at its schedule end
+
+**Section.** Array schedule (techspec section 3.2, `S~(s, c, T)`); LAX
+schedule and states (`Md` row).
+
+**Question.** An inner segment `S(s_i, c_i, s_{i+1} - c_i)` knows nothing
+of `T`: with `Md` before the next anchor, its elements run past the
+maturity. The engine kept them and left only the positionally last element
+unshifted, so (a) a segment element at an inferred `Md` was shifted off it
+and reported as a `PR` redeeming everything before an `MD` paying nothing,
+and (b) a last anchor before `T` (no cycle array) or an inner element that
+happened to end the list was not shifted.
+
+**Readings.**
+1. Keep the inner segments whole; leave the last element unshifted.
+2. End the array schedule at `T`: drop the elements past it, leave `T`
+   itself unshifted (it is the maturity, as in `S(s, c, T)`), and shift
+   every other element under the business day convention.
+
+**Chosen.** Reading 2. An element at `Md` belongs to `MD`, as the
+maturity element of a LAM schedule does (SI-017). The segment end
+`s_{i+1} - c_i` applies the end-of-month convention like a roll: under
+`EOM` a month end of a month shorter than 31 days steps back to a month
+end (the engine's `cycle_back`, kept).
+
+**Evidence.** No LAX testbed case shifts (all use `SCF` on business days
+or no convention). 7 of 384 LAX sibling oracle cases disagreed before
+the fix (`schedule::tests::array_series_ends_at_its_schedule_end`).
+
+---
+
+## SI-048: CLM: the unshifted `IED`, the `IPCI` stub and the fixed first reset
+
+**Section.** CLM schedule (techspec section "CLM: Call Money": `IED`, `RR`
+and `RRF` "Same as PAM", `IPCI` `S(s, IPCL, Md)`); PAM schedule and
+`RRF` row; schedule function `S` (section 3.1).
+
+**Question.** SI-034 settled the CLM window and the call. The sibling
+oracle slice found three CLM behaviours that differ from PAM, which the
+CLM rows refer to:
+- the engine shifted `IED` under a business day convention, which PAM
+  does not (`IED` is a single date, not a schedule);
+- the `IPCI` series rolled strictly before the terminal date without the
+  stub correction of `S`, so a long last stub (`L0`) kept the overshot
+  roll;
+- with `RRNXT` set, every reset after `t0` became an `RRF` at `RRNXT`,
+  where PAM fixes only the first.
+
+**Readings.**
+1. Keep the CLM behaviours as CLM-specific readings.
+2. Follow PAM and the schedule function: `IED` unshifted and nothing
+   reported before it (a preceding convention can move the `IPCI` at the
+   `IED` anchor before the exchange); `IPCI` with its stub; only the first
+   reset after `t0` fixed.
+
+**Chosen.** Reading 2: the techspec defines none of these for CLM itself.
+No testbed case is affected (no CLM case shifts its `IED`, uses a long
+stub or sets `RRNXT`).
+
+**Evidence.** The CLM sibling oracle slice: 48, 72 and 26 of 384 cases
+disagreed before each fix
+(`clm::tests::the_initial_exchange_is_not_shifted`,
+`nothing_is_reported_before_the_initial_exchange`,
+`a_long_stub_capitalization_series_extends_its_last_period`,
+`only_the_first_reset_after_the_status_date_is_fixed`).
+
+---
+
+## SI-049: UMP: the fixed first reset and the end of month convention
+
+**Section.** UMP schedule (techspec section "UMP: Undefined Maturity
+Profile": `IPCI` `S(s, IPCL, Md)`, `RR` and `RRF` "Same as PAM"); PAM
+`RRF` row; schedule function `S` (section 3.1); dictionary applicability
+(`endOfMonthConvention` applies to UMP).
+
+**Question.** SI-010 settled the UMP window, the capitalization and the
+observed events. The sibling oracle slice found two departures from the
+rows UMP refers to:
+- the engine rolled both series under `SD` whatever the terms said, so a
+  month-end anchor under `EOM` drifted to the 28th or 29th;
+- `RRNXT` was ignored: every reset observed the market, where PAM fixes
+  the first reset after `t0` at `RRNXT` (`RRF`).
+
+**Readings.**
+1. Keep `SD` and market-only resets as UMP simplifications.
+2. Follow PAM and `S`: the series honour `endOfMonthConvention`, and the
+   first reset after `t0` is an `RRF` at `RRNXT`.
+
+**Chosen.** Reading 2: the techspec defers both rows to PAM. No testbed
+case is affected (no UMP case sets `EOM` or `RRNXT`).
+
+**Not settled.** The dictionary also applies `businessDayConvention` and
+`calendar` to UMP; the engine does not shift UMP dates and the oracle slice
+excludes conventions other than `NOS`.
+
+**Evidence.** The UMP sibling oracle slice: 13 and 43 of 384 cases
+disagreed before each fix
+(`ump::tests::a_month_end_series_follows_the_end_of_month_convention`,
+`the_first_reset_takes_the_next_reset_rate`).
+
+---
+
+## SI-050: CEG: the fee accrual of a nominal fee
+
+**Section.** CEG schedule `FP` row and functions `FP`, `XD` and `STD`
+(techspec section "CEG: Credit Enhancement Guarantee": the `FP` payoff
+`Feac(t-) + Nt(t-) x Y(t-, t) x FER` for `FEB = N`, the `FP` transition
+re-aggregating `Nt(t+)`); SI-010 (anchor accrues zero).
+
+**Question.** SI-010 settled the fee series. The sibling oracle slice found
+two places where the engine's `FEB = N` fee did not follow it:
+- the fee accrued on the notional re-aggregated at the fee date, `Nt(t+)`,
+  while the payoff row reads the notional of the period, `Nt(t-)`, and the
+  engine's own settlement accrual already used the previous fee date's
+  notional; a fee after a covered maturity paid nothing for its period;
+- the first element accrued from the unshifted anchor to its shifted
+  calculation date, so an anchor on a holiday paid a few days of fee.
+
+**Readings.**
+1. Charge each period on the notional at its end (`Nt(t+)`).
+2. Charge it on the notional before the fee event (`Nt(t-)`, the notional
+   aggregated at the previous fee date), and accrue nothing at the first
+   element, shifted or not.
+
+**Chosen.** Reading 2: the techspec payoff reads the pre-event state, the
+settlement accrual and the fee agree, and SI-010 makes the anchor accrue
+zero. CDSWP premiums, which reuse the CEG fee series (SI-031), follow. No
+testbed case is affected (the only CEG fee case, guarantee14, is
+`FEB = A`).
+
+**Not settled.** A purchase between two fee dates would re-aggregate
+`Nt` under the techspec; the fee keeps the previous fee date's notional,
+and the oracle slice never places a fee anchor before the purchase.
+
+**Evidence.** The CEG sibling oracle slice: 50 and 13 of 384 cases
+disagreed before each fix
+(`ceg::tests::a_nominal_fee_accrues_on_the_notional_of_its_period`,
+`a_shifted_fee_anchor_pays_nothing`).

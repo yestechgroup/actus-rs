@@ -1,0 +1,59 @@
+# cargo-mutants configuration (milestone v0.4, #11).
+#
+# Run:  cargo mutants --workspace
+# CI:   .github/workflows/mutants.yml (weekly and on demand).
+#
+# Scope: the core every contract depends on (day counts, schedules, state)
+# and the fixed-income engines. Target: zero missed mutants.
+examine_globs = [
+    "crates/actus-engine/src/daycount.rs",
+    "crates/actus-engine/src/schedule.rs",
+    "crates/actus-engine/src/state.rs",
+    "crates/actus-engine/src/fixed_income.rs",
+    "crates/actus-engine/src/amortizer.rs",
+    "crates/actus-engine/src/pam.rs",
+    "crates/actus-engine/src/lam.rs",
+    "crates/actus-engine/src/nam.rs",
+    "crates/actus-engine/src/ann.rs",
+]
+
+# Equivalent mutants: they cannot change behaviour, so no test can kill
+# them. Each entry says why.
+exclude_re = [
+    # `segment_end = if year_end < end { year_end } else { end }`: with
+    # `<=` the equal case picks `year_end`, which equals `end`.
+    "daycount.rs:.*replace < with <= in actual_actual",
+    # The techspec EOM rule applies to month ends of months with 30 or fewer
+    # days. Rolls are computed from the anchor and clamped to shorter
+    # months, so an anchor on the 31st already lands on every month end:
+    # snapping it too gives the same dates.
+    "replace month_has_less_than_31_days -> bool with true",
+    "replace < with <= in month_has_less_than_31_days",
+    # The role sign is ±1, so `x * sgn` and `x / sgn` agree.
+    "fixed_income.rs:.*replace \\* with / in Fees::accrue",
+    "fixed_income.rs:.*replace \\* with / in Fees::initialise",
+    # `Feac` at t0 under `FEB = A`: the first transition after the status
+    # date recomputes the same share from the same last payment
+    # (`Fees::accrue`), and nothing reads `Feac` before it.
+    "fixed_income.rs:.*replace \\* with \\+ in Fees::initialise",
+    # The share's next payment `p > t`: at a payment date the `FP` sorts
+    # first (dictionary sequence), pays the flat `FER` and moves the last
+    # payment to `t`, so `p >= t` only reaches a zero-length period, which
+    # yields no share either way.
+    "fixed_income.rs:.*replace > with >= in Fees::elapsed_share",
+    # The scheduled slots are already sorted by the same key; re-sorting
+    # them (a stable sort) changes nothing.
+    "fixed_income.rs:.*replace > with >= in merge_observed",
+    # `IED == SD`: the progressed start state is replaced at `IED`, which is
+    # still evaluated, and its fee accrual from `IED` to `SD` is zero.
+    "fixed_income.rs:.*replace < with <= in evaluate_schedule",
+    # `IPANX == IED`: the accrual from the anchor is over a zero-length period.
+    "fixed_income.rs:.*replace < with <= in initial_accrued",
+    # The pre-IED redemption amount: `IED` sets it again and no event is
+    # evaluated before `IED`; the sign is ±1 besides.
+    "nam.rs:.*replace \\* with [+/] in initial_state",
+]
+
+# The workspace tests (the conformance testbeds and the differential
+# oracle gates) are part of what must kill a mutant.
+test_workspace = true

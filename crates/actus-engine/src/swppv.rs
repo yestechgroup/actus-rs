@@ -20,7 +20,8 @@
 //!
 //! Spec readings (docs/spec-interpretations.md): the degenerate mode, `TD` and
 //! the `IPFX`/`IPFL` extensions SI-005, SI-009; the composed mode and leg
-//! roles SI-036; role sign SI-003; default anchors SI-037.
+//! roles SI-036; role sign SI-003; default anchors SI-037; the purchase
+//! window SI-041; schedule elements by unshifted date SI-043.
 
 use rust_decimal::Decimal;
 
@@ -34,7 +35,7 @@ use actus_model::{
 
 use crate::ann::AnnEngine;
 use crate::clm::ClmEngine;
-use crate::common::{anchor_or_default, stub_series};
+use crate::common::{anchor_or_default, calculation_time, stub_series_unshifted};
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::engine::{ContractEngine, EngineRegistry};
 use crate::event::{sort_events, ContractEvent};
@@ -213,7 +214,11 @@ impl Kind {
 ///   `Ipnr = RRMLT x O(RRMO, t) + RRSP`. Without a reset anchor or cycle
 ///   and with `RRMO` set, the rate resets on every interest date from `IED`.
 /// - `MD` pays nothing and zeroes the notional; the rate is kept.
-/// - `PRD` pays `-sgn x PPRD`; events before it are not reported.
+/// - Events emit on the business-day-shifted date and accrue and observe
+///   at the calculation time of section 3.4 (the unshifted date under
+///   `CS*` conventions).
+/// - `PRD` pays `-sgn x PPRD`; events before it, and those at its time
+///   that precede it in the sequence, are not reported (SI-041).
 /// - `TD` pays the unsigned `PTD`, ends the contract and zeroes the
 ///   notional and the accruals.
 /// - The reported accrued interest is the signed fixed-leg accrual.
@@ -258,9 +263,16 @@ fn evaluate_native(
         .or_else(|| code.and_then(|c| risk.rate(c, ied)))
         .unwrap_or(fixed_rate);
 
-    let mut slots: Vec<(NaiveDateTime, Kind)> = vec![(ied, Kind::InitialExchange)];
+    // (emission time, calculation time, kind): section 3.4 emits on the
+    // shifted date and calculates on the unshifted one under `CS*`.
+    let mut slots: Vec<(NaiveDateTime, NaiveDateTime, Kind)> =
+        vec![(ied, ied, Kind::InitialExchange)];
+    // Schedule elements are identified by their unshifted dates: the
+    // element at `IED` opens the first period and is no event, whatever a
+    // shift does to it (SI-043). An unset anchor defaults to `IED + IPCL`
+    // (SI-037).
     let ip_cycle = terms.cycle_of_interest_payment.as_ref();
-    let interest_dates: Vec<NaiveDateTime> = match (
+    let interest_dates: Vec<(NaiveDateTime, NaiveDateTime)> = match (
         anchor_or_default(
             terms
                 .cycle_anchor_date_of_interest_payment
@@ -271,28 +283,28 @@ fn evaluate_native(
         )?,
         ip_cycle,
     ) {
-        (Some(anchor), Some(cycle)) => stub_series(anchor, cycle, maturity, eomc, bdc, cal)?
-            .into_iter()
-            .map(|(calc, _)| calc)
-            .collect(),
-        (Some(anchor), None) => vec![anchor, maturity],
-        (None, _) => vec![maturity],
+        (Some(anchor), Some(cycle)) => {
+            stub_series_unshifted(anchor, cycle, maturity, eomc, bdc, cal)?
+        }
+        (Some(anchor), None) => vec![(anchor, anchor), (maturity, maturity)],
+        (None, _) => vec![(maturity, maturity)],
     };
-    let mut interest_dates: Vec<NaiveDateTime> = interest_dates
+    let mut interest_dates: Vec<(NaiveDateTime, NaiveDateTime)> = interest_dates
         .into_iter()
-        .filter(|t| *t > ied && *t <= maturity)
+        .filter(|(unshifted, _)| *unshifted > ied && *unshifted <= maturity)
+        .map(|(unshifted, emit)| (calculation_time(bdc, unshifted, emit), emit))
         .collect();
-    interest_dates.dedup();
-    for t in &interest_dates {
+    interest_dates.dedup_by_key(|(calc, _)| *calc);
+    for (calc, emit) in &interest_dates {
         if delivered {
-            slots.push((*t, Kind::FixedLeg));
-            slots.push((*t, Kind::FloatingLeg));
+            slots.push((*emit, *calc, Kind::FixedLeg));
+            slots.push((*emit, *calc, Kind::FloatingLeg));
         } else {
-            slots.push((*t, Kind::NetInterest));
+            slots.push((*emit, *calc, Kind::NetInterest));
         }
     }
     let rr_cycle = terms.cycle_of_rate_reset.as_ref();
-    let reset_dates: Vec<NaiveDateTime> = match (
+    let reset_dates: Vec<(NaiveDateTime, NaiveDateTime)> = match (
         anchor_or_default(
             terms
                 .cycle_anchor_date_of_rate_reset
@@ -303,26 +315,26 @@ fn evaluate_native(
         )?,
         rr_cycle,
     ) {
-        (Some(anchor), Some(cycle)) => stub_series(anchor, cycle, maturity, eomc, bdc, cal)?
-            .into_iter()
-            .map(|(calc, _)| calc)
-            .collect(),
-        (Some(anchor), None) => vec![anchor],
+        (Some(anchor), Some(cycle)) => {
+            stub_series_unshifted(anchor, cycle, maturity, eomc, bdc, cal)?
+        }
+        (Some(anchor), None) => vec![(anchor, anchor)],
         // No reset schedule: reset on every interest date from `IED` when
         // a rate market object is named.
-        (None, _) if code.is_some() => std::iter::once(ied)
+        (None, _) if code.is_some() => std::iter::once((ied, ied))
             .chain(interest_dates.iter().copied())
             .collect(),
         (None, _) => Vec::new(),
     };
-    for t in reset_dates {
-        if t >= ied && t < maturity {
-            slots.push((t, Kind::RateReset));
+    for (unshifted, emit) in reset_dates {
+        if unshifted >= ied && unshifted < maturity {
+            let calc = calculation_time(bdc, unshifted, emit);
+            slots.push((emit, calc, Kind::RateReset));
         }
     }
     let purchase = terms.purchase_date.map(normalize_timestamp);
     if let Some(prd) = purchase {
-        slots.push((prd, Kind::Purchase));
+        slots.push((prd, prd, Kind::Purchase));
     }
     let termination = terms
         .termination_date
@@ -330,13 +342,13 @@ fn evaluate_native(
         .filter(|td| *td < maturity);
     match termination {
         Some(td) => {
-            slots.retain(|(t, _)| *t <= td);
-            slots.push((td, Kind::Termination));
+            slots.retain(|(emit, _, _)| *emit <= td);
+            slots.push((td, td, Kind::Termination));
         }
-        None => slots.push((maturity, Kind::Maturity)),
+        None => slots.push((maturity, maturity, Kind::Maturity)),
     }
     // Stable: same-day IPFX before IPFL (SI-005).
-    slots.sort_by_key(|(t, kind)| (*t, kind.event_type().priority()));
+    slots.sort_by_key(|(emit, _, kind)| (*emit, kind.event_type().priority()));
 
     let mut state = ContractState::initial(terms);
     let mut floating_rate = initial_floating;
@@ -345,8 +357,8 @@ fn evaluate_native(
     let mut notional_state = Decimal::ZERO;
     let mut sd = ied;
     let mut events = Vec::new();
-    for (t, kind) in slots {
-        // Accrue both legs up to the event (nothing before `IED`).
+    for (emit, t, kind) in slots {
+        // Accrue both legs up to the calculation time (nothing before `IED`).
         if kind != Kind::InitialExchange && t > sd {
             let yf = day_count_fraction(sd, t, dcc)?;
             fixed_accrued = (ck(fixed_accrued) + ck(yf) * fixed_rate * notional).get()?;
@@ -416,11 +428,18 @@ fn evaluate_native(
         state.notional_principal = notional_state;
         state.nominal_interest_rate = floating_rate;
         state.accrued_interest = (ck(sgn) * fixed_accrued).get()?;
-        let reported = t > t0 && purchase.is_none_or(|prd| t >= prd);
+        // The purchase window (SI-041): events before the purchase, and
+        // those at its time that precede `PRD` in the sequence, settle with
+        // the seller.
+        let rank = kind.event_type().priority();
+        let reported = emit > t0
+            && purchase.is_none_or(|prd| {
+                emit > prd || (emit == prd && rank >= EventType::Purchase.priority())
+            });
         if reported {
             events.push(ContractEvent {
                 event_type: kind.event_type(),
-                time: t,
+                time: emit,
                 payoff,
                 currency: terms.currency.clone(),
                 state: state.clone(),
@@ -681,6 +700,76 @@ mod tests {
             ips,
             vec![dec!(25000), dec!(25000), dec!(25000), dec!(25000)]
         );
+    }
+
+    /// Section 3.4: interest dates emit on the shifted business day under
+    /// every convention; `CS*` accrues to the unshifted date, `SC*` to the
+    /// shifted one. 2025-03-01 is a Saturday (Monday 2025-03-03).
+    #[test]
+    fn interest_dates_emit_shifted_and_calculate_per_convention() {
+        let first_ip = |bdc: &str| {
+            let mut swap = golden();
+            swap.cycle_anchor_date_of_interest_payment = Some(t("2025-03-01T00:00:00"));
+            swap.calendar = Some(Calendar::Mf);
+            swap.business_day_convention = Some(BusinessDayConvention::from_str(bdc).unwrap());
+            let events = SwppvEngine
+                .evaluate(&swap, &flat_float_risk())
+                .expect("events");
+            let ip = events
+                .iter()
+                .find(|e| e.event_type == EventType::InterestPayment)
+                .expect("IP");
+            (ip.time, ip.payoff.round_dp(6))
+        };
+        // 10M x (3% - 2.5%) x 60/360 respectively 62/360.
+        assert_eq!(
+            first_ip("CSF"),
+            (t("2025-03-03T00:00:00"), dec!(8333.333333))
+        );
+        assert_eq!(
+            first_ip("SCF"),
+            (t("2025-03-03T00:00:00"), dec!(8611.111111))
+        );
+    }
+
+    /// The interest element at `IED` opens the first period and is no
+    /// event even when a shift moves it: 2025-01-04 is a Saturday, `SCF`
+    /// would move it to Monday 2025-01-06.
+    #[test]
+    fn the_shifted_initial_exchange_element_is_no_interest_event() {
+        let mut swap = golden();
+        swap.initial_exchange_date = Some(t("2025-01-04T00:00:00"));
+        swap.cycle_anchor_date_of_interest_payment = Some(t("2025-01-04T00:00:00"));
+        swap.calendar = Some(Calendar::Mf);
+        swap.business_day_convention = Some(BusinessDayConvention::Scf);
+        let events = SwppvEngine
+            .evaluate(&swap, &flat_float_risk())
+            .expect("events");
+        let ip = events
+            .iter()
+            .find(|e| e.event_type == EventType::InterestPayment)
+            .expect("IP");
+        // 2025-04-04 is a Friday: one full quarter, 10M x 0.5% x 0.25.
+        assert_eq!(ip.time, t("2025-04-04T00:00:00"));
+        assert_eq!(ip.payoff, dec!(12500));
+    }
+
+    /// The purchase window (SI-041): an interest payment at the purchase
+    /// time precedes `PRD` in the sequence and settles with the seller.
+    #[test]
+    fn events_at_the_purchase_time_before_prd_are_not_reported() {
+        let mut swap = golden();
+        swap.purchase_date = Some(t("2025-04-01T00:00:00"));
+        swap.price_at_purchase_date = Some(dec!(100));
+        let events = SwppvEngine
+            .evaluate(&swap, &flat_float_risk())
+            .expect("events");
+        assert_eq!(events[0].event_type, EventType::Purchase);
+        assert_eq!(events[0].time, t("2025-04-01T00:00:00"));
+        assert_eq!(events[0].payoff, dec!(-100));
+        assert!(events
+            .iter()
+            .all(|e| e.time > t("2025-04-01T00:00:00") || e.event_type == EventType::Purchase));
     }
 
     /// Techspec SWPPV `IP` and `RR` rows: `s = IED + IPCL` and

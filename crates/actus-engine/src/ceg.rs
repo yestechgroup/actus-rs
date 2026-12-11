@@ -14,7 +14,8 @@
 //!   ends.
 //! - **Fees.** `FP` on the `FEANX`/`FECL` schedule (`ceg::fee_schedule`), on
 //!   the nominal (`FEB = N`, default) or absolute (`FEB = A`) basis, with the
-//!   notional re-aggregated at every fee date. Without a trigger the fees run
+//!   notional re-aggregated at every fee date; a nominal fee accrues on the
+//!   previous fee date's notional, the first one on nothing (SI-050). Without a trigger the fees run
 //!   to maturity and a zero-payoff `MD` closes the stream.
 //!
 //! `PRD` pays `-sgn x PPRD`. Contract role sign per [`contract_role_sign`]:
@@ -23,7 +24,7 @@
 //! Spec readings (docs/spec-interpretations.md): coverage, identifier
 //! references, fees and settlement SI-010; role sign SI-003; the CEC
 //! counterpart SI-035; CDSWP, which reuses this machinery, SI-031; the
-//! default fee anchor SI-037.
+//! default fee anchor SI-037; the fee accrual SI-050.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
@@ -257,7 +258,7 @@ pub(crate) fn covered_contracts(structure: &[ContractReference]) -> Vec<&Contrac
 /// count fraction from the previous schedule point (the anchor accrues
 /// zero), and the notional is re-aggregated from the covered children at
 /// every fee date. `FEB = A` pays the absolute `FER`; `FEB = N` (default)
-/// pays `FER x NT x Y`.
+/// pays `FER x NT x Y` on the notional of the previous fee date (SI-050).
 pub(crate) fn fee_schedule(
     terms: &ContractTerms,
     covered: &[&ContractReference],
@@ -294,16 +295,19 @@ pub(crate) fn fee_schedule(
         .unwrap_or(DayCountConvention::A365);
     let basis = terms.fee_basis;
 
-    let mut schedule = Vec::new();
-    // An anchor past maturity leaves the single element `MD` (SI-038),
-    // which accrues nothing.
-    let mut previous = anchor.min(maturity);
+    let mut schedule: Vec<Fee> = Vec::new();
+    // The first element accrues nothing, shifted or not, and an anchor past
+    // maturity leaves the single element `MD` (SI-038). A nominal fee
+    // accrues on the notional before the fee date, `Nt(t-)` (SI-050).
     for (calc, emit) in stub_series(anchor, cycle, maturity, eomc, bdc, cal)? {
         let notional = (ck(coverage) * exposure(terms, covered, emit, risk)?).get()?;
-        let year_fraction = day_count_fraction(previous, calc, dcc)?;
-        let amount = match basis {
-            Some(FeeBasis::AbsoluteValue) => fee_rate,
-            _ => (ck(fee_rate) * notional * year_fraction).get()?,
+        let amount = match (basis, schedule.last()) {
+            (Some(FeeBasis::AbsoluteValue), _) => fee_rate,
+            (_, None) => Decimal::ZERO,
+            (_, Some(previous)) => {
+                let year_fraction = day_count_fraction(previous.calc, calc, dcc)?;
+                (ck(fee_rate) * previous.notional * year_fraction).get()?
+            }
         };
         schedule.push(Fee {
             calc,
@@ -311,7 +315,6 @@ pub(crate) fn fee_schedule(
             notional,
             amount,
         });
-        previous = calc;
     }
     Ok(schedule)
 }
@@ -424,7 +427,8 @@ mod tests {
             .map(|e| (e.time, e.payoff))
             .collect();
         // 0.5% x 2M x 0.25 = 2,500 per quarter; the anchor accrues zero and
-        // the maturity-date fee sees the matured (zero) children.
+        // the maturity-date fee pays the last quarter on the notional before
+        // the children mature (SI-050).
         assert_eq!(
             fees,
             vec![
@@ -432,7 +436,7 @@ mod tests {
                 (t("2025-04-01T00:00:00"), dec!(2500)),
                 (t("2025-07-01T00:00:00"), dec!(2500)),
                 (t("2025-10-01T00:00:00"), dec!(2500)),
-                (t("2026-01-01T00:00:00"), Decimal::ZERO),
+                (t("2026-01-01T00:00:00"), dec!(2500)),
             ]
         );
         let md = events.last().expect("MD");
@@ -730,6 +734,54 @@ mod tests {
             .expect("STD");
         // 30E360: 07-02 to 09-20 is 78 days of a 90-day quarter.
         close(std.payoff, dec!(2000000) + dec!(9000) * dec!(78) / dec!(90));
+    }
+
+    /// The fee amounts of a stream, in order.
+    fn fee_payoffs(guarantee: &ContractTerms) -> Vec<Decimal> {
+        CegEngine
+            .evaluate(guarantee, &risk_with(&[]))
+            .expect("events")
+            .iter()
+            .filter(|e| e.event_type == EventType::FeePayment)
+            .map(|e| e.payoff)
+            .collect()
+    }
+
+    /// The fee anchor accrues nothing, also when a business day convention
+    /// moves it (SI-010, SI-050): the Saturday 2025-02-01 pays on Monday
+    /// 02-03 without the weekend's accrual.
+    #[test]
+    fn a_shifted_fee_anchor_pays_nothing() {
+        let mut guarantee = golden();
+        guarantee.cycle_anchor_date_of_fee = Some(t("2025-02-01T00:00:00"));
+        guarantee.cycle_of_fee = Some("P1ML1".parse().expect("cycle"));
+        guarantee.business_day_convention = Some(BusinessDayConvention::Scf);
+        guarantee.calendar = Some(Calendar::Mf);
+        guarantee.day_count_convention = Some(DayCountConvention::A365);
+        let fees = fee_payoffs(&guarantee);
+        assert_eq!(fees[0], Decimal::ZERO);
+        // 02-03 to 03-03 (03-01 is a Saturday): 28 days on 2M.
+        close(fees[1], dec!(0.005) * dec!(2000000) * dec!(28) / dec!(365));
+    }
+
+    /// A nominal fee accrues on the notional before the fee date (techspec
+    /// CEG `FP`: `Nt(t-) x Y x FER`, SI-050), as the settlement accrual does:
+    /// the fee after a covered maturity still pays on the covered notional
+    /// of its period.
+    #[test]
+    fn a_nominal_fee_accrues_on_the_notional_of_its_period() {
+        let mut short_bond = covered_bond("loan02");
+        short_bond["object"]["maturityDate"] = json!("2025-06-01T00:00:00");
+        let mut guarantee = golden();
+        guarantee.contract_structure = terms(json!({
+            "contractType": "CEG",
+            "contractStructure": [covered_bond("loan01"), short_bond]
+        }))
+        .contract_structure;
+        let fees = fee_payoffs(&guarantee);
+        // 04-01 to 07-01 on 2M, though loan02 matured on 06-01.
+        close(fees[2], dec!(0.005) * dec!(2000000) * dec!(90) / dec!(360));
+        close(fees[3], dec!(0.005) * dec!(1000000) * dec!(90) / dec!(360));
     }
 
     #[test]
