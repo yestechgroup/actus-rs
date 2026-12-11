@@ -265,14 +265,15 @@ pub fn initial_base_amount(
 /// The `PR` payoff and state transition shared by NAM and ANN (techspec
 /// NAM functions table, PR row: `pof/stf PR NAM`).
 ///
-/// The payoff is `Nsc x (Prnxt - Ipac(t+))` after the period accrual has
+/// The net redemption is `Prnxt - Ipac(t+)` after the period accrual has
 /// been added to `Ipac` by the caller, capped at the remaining notional
 /// magnitude: ann13 redeems only the outstanding principal once the fixed
 /// annuity exceeds it and pays zero redemptions afterwards, while every NAM
 /// fixture is unaffected because their net redemptions never exceed the
 /// notional (nam17's negative redemptions pass the cap unchanged). The
-/// notional reduces by the payoff and the `NT`/`NTIED` base semantics
-/// re-fixes the calculation base to the reduced notional. `Prnxt` is never
+/// notional reduces by the unscaled net redemption (techspec NAM `STF_PR`)
+/// and the payoff is `Nsc` times it (`POF_PR_NAM`, SI-016); the `NT`/`NTIED`
+/// base semantics re-fixes the calculation base to the reduced notional. `Prnxt` is never
 /// recalculated here (nam17 pays negative redemptions while the notional
 /// grows).
 ///
@@ -282,19 +283,17 @@ pub fn apply_principal_redemption(
     state: &mut ContractState,
     base_tracks_notional: bool,
 ) -> Result<Decimal, EngineError> {
-    let payoff = (state.notional_scaling_multiplier
-        * (ck(state.next_principal_redemption_payment) - state.accrued_interest))
-        .get()?;
-    let payoff = if payoff.abs() > state.notional_principal.abs() {
+    let net = (ck(state.next_principal_redemption_payment) - state.accrued_interest).get()?;
+    let net = if net.abs() > state.notional_principal.abs() {
         state.notional_principal
     } else {
-        payoff
+        net
     };
-    state.notional_principal = (ck(state.notional_principal) - payoff).get()?;
+    state.notional_principal = (ck(state.notional_principal) - net).get()?;
     if base_tracks_notional {
         state.interest_calculation_base_amount = state.notional_principal;
     }
-    Ok(payoff)
+    (ck(net) * state.notional_scaling_multiplier).get()
 }
 
 /// The variable rate reset transition `STF_RR` (techspec PAM functions

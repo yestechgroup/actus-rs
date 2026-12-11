@@ -873,6 +873,57 @@ periods:
 
 ---
 
+## SI-016: Scaling (`SC`) across PAM, LAM, NAM and ANN
+
+**Section.**
+- PAM schedule `SC` row (techspec l. 833–837):
+  `t^SC = S(SCANX, SCCL, T^MD)` unless `SCEF = '000'`; LAM, NAM and ANN
+  repeat it ("Same as PAM").
+- PAM states table (l. 865–869): `Nsc(t0) = SCIXSD` if `SCEF = [x]N[x]`,
+  `Isc(t0) = SCIXSD` if `SCEF = I[x][x]`, otherwise 1.
+- PAM `SC` row (l. 1011–1029): `Nsc⁺ = (O(SCMO, t) − SCIED) / SCIED`, the
+  same for `Isc`, in the directions `SCEF` names.
+- NAM `PR` row (l. 1570–1576): `POF = Nsc (Prnxt − Ipac − Y·Ipnr·Ipcb)`,
+  `Nt⁺ = Nt⁻ − (Prnxt − Ipac⁺)`. ANN reuses it.
+
+**Question.** The engines scaled inconsistently. LAM, LAX and NAM (#66)
+scheduled `SC`, started from the `SCNT`/`SCIP` terms and re-fixed to
+`O(SCMO, t) / SCCDD`. PAM and ANN scheduled no `SC` at all. PAM also
+started its multipliers from `SCCDD`, an index level, so a PAM with
+`SCEF = IN0` and `SCCDD = 100` paid a hundred times its interest. NAM and
+ANN lowered the notional by the scaled redemption. Open points:
+- the techspec spells the `SC` update as a relative change but starts the
+  states from an index level, and the dictionary has no `SCIXSD`;
+- whether the NAM notional falls by the scaled or the unscaled amount.
+
+**Chosen.**
+- **Schedule.** PAM and ANN schedule the `SC` series like LAM and NAM:
+  `S(SCANX, SCCL, MD)` without the maturity element, only when `SCEF`
+  scales the notional or the interest.
+- **Initial multipliers.** Every type starts from `SCNT` and `SCIP`
+  (default 1). `SCCDD` is the reference index, not a multiplier.
+- **Update.** `SC` accrues the period interest into `IPAC` and sets the
+  named multipliers to `O(SCMO, t) / SCCDD`, the ratio lam25 and lam26 pin.
+  The techspec's `(O − SCIED) / SCIED` is the same ratio minus one, which
+  no fixture follows.
+- **NAM and ANN `PR`.** The net redemption `Prnxt − Ipac⁺` is capped at the
+  outstanding notional and lowers `Nt` unscaled, as `STF_PR_NAM` states;
+  only the payoff carries `Nsc`. LAM already worked this way.
+
+**Evidence.**
+- *Testbeds.* Only lam25 and lam26 scale, and both stay green. No PAM,
+  NAM or ANN testbed sets `scalingEffect`.
+- *Snapshot.* Unchanged except that four zero `PR` payoffs of ann13 now
+  print as `0` instead of `0.00000000000000000000000000` (the capped net
+  redemption is multiplied by `Nsc = 1`). The values are equal.
+- *Differential gate.* The scaling slice of the corpus (#10) compares all
+  four types against the oracle's independent `SC` transition.
+- *Tests.* `crates/actus-engine/tests/scaling.rs` pins the series for all
+  four types, the PAM payoffs and initial multipliers, and the unscaled
+  NAM/ANN notional reduction.
+
+---
+
 ## SI-019: The `AA`, `30E360ISDA` and `28E336` day counts
 
 **Section.** Year Fraction Convention (techspec l. 520–531) defines only the
