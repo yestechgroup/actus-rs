@@ -21,13 +21,49 @@ the actusfrf dictionary/techspecs/tests are vendored under `vendor/actus/`).
 
 Engines exist for 18 of the 21 dictionary contract types (BCS, CDSWP and
 MAR have none yet), and `actus_engine::evaluate` dispatches to all of them.
-How thoroughly each type is checked varies:
+All 19 official actusfrf testbeds are vendored (277 cases). How thoroughly
+each type is checked is recorded in
+[`crates/actus-conformance/verification.toml`](crates/actus-conformance/verification.toml),
+which CI holds against the testbeds (`tests/verification.rs`):
 
-- PAM, LAM, NAM and ANN pass their official actusfrf testbeds and agree
-  with an independent oracle on a 2048-case differential corpus.
-- LAX is gated on the LAM testbed and corpus (a LAX without arrays is a LAM).
-- CSH, CLM, SWAPS and CEC pass their official testbeds.
-- The remaining types have hand-computed unit tests only.
+- **A**: official testbed, plus an independent oracle and its differential
+  corpus (2048 cases, plus one pinned slice per feature);
+- **B**: official testbed, passing except documented testbed defects;
+- **C**: no official testbed: a documented reading with hand-computed unit
+  tests.
+
+Every type with an engine is also covered by property tests (idempotence,
+monotone schedules, role-sign symmetry, principal conservation, cap/floor
+and put/call parity) and never-panic fuzzing.
+
+<!-- verification-tiers:start -->
+| Type | Tier | Official testbed | Oracle | Notes |
+|---|---|---|---|---|
+| PAM | A | `pam` 25/25 | yes |  |
+| LAM | A | `lam` 31/31 | yes |  |
+| NAM | A | `nam` 22/22 | yes |  |
+| ANN | A | `ann` 31/31, `ad0` 1/1 | yes |  |
+| LAX | B | `lax` 18/18 | — | also replayed against the LAM testbed and the LAM oracle (tests/lax_parity.rs) |
+| CLM | B | `clm` 15/15 | — |  |
+| UMP | B | `ump` 9/9 | — |  |
+| CSH | B | `csh` 4/4 | — |  |
+| STK | B | `stk` 10/10 | — |  |
+| COM | B | `com` 4/4 | — |  |
+| FXOUT | B | `fxout` 12/12 | — |  |
+| SWPPV | B | `swppv` 14/14 | — |  |
+| SWAPS | B | `swaps` 11/11 | — |  |
+| CAPFL | B | `capfl` 4/4 | — | cap − floor = swap leg parity property |
+| OPTNS | B | `optns` 23/23 | — | call − put = forward parity property |
+| FUTUR | B | `futur` 14/14 | — |  |
+| CEG | B | `ceg` 13/14 | — | testbed defect: ceg/guarantee14 (SI-010) |
+| CEC | B | `cec` 15/15 | — |  |
+| BCS | none | — | — | no engine |
+| CDSWP | none | — | — | no engine |
+| MAR | none | — | — | no engine |
+<!-- verification-tiers:end -->
+
+The testbed defects and every other spec reading are recorded with their
+evidence in [`docs/spec-interpretations.md`](docs/spec-interpretations.md).
 
 CI runs all of it on every push, with a 95% line coverage floor. The plan
 to v1.0, including formal verification and the web explorer, is in

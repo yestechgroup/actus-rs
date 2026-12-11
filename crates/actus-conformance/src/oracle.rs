@@ -334,6 +334,15 @@ pub fn evaluate(
     evaluate_family(terms, inputs, Family::of(terms)?)
 }
 
+/// The contract types this oracle evaluates, for the verification tier
+/// table (`verification.toml`).
+pub const COVERED_TYPES: [ContractType; 4] = [
+    ContractType::Pam,
+    ContractType::Lam,
+    ContractType::Nam,
+    ContractType::Ann,
+];
+
 /// Evaluates a PAM contract independently of the engine.
 ///
 /// `risk` is the observed rate series for the terms' rate reset market
