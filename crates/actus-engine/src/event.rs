@@ -50,10 +50,13 @@ pub fn sort_events_of(contract_type: ContractType, events: &mut [ContractEvent])
 /// type: [`sequence_rank`], except that OPTNS and FUTUR keep the
 /// dictionary rank of `XD` (20). Their testbeds order the maturity events
 /// `MD, XD, STD` (option02, future02), the dictionary order, while the
-/// CLM exercise notice runs before `IP`.
+/// CLM exercise notice runs before `IP`. BCS keeps it too, so an option
+/// leg's `MD, XD, STD` order survives the parent sort (SI-030).
 pub fn sequence_rank_for(contract_type: ContractType, event_type: EventType) -> u8 {
     match (contract_type, event_type) {
-        (ContractType::Optns | ContractType::Futur, EventType::Exercise) => event_type.priority(),
+        (ContractType::Optns | ContractType::Futur | ContractType::Bcs, EventType::Exercise) => {
+            event_type.priority()
+        }
         _ => sequence_rank(event_type),
     }
 }

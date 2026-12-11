@@ -176,7 +176,7 @@ impl ContractEngine for CegEngine {
 /// the testbed's contract-identifier references, guarantee01 to guarantee08,
 /// carry no contract to evaluate), else the aggregate over the embedded
 /// covered contracts per `guaranteedExposure`.
-fn exposure(
+pub(crate) fn exposure(
     terms: &ContractTerms,
     covered: &[&ContractReference],
     t: NaiveDateTime,
@@ -191,11 +191,11 @@ fn exposure(
 /// One fee schedule element: the emission time, the guaranteed notional
 /// (after coverage) and the fee amount.
 #[derive(Debug, Clone, Copy)]
-struct Fee {
-    calc: NaiveDateTime,
-    time: NaiveDateTime,
-    notional: Decimal,
-    amount: Decimal,
+pub(crate) struct Fee {
+    pub(crate) calc: NaiveDateTime,
+    pub(crate) time: NaiveDateTime,
+    pub(crate) notional: Decimal,
+    pub(crate) amount: Decimal,
 }
 
 /// The fee accrued from the last fee date at or before `at` to `at`, paid
@@ -204,7 +204,7 @@ struct Fee {
 /// with `t_next` one fee cycle after `t_prev` (guarantee14: 80/92 x 10000);
 /// `FEB = N` accrues `FER x NT x Y(t_prev, at)`. Nothing accrues without a
 /// fee schedule.
-fn accrued_fee(
+pub(crate) fn accrued_fee(
     terms: &ContractTerms,
     fees: &[Fee],
     at: NaiveDateTime,
@@ -242,7 +242,7 @@ fn accrued_fee(
 
 /// The covered contract references: `COVE`-tagged entries, else every
 /// embedded `CNT` reference.
-fn covered_contracts(structure: &[ContractReference]) -> Vec<&ContractReference> {
+pub(crate) fn covered_contracts(structure: &[ContractReference]) -> Vec<&ContractReference> {
     let tagged: Vec<&ContractReference> = structure
         .iter()
         .filter(|r| r.reference_role == Some(ContractReferenceRole::CoveredContract))
@@ -267,7 +267,7 @@ fn covered_contracts(structure: &[ContractReference]) -> Vec<&ContractReference>
 /// zero), and the notional is re-aggregated from the covered children at
 /// every fee date. `FEB = A` pays the absolute `FER`; `FEB = N` (default)
 /// pays `FER x NT x Y`.
-fn fee_schedule(
+pub(crate) fn fee_schedule(
     terms: &ContractTerms,
     covered: &[&ContractReference],
     maturity: NaiveDateTime,

@@ -44,8 +44,9 @@ impl EngineRegistry {
         Self::default()
     }
 
-    /// A registry with every contract type engine of this crate (18 of the
-    /// 21 dictionary types; BCS, CDSWP and MAR have no engine yet).
+    /// A registry with every contract type engine of this crate: all 21
+    /// dictionary types. BCS, CDSWP and MAR are preview (tier C) readings
+    /// without a techspec section or testbed (SI-030 to SI-033).
     ///
     /// This is the registry [`evaluate`] uses, and the one the conformance
     /// harness and the WASM bindings use.
@@ -70,6 +71,9 @@ impl EngineRegistry {
         registry.register(Box::new(crate::futur::FuturEngine));
         registry.register(Box::new(crate::ceg::CegEngine));
         registry.register(Box::new(crate::cec::CecEngine));
+        registry.register(Box::new(crate::bcs::BcsEngine));
+        registry.register(Box::new(crate::cdswp::CdswpEngine));
+        registry.register(Box::new(crate::mar::MarEngine));
         registry
     }
 
@@ -102,9 +106,10 @@ impl EngineRegistry {
 /// ([`EngineRegistry::with_all_engines`]).
 ///
 /// # Errors
-/// [`EngineError::UnsupportedContractType`] for a type without an engine
-/// (BCS, CDSWP, MAR), otherwise whatever the type's engine reports (for
-/// example [`EngineError::MissingAttribute`]).
+/// Whatever the type's engine reports (for example
+/// [`EngineError::MissingAttribute`]). Every dictionary type has an engine,
+/// so [`EngineError::UnsupportedContractType`] only arises from registries
+/// built without some engines.
 pub fn evaluate(
     terms: &ContractTerms,
     risk: &dyn RiskFactorProvider,
@@ -155,12 +160,14 @@ mod tests {
         }
     }
 
+    /// BCS, CDSWP and MAR were the last types without an engine; with
+    /// empty terms their preview engines report the missing structure.
     #[test]
-    fn types_without_an_engine_are_reported_as_unsupported() {
+    fn preview_types_reach_their_engines() {
         for contract_type in [ContractType::Bcs, ContractType::Cdswp, ContractType::Mar] {
             let err = evaluate(&terms_of(contract_type), &StateProviderStub).unwrap_err();
             assert!(
-                matches!(err, EngineError::UnsupportedContractType(t) if t == contract_type),
+                matches!(err, EngineError::MissingAttribute("contractStructure")),
                 "{contract_type:?}: {err}"
             );
         }
@@ -185,7 +192,8 @@ mod tests {
             assert_eq!(unsupported, !registered, "{contract_type:?}");
             reached += usize::from(registered);
         }
-        assert_eq!(reached, 18, "one engine per supported type");
+        assert_eq!(reached, 21, "one engine per dictionary type");
+        assert_eq!(reached, ContractType::ALL.len());
     }
 
     #[test]
