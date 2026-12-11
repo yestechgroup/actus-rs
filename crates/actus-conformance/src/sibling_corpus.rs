@@ -12,11 +12,14 @@
 use chrono::{Datelike, Duration, NaiveDateTime};
 use rust_decimal::Decimal;
 
-use actus_model::enums::{ContractReferenceType, OptionExerciseType, OptionType};
+use actus_model::enums::{
+    ArrayFixVar, ArrayIncDec, ContractPerformance, ContractReferenceType, CreditEventType,
+    FeeBasis, GuaranteedExposure, InterestCalculationBase, OptionExerciseType, OptionType,
+};
 use actus_model::ReferenceObject;
 use actus_model::{
     BusinessDayConvention, Calendar, ContractReference, ContractReferenceRole, ContractRole,
-    ContractTerms, ContractType, CyclePeriod, DayCountConvention, DeliverySettlement,
+    ContractTerms, ContractType, Cycle, CyclePeriod, DayCountConvention, DeliverySettlement,
     EndOfMonthConvention, EventType,
 };
 
@@ -24,7 +27,7 @@ use crate::corpus::{
     add_days, add_months, build_amortizing_dated, build_pam_dated, cycle_of, day_between,
     days_in_month, feed, midnight, observation_series, SplitMix64,
 };
-use crate::sibling_oracle::{Observations, ObservedEvent};
+use crate::sibling_oracle::{CreditEventObservation, Observations, ObservedEvent};
 
 /// Cases per sibling slice.
 pub const SIBLING_CASES: usize = 384;
@@ -91,6 +94,11 @@ pub fn generate(contract_type: ContractType, seed: u64, count: usize) -> Vec<Sib
         ContractType::Futur => (0xF07, "futur"),
         ContractType::Fxout => (0xF0, "fxout"),
         ContractType::Capfl => (0xCAF, "capfl"),
+        ContractType::Lax => (0x1A8, "lax"),
+        ContractType::Clm => (0xC1, "clm"),
+        ContractType::Ump => (0x0A9, "ump"),
+        ContractType::Ceg => (0xCE6, "ceg"),
+        ContractType::Cec => (0xCEC, "cec"),
         other => panic!("no sibling corpus for {other}"),
     };
     let mut rng = SplitMix64::new(seed ^ salt.wrapping_mul(0xD1B5_4A32_D192_ED03));
@@ -106,6 +114,11 @@ pub fn generate(contract_type: ContractType, seed: u64, count: usize) -> Vec<Sib
                 ContractType::Optns => build_exercised(&mut rng, &id, ContractType::Optns),
                 ContractType::Futur => build_exercised(&mut rng, &id, ContractType::Futur),
                 ContractType::Fxout => build_fxout(&mut rng, &id),
+                ContractType::Lax => build_lax(&mut rng, &id),
+                ContractType::Clm => build_clm(&mut rng, &id),
+                ContractType::Ump => build_ump(&mut rng, &id),
+                ContractType::Ceg => build_ceg(&mut rng, &id),
+                ContractType::Cec => build_cec(&mut rng, &id),
                 _ => build_capfl(&mut rng, &id),
             };
             SiblingCase {
@@ -142,6 +155,12 @@ pub fn hash(cases: &[SiblingCase]) -> u64 {
         }
         if let Some(horizon) = case.observations.horizon {
             feed(&mut hash, horizon.to_string().as_bytes());
+        }
+        for event in &case.observations.credit_events {
+            feed(
+                &mut hash,
+                format!("{}/{}/{}", event.time, event.contract_id, event.performance).as_bytes(),
+            );
         }
         feed(&mut hash, &[0xFF]);
     }
@@ -838,5 +857,734 @@ fn build_capfl(rng: &mut SplitMix64, id: &str) -> (ContractTerms, Observations) 
         underlying,
         ContractReferenceRole::Underlying,
     )]);
+    (terms, observations)
+}
+
+/// The rate series code of the LAX `V` segments.
+const LAX_RATE_CODE: &str = "CORPUS-LAX-RF";
+
+/// A LAX array cycle: monthly to yearly, sometimes weekly, short or long
+/// last stub.
+fn lax_cycle(rng: &mut SplitMix64) -> Cycle {
+    let (length, period) = *rng.pick(&[
+        (1, CyclePeriod::Month),
+        (2, CyclePeriod::Month),
+        (3, CyclePeriod::Month),
+        (6, CyclePeriod::Month),
+        (1, CyclePeriod::Year),
+        (2, CyclePeriod::Week),
+    ]);
+    cycle_of(length, period, if rng.below(4) == 0 { 0 } else { 1 })
+}
+
+/// `t + k x c` for anchor placement (days of month stay at most 28).
+fn lax_advance(t: NaiveDateTime, cycle: &Cycle, k: u32) -> NaiveDateTime {
+    match cycle.period() {
+        CyclePeriod::Day => add_days(t, i64::from(cycle.length() * k)),
+        CyclePeriod::Week => add_days(t, i64::from(7 * cycle.length() * k)),
+        CyclePeriod::Month => add_months(t, cycle.length() * k),
+        CyclePeriod::Year => add_months(t, 12 * cycle.length() * k),
+    }
+}
+
+/// A day of month at most 28, so segment ends `s_{i+1} - c` stay on the
+/// cycle grid.
+fn early_day(t: NaiveDateTime) -> NaiveDateTime {
+    if t.day() > 28 {
+        midnight(t.year(), t.month(), 28)
+    } else {
+        t
+    }
+}
+
+/// An array schedule from `start`: anchors, the cycle array as given in the
+/// terms (`None`: anchors only), and the effective cycle per segment.
+fn lax_array(
+    rng: &mut SplitMix64,
+    start: NaiveDateTime,
+    segments: usize,
+    elements: (u32, u32),
+) -> (Vec<NaiveDateTime>, Option<Vec<Cycle>>) {
+    let mut anchors = vec![early_day(start)];
+    let mode = rng.below(10);
+    if mode == 0 {
+        for _ in 1..segments {
+            let next = add_days(*anchors.last().expect("anchor"), rng.range(20, 400) as i64);
+            anchors.push(early_day(next));
+        }
+        return (anchors, None);
+    }
+    let given: Vec<Cycle> = (0..segments).map(|_| lax_cycle(rng)).collect();
+    // The techspec repeats the first cycle when the cycle array's length
+    // differs from the anchors'.
+    let (given, effective) = match mode {
+        1 => (vec![given[0]], vec![given[0]; segments]),
+        2 if segments >= 3 => (given[..segments - 1].to_vec(), vec![given[0]; segments]),
+        _ => (given.clone(), given),
+    };
+    for cycle in effective.iter().take(segments - 1) {
+        let k = rng.range(u64::from(elements.0), u64::from(elements.1)) as u32;
+        let mut next = lax_advance(*anchors.last().expect("anchor"), cycle, k);
+        if rng.below(7) == 0 {
+            next = add_days(next, rng.range(1, 20) as i64);
+        }
+        anchors.push(early_day(next));
+    }
+    (anchors, Some(given))
+}
+
+/// LAX: array principal schedules with `INC` and `DEC` segments, array or
+/// derived interest schedules, array rate resets with `F` and `V`
+/// segments, given or inferred maturity, `TD`.
+#[allow(clippy::too_many_lines)]
+fn build_lax(rng: &mut SplitMix64, id: &str) -> (ContractTerms, Observations) {
+    let ied = start_date(rng);
+    let status_date = add_days(ied, -(rng.range(1, 30) as i64));
+    let mut terms = ContractTerms::new(ContractType::Lax);
+    terms.contract_id = Some(id.to_string());
+    terms.contract_role = *rng.pick(&ALL_ROLES);
+    terms.status_date = Some(status_date);
+    terms.contract_deal_date = Some(add_days(status_date, -2));
+    terms.currency = Some("USD".to_string());
+    terms.initial_exchange_date = Some(ied);
+    let notional = price(rng, 100_000, 100_000_000);
+    terms.notional_principal = Some(notional);
+    terms.nominal_interest_rate = Some(rng.decimal(0, 1000, 4));
+    terms.day_count_convention = Some(*rng.pick(&[
+        DayCountConvention::A360,
+        DayCountConvention::A365,
+        DayCountConvention::Aa,
+        DayCountConvention::ThirtyE360,
+    ]));
+    conventions(rng, &mut terms);
+    if rng.below(5) == 0 {
+        terms.premium_discount_at_ied = Some(rng.decimal(0, 1_000_000, 2) - Decimal::from(5000));
+    }
+    if rng.below(4) == 0 {
+        terms.interest_calculation_base = Some(InterestCalculationBase::Nt);
+    }
+
+    let segments = rng.range(1, 4) as usize;
+    let first = add_days(ied, rng.range(15, 200) as i64);
+    let (anchors, cycles) = lax_array(rng, first, segments, (1, 8));
+    let last = segments - 1;
+    let infer = rng.flip();
+    let increases: Vec<bool> = (0..segments)
+        .map(|i| i < last && rng.below(3) == 0)
+        .collect();
+    let payments: Vec<Decimal> = increases
+        .iter()
+        .enumerate()
+        .map(|(i, increase)| {
+            let percent = if *increase {
+                rng.range(1, 5)
+            } else if i == last {
+                rng.range(3, 30)
+            } else {
+                rng.range(1, 20)
+            };
+            let payment = (notional * Decimal::new(percent as i64, 2)).round_dp(2);
+            if i == last && infer && cycles.is_none() {
+                notional * Decimal::from(10)
+            } else {
+                payment
+            }
+        })
+        .collect();
+    terms.array_cycle_anchor_date_of_principal_redemption = Some(anchors.clone());
+    terms.array_cycle_of_principal_redemption = cycles.clone();
+    terms.array_next_principal_redemption_payment = Some(if segments == 1 && rng.flip() {
+        vec![payments[0]]
+    } else {
+        payments
+    });
+    if rng.below(10) != 0 || increases.iter().any(|increase| *increase) {
+        terms.array_increase_decrease = Some(
+            increases
+                .iter()
+                .map(|increase| {
+                    if *increase {
+                        ArrayIncDec::Inc
+                    } else {
+                        ArrayIncDec::Dec
+                    }
+                })
+                .collect(),
+        );
+    }
+    let last_anchor = anchors[last];
+    let horizon = add_days(last_anchor, 3_650);
+    if !infer {
+        let maturity = match &cycles {
+            Some(given) => {
+                let cycle = given.get(last).unwrap_or(&given[0]);
+                let mut md = lax_advance(last_anchor, cycle, rng.range(1, 12) as u32);
+                if rng.below(4) == 0 {
+                    md = add_days(md, rng.range(1, 25) as i64);
+                }
+                md
+            }
+            None => add_days(last_anchor, rng.range(30, 400) as i64),
+        };
+        terms.maturity_date = Some(maturity);
+    }
+
+    match rng.below(10) {
+        0..=2 => {}
+        3 | 4 => {
+            terms.array_cycle_anchor_date_of_interest_payment = Some(anchors.clone());
+            terms.array_cycle_of_interest_payment = cycles.clone();
+        }
+        _ => {
+            let start = add_days(ied, rng.range(15, 120) as i64);
+            let count = rng.range(1, 3) as usize;
+            let (ip_anchors, ip_cycles) = lax_array(rng, start, count, (1, 12));
+            terms.array_cycle_anchor_date_of_interest_payment = Some(ip_anchors);
+            terms.array_cycle_of_interest_payment = ip_cycles;
+        }
+    }
+
+    let mut observations = Observations::default();
+    if rng.below(10) < 4 {
+        let start = add_days(ied, rng.range(30, 300) as i64);
+        let count = rng.range(1, 3) as usize;
+        let (rr_anchors, rr_cycles) = lax_array(rng, start, count, (1, 6));
+        let kinds: Vec<ArrayFixVar> = (0..count)
+            .map(|_| {
+                if rng.flip() {
+                    ArrayFixVar::Variable
+                } else {
+                    ArrayFixVar::Fixed
+                }
+            })
+            .collect();
+        let rates = kinds
+            .iter()
+            .map(|kind| match kind {
+                ArrayFixVar::Fixed => rng.decimal(0, 1000, 4),
+                ArrayFixVar::Variable => rng.decimal(0, 400, 4) - Decimal::new(100, 4),
+            })
+            .collect();
+        if kinds.contains(&ArrayFixVar::Variable) {
+            terms.market_object_code_of_rate_reset = Some(LAX_RATE_CODE.to_string());
+            observations.series.insert(
+                LAX_RATE_CODE.to_string(),
+                observation_series(rng, ied, horizon),
+            );
+            if rng.below(4) == 0 {
+                terms.rate_multiplier = Some(rng.decimal(5_000, 15_000, 4));
+            }
+            if rng.below(5) == 0 {
+                terms.period_floor = Some(Decimal::new(-100, 4));
+                terms.period_cap = Some(Decimal::new(100, 4));
+            }
+            if rng.below(5) == 0 {
+                terms.life_floor = Some(Decimal::new(100, 4));
+                terms.life_cap = Some(Decimal::new(900, 4));
+            }
+        }
+        terms.array_cycle_anchor_date_of_rate_reset = Some(rr_anchors);
+        terms.array_cycle_of_rate_reset = rr_cycles;
+        terms.array_rate = Some(rates);
+        terms.array_fixed_variable = Some(kinds);
+    }
+    if rng.below(10) == 0 {
+        terms.termination_date = Some(add_days(ied, rng.range(10, 300) as i64));
+        terms.price_at_termination_date = Some(price(rng, 0, 100_000_000));
+    }
+    (terms, observations)
+}
+
+/// The rate series code of the CLM resets.
+const CLM_RATE_CODE: &str = "CORPUS-CLM-RF";
+
+/// A CLM interest or reset cycle: days to quarters, both stubs.
+fn clm_cycle(rng: &mut SplitMix64) -> Cycle {
+    let (length, period) = *rng.pick(&[
+        (1, CyclePeriod::Week),
+        (2, CyclePeriod::Week),
+        (10, CyclePeriod::Day),
+        (15, CyclePeriod::Day),
+        (1, CyclePeriod::Month),
+        (3, CyclePeriod::Month),
+    ]);
+    cycle_of(length, period, if rng.below(4) == 0 { 0 } else { 1 })
+}
+
+/// CLM: a maturity or an observed exercise notice with its notice period,
+/// capitalization cycles, resets (fixed first reset, bounds), progressed
+/// contracts with carried accruals, observed analysis dates.
+#[allow(clippy::too_many_lines)]
+fn build_clm(rng: &mut SplitMix64, id: &str) -> (ContractTerms, Observations) {
+    let ied = start_date(rng);
+    let mut terms = ContractTerms::new(ContractType::Clm);
+    terms.contract_id = Some(id.to_string());
+    terms.contract_role = *rng.pick(&ALL_ROLES);
+    terms.currency = Some("USD".to_string());
+    terms.initial_exchange_date = Some(ied);
+    terms.notional_principal = Some(price(rng, 100_000, 100_000_000));
+    terms.nominal_interest_rate = Some(rng.decimal(0, 1500, 4));
+    terms.day_count_convention = Some(*rng.pick(&[
+        DayCountConvention::A360,
+        DayCountConvention::A365,
+        DayCountConvention::Aa,
+        DayCountConvention::ThirtyE360,
+    ]));
+    conventions(rng, &mut terms);
+    let terminal = add_days(ied, rng.range(30, 500) as i64);
+    let progressed = rng.below(10) < 3;
+    let status_date = if progressed {
+        add_days(
+            ied,
+            rng.range(0, (terminal - ied).num_days() as u64 - 5) as i64,
+        )
+    } else {
+        add_days(ied, -(rng.range(1, 20) as i64))
+    };
+    terms.status_date = Some(status_date);
+    terms.contract_deal_date = Some(add_days(status_date.min(ied), -2));
+    if progressed && rng.flip() {
+        terms.accrued_interest = Some(price(rng, 0, 1_000_000));
+    }
+    let mut observations = Observations::default();
+    terms.x_day_notice = Some(match rng.below(5) {
+        0 => "P0D".to_string(),
+        1 => format!("P{}D", rng.range(1, 45)),
+        2 => format!("P{}W", rng.range(1, 6)),
+        _ => format!("P{}M", rng.range(1, 3)),
+    });
+    if rng.flip() {
+        terms.maturity_date = Some(terminal);
+    } else {
+        observations.events.push(ObservedEvent {
+            time: terminal,
+            event_type: EventType::Exercise,
+            value: Decimal::ZERO,
+        });
+    }
+    if rng.below(20) != 0 {
+        terms.cycle_of_interest_payment = Some(clm_cycle(rng));
+        if rng.flip() {
+            terms.cycle_anchor_date_of_interest_payment =
+                Some(add_days(ied, rng.range(1, 60) as i64));
+        }
+    }
+    if rng.flip() {
+        if rng.below(10) < 7 {
+            terms.cycle_anchor_date_of_rate_reset = Some(add_days(ied, rng.range(1, 90) as i64));
+        }
+        if terms.cycle_anchor_date_of_rate_reset.is_none() || rng.below(10) < 8 {
+            terms.cycle_of_rate_reset = Some(clm_cycle(rng));
+        }
+        terms.market_object_code_of_rate_reset = Some(CLM_RATE_CODE.to_string());
+        observations.series.insert(
+            CLM_RATE_CODE.to_string(),
+            observation_series(rng, ied, add_days(terminal, 120)),
+        );
+        if rng.below(4) == 0 {
+            terms.rate_multiplier = Some(rng.decimal(5_000, 15_000, 4));
+        }
+        if rng.below(4) == 0 {
+            terms.rate_spread = Some(rng.decimal(0, 200, 4));
+        }
+        if rng.below(5) == 0 {
+            terms.period_floor = Some(Decimal::new(-50, 4));
+            terms.period_cap = Some(Decimal::new(50, 4));
+        }
+        if rng.below(5) == 0 {
+            terms.life_floor = Some(Decimal::new(200, 4));
+            terms.life_cap = Some(Decimal::new(800, 4));
+        }
+        if rng.below(6) == 0 {
+            terms.next_reset_rate = Some(rng.decimal(0, 1000, 4));
+        }
+    }
+    if rng.below(6) == 0 {
+        for _ in 0..rng.range(1, 2) {
+            observations.events.push(ObservedEvent {
+                time: add_days(ied, rng.range(0, (terminal - ied).num_days() as u64) as i64),
+                event_type: EventType::Monitoring,
+                value: Decimal::ZERO,
+            });
+        }
+    }
+    (terms, observations)
+}
+
+/// The rate series code of the UMP resets.
+const UMP_RATE_CODE: &str = "CORPUS-UMP-RF";
+
+/// UMP: capitalization and reset series to the termination date or the
+/// horizon, observed redemptions, increases, interest payments and analysis
+/// dates, progressed contracts.
+#[allow(clippy::too_many_lines)]
+fn build_ump(rng: &mut SplitMix64, id: &str) -> (ContractTerms, Observations) {
+    let start = start_date(rng);
+    let ied = maybe_month_end(rng, start);
+    let mut terms = ContractTerms::new(ContractType::Ump);
+    terms.contract_id = Some(id.to_string());
+    terms.contract_role = *rng.pick(&ALL_ROLES);
+    terms.currency = Some("USD".to_string());
+    terms.initial_exchange_date = Some(ied);
+    let notional = price(rng, 100_000, 100_000_000);
+    terms.notional_principal = Some(notional);
+    terms.nominal_interest_rate = Some(rng.decimal(0, 1500, 4) - Decimal::new(300, 4));
+    terms.day_count_convention = Some(*rng.pick(&[
+        DayCountConvention::A360,
+        DayCountConvention::A365,
+        DayCountConvention::Aa,
+        DayCountConvention::ThirtyE360,
+    ]));
+    terms.end_of_month_convention = Some(if rng.flip() {
+        EndOfMonthConvention::Eom
+    } else {
+        EndOfMonthConvention::Sd
+    });
+    let end = add_days(ied, rng.range(90, 1500) as i64);
+    let progressed = rng.below(10) < 3;
+    let status_date = if progressed {
+        add_days(ied, rng.range(0, 60) as i64)
+    } else {
+        add_days(ied, -(rng.range(1, 20) as i64))
+    };
+    terms.status_date = Some(status_date);
+    terms.contract_deal_date = Some(add_days(status_date.min(ied), -2));
+    if rng.flip() {
+        terms.accrued_interest = Some(price(rng, 0, 1_000_000));
+    }
+    let mut observations = Observations::default();
+    if rng.flip() {
+        terms.termination_date = Some(end);
+        terms.price_at_termination_date = Some(price(rng, 0, 100_000_000));
+        if rng.below(4) == 0 {
+            observations.horizon = Some(add_days(end, -(rng.range(1, 60) as i64)));
+        }
+    } else {
+        observations.horizon = Some(end);
+    }
+    if rng.below(10) != 0 {
+        terms.cycle_of_interest_payment = Some(clm_cycle(rng));
+        if rng.flip() {
+            let anchor = add_days(ied, rng.range(1, 90) as i64);
+            terms.cycle_anchor_date_of_interest_payment = Some(maybe_month_end(rng, anchor));
+        }
+    }
+    if rng.flip() {
+        terms.cycle_of_rate_reset = Some(clm_cycle(rng));
+        if rng.flip() {
+            terms.cycle_anchor_date_of_rate_reset = Some(add_days(ied, rng.range(1, 120) as i64));
+        }
+        terms.market_object_code_of_rate_reset = Some(UMP_RATE_CODE.to_string());
+        observations.series.insert(
+            UMP_RATE_CODE.to_string(),
+            observation_series(rng, ied, add_days(end, 30)),
+        );
+        if rng.below(4) == 0 {
+            terms.rate_multiplier = Some(rng.decimal(5_000, 15_000, 4));
+        }
+        if rng.below(4) == 0 {
+            terms.rate_spread = Some(rng.decimal(0, 200, 4));
+        }
+        if rng.below(5) == 0 {
+            terms.period_floor = Some(Decimal::new(-50, 4));
+            terms.period_cap = Some(Decimal::new(50, 4));
+        }
+        if rng.below(5) == 0 {
+            terms.life_floor = Some(Decimal::new(100, 4));
+            terms.life_cap = Some(Decimal::new(900, 4));
+        }
+        if rng.below(5) == 0 {
+            terms.next_reset_rate = Some(rng.decimal(0, 1000, 4));
+        }
+    }
+    if rng.below(4) != 0 {
+        terms.next_principal_redemption_payment =
+            Some((notional * Decimal::new(rng.range(5, 40) as i64, 2)).round_dp(2));
+    }
+    let span = (end - ied).num_days() as u64 + 30;
+    for _ in 0..rng.range(0, 6) {
+        let time = add_days(ied, rng.range(0, span) as i64);
+        let (event_type, value) = match rng.below(4) {
+            0 => (EventType::PrincipalRedemption, Decimal::ZERO),
+            1 => (EventType::PrincipalIncrease, price(rng, 100, 10_000_000)),
+            2 => (EventType::InterestPayment, Decimal::ZERO),
+            _ => (EventType::Monitoring, Decimal::ZERO),
+        };
+        observations.events.push(ObservedEvent {
+            time,
+            event_type,
+            value,
+        });
+    }
+    (terms, observations)
+}
+
+/// The covered contracts of a credit enhancement: one or two PAM, LAM,
+/// NAM or ANN contracts from the fixed-income builders sharing the parent
+/// status date, each with its own rate series code and, for `MV`, a market
+/// value series. `NI` children keep their dates unshifted.
+fn covered_children(
+    rng: &mut SplitMix64,
+    id: &str,
+    status_date: NaiveDateTime,
+    unshifted: bool,
+    observations: &mut Observations,
+) -> Vec<ContractTerms> {
+    let count = if rng.flip() { 1 } else { 2 };
+    (0..count)
+        .map(|index| {
+            let ied = add_days(status_date, rng.range(1, 20) as i64);
+            let maturity = add_months(ied, rng.range(10, 36) as u32);
+            let child_type = *rng.pick(&[
+                ContractType::Pam,
+                ContractType::Pam,
+                ContractType::Lam,
+                ContractType::Nam,
+                ContractType::Ann,
+            ]);
+            let (mut child, series) = match child_type {
+                ContractType::Pam => build_pam_dated(rng, status_date, ied, maturity),
+                other => build_amortizing_dated(rng, other, status_date, ied, maturity),
+            };
+            child.contract_id = Some(format!("{id}-c{index}"));
+            if let Some(code) = child.market_object_code_of_rate_reset.as_mut() {
+                code.push_str(&format!("-{index}"));
+                observations.series.insert(code.clone(), series);
+            }
+            if unshifted {
+                child.calendar = Some(Calendar::Nc);
+                child.business_day_convention = Some(BusinessDayConvention::Nos);
+            }
+            let code = format!("{id}-mv{index}");
+            let values = (0..rng.range(1, 4))
+                .map(|k| {
+                    let t = add_days(status_date, (k * 200) as i64);
+                    (t, price(rng, 100_000, 50_000_000))
+                })
+                .collect();
+            observations.series.insert(code.clone(), values);
+            child.market_object_code = Some(code);
+            child
+        })
+        .collect()
+}
+
+/// The credit events of a credit enhancement: up to three, on a covered
+/// contract or another one, in the covered performance or another one,
+/// between the status date and two months past `end`.
+fn credit_events(
+    rng: &mut SplitMix64,
+    ids: &[String],
+    status_date: NaiveDateTime,
+    end: NaiveDateTime,
+    covered: CreditEventType,
+    observations: &mut Observations,
+) {
+    let span = (end - status_date).num_days() as u64 + 60;
+    for _ in 0..rng.range(0, 4) {
+        let time = add_days(status_date, rng.range(1, span) as i64);
+        let contract_id = if rng.below(4) == 0 {
+            "another-contract".to_string()
+        } else {
+            rng.pick(ids).clone()
+        };
+        let performance = if rng.below(3) == 0 {
+            *rng.pick(&[
+                ContractPerformance::Delayed,
+                ContractPerformance::Delinquent,
+                ContractPerformance::Default,
+            ])
+        } else {
+            match covered {
+                CreditEventType::Delayed => ContractPerformance::Delayed,
+                CreditEventType::Delinquent => ContractPerformance::Delinquent,
+                CreditEventType::Default => ContractPerformance::Default,
+            }
+        };
+        observations.credit_events.push(CreditEventObservation {
+            time,
+            contract_id,
+            performance,
+        });
+    }
+}
+
+/// The terms shared by CEG and CEC: role, coverage, credit event type,
+/// exposure basis, settlement period and conventions.
+fn enhancement_terms(
+    rng: &mut SplitMix64,
+    contract_type: ContractType,
+    id: &str,
+    status_date: NaiveDateTime,
+) -> ContractTerms {
+    let mut terms = ContractTerms::new(contract_type);
+    terms.contract_id = Some(id.to_string());
+    terms.contract_role = Some(*rng.pick(&[ContractRole::Buy, ContractRole::Sel]));
+    terms.currency = Some("USD".to_string());
+    terms.status_date = Some(status_date);
+    terms.contract_deal_date = Some(add_days(status_date, -2));
+    if rng.below(3) != 0 {
+        terms.coverage_of_credit_enhancement = Some(rng.decimal(3_000, 10_000, 4));
+    }
+    terms.credit_event_type_covered = Some(*rng.pick(&[
+        CreditEventType::Default,
+        CreditEventType::Default,
+        CreditEventType::Delinquent,
+        CreditEventType::Delayed,
+    ]));
+    terms.guaranteed_exposure = Some(*rng.pick(&[
+        GuaranteedExposure::NominalValue,
+        GuaranteedExposure::NominalValuePlusInterest,
+        GuaranteedExposure::MarketValue,
+    ]));
+    if rng.below(5) != 0 {
+        terms.settlement_period =
+            Some((*rng.pick(&["P0D", "P5D", "P2W", "P1M", "P5DL0"])).to_string());
+    }
+    conventions(rng, &mut terms);
+    terms
+}
+
+/// CEG: identifier references with a notional, or embedded covered
+/// contracts with every exposure basis; purchase, fees, credit events.
+fn build_ceg(rng: &mut SplitMix64, id: &str) -> (ContractTerms, Observations) {
+    let status_date = start_date(rng);
+    let mut terms = enhancement_terms(rng, ContractType::Ceg, id, status_date);
+    let mut observations = Observations::default();
+    let unshifted = terms.guaranteed_exposure == Some(GuaranteedExposure::NominalValuePlusInterest);
+    let (references, ids, end) = if rng.below(5) == 0 {
+        let ids: Vec<String> = (0..rng.range(1, 3))
+            .map(|k| format!("{id}-ref{k}"))
+            .collect();
+        let references = ids
+            .iter()
+            .map(|cid| ContractReference {
+                object: Some(ReferenceObject::ContractIdentifier(cid.clone())),
+                reference_type: Some(ContractReferenceType::ContractIdentifier),
+                reference_role: Some(ContractReferenceRole::CoveredContract),
+            })
+            .collect::<Vec<_>>();
+        terms.notional_principal = Some(price(rng, 100_000, 50_000_000));
+        let md = add_months(status_date, rng.range(6, 36) as u32);
+        terms.maturity_date = Some(md);
+        (references, ids, md)
+    } else {
+        let children = covered_children(rng, id, status_date, unshifted, &mut observations);
+        let ids = children
+            .iter()
+            .filter_map(|c| c.contract_id.clone())
+            .collect::<Vec<_>>();
+        let end = children
+            .iter()
+            .filter_map(|c| c.maturity_date)
+            .max()
+            .unwrap_or(status_date);
+        if rng.below(4) == 0 {
+            terms.notional_principal = Some(price(rng, 100_000, 50_000_000));
+        }
+        if rng.below(3) == 0 {
+            terms.maturity_date = Some(add_days(end, -(rng.range(0, 200) as i64)));
+        }
+        let references = children
+            .into_iter()
+            .map(|c| ContractReference::contract(c, ContractReferenceRole::CoveredContract))
+            .collect();
+        (references, ids, end)
+    };
+    terms.contract_structure = Some(references);
+    if rng.below(3) != 0 {
+        terms.purchase_date = Some(add_days(status_date, rng.range(0, 30) as i64));
+        terms.price_at_purchase_date = Some(price(rng, 0, 100_000));
+    }
+    if rng.below(4) != 0 {
+        terms.day_count_convention = Some(*rng.pick(&[
+            DayCountConvention::A360,
+            DayCountConvention::A365,
+            DayCountConvention::Aa,
+            DayCountConvention::ThirtyE360,
+        ]));
+        let (length, period) = *rng.pick(&[
+            (1, CyclePeriod::Month),
+            (3, CyclePeriod::Month),
+            (6, CyclePeriod::Month),
+            (2, CyclePeriod::Week),
+        ]);
+        terms.cycle_of_fee = Some(cycle_of(length, period, (rng.below(2)) as u8));
+        if rng.flip() {
+            terms.fee_basis = Some(FeeBasis::AbsoluteValue);
+            terms.fee_rate = Some(price(rng, 100, 20_000));
+        } else {
+            if rng.flip() {
+                terms.fee_basis = Some(FeeBasis::NominalValue);
+            }
+            terms.fee_rate = Some(rng.decimal(10, 200, 4));
+        }
+        // The anchor never precedes the purchase, which would re-aggregate
+        // the notional between two fee dates.
+        if terms.purchase_date.is_none() || rng.flip() {
+            let start = terms.purchase_date.unwrap_or(status_date);
+            terms.cycle_anchor_date_of_fee = Some(add_days(start, rng.range(1, 60) as i64));
+        }
+    }
+    let covered = terms
+        .credit_event_type_covered
+        .unwrap_or(CreditEventType::Default);
+    credit_events(rng, &ids, status_date, end, covered, &mut observations);
+    (terms, observations)
+}
+
+/// CEC: embedded covered contracts with every exposure basis, one or two
+/// collateral positions with their value series, credit events.
+fn build_cec(rng: &mut SplitMix64, id: &str) -> (ContractTerms, Observations) {
+    let status_date = start_date(rng);
+    let mut terms = enhancement_terms(rng, ContractType::Cec, id, status_date);
+    let mut observations = Observations::default();
+    let unshifted = terms.guaranteed_exposure == Some(GuaranteedExposure::NominalValuePlusInterest);
+    let mut children = covered_children(rng, id, status_date, unshifted, &mut observations);
+    for child in &mut children {
+        child.contract_role = Some(ContractRole::Rpa);
+    }
+    let ids = children
+        .iter()
+        .filter_map(|c| c.contract_id.clone())
+        .collect::<Vec<_>>();
+    let end = children
+        .iter()
+        .filter_map(|c| c.maturity_date)
+        .max()
+        .unwrap_or(status_date);
+    if rng.below(3) == 0 {
+        terms.maturity_date = Some(add_days(end, -(rng.range(0, 200) as i64)));
+    }
+    let mut references: Vec<ContractReference> = children
+        .into_iter()
+        .map(|c| ContractReference::contract(c, ContractReferenceRole::CoveredContract))
+        .collect();
+    for index in 0..rng.range(1, 3) {
+        let code = format!("{id}-col{index}");
+        let values = (0..rng.range(1, 4))
+            .map(|k| {
+                let t = add_days(status_date, (k * 150) as i64);
+                (t, price(rng, 10_000, 40_000_000))
+            })
+            .collect();
+        observations.series.insert(code.clone(), values);
+        let mut collateral = ContractTerms::new(ContractType::Com);
+        collateral.contract_id = Some(format!("{id}-com{index}"));
+        collateral.contract_role = Some(ContractRole::Rpa);
+        collateral.currency = Some("USD".to_string());
+        collateral.status_date = Some(status_date);
+        collateral.quantity = Some(Decimal::ONE);
+        collateral.market_object_code = Some(code);
+        references.push(ContractReference::contract(
+            collateral,
+            ContractReferenceRole::CoveringContract,
+        ));
+    }
+    terms.contract_structure = Some(references);
+    let covered = terms
+        .credit_event_type_covered
+        .unwrap_or(CreditEventType::Default);
+    credit_events(rng, &ids, status_date, end, covered, &mut observations);
     (terms, observations)
 }

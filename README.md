@@ -28,8 +28,8 @@ which CI holds against the testbeds (`tests/verification.rs`):
 
 - **A**: official testbed, plus an independent oracle and its differential
   corpus (for PAM, LAM, NAM and ANN 2048 cases plus one pinned slice per
-  feature; for CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS and FUTUR
-  one pinned 384-case slice each);
+  feature; for CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR,
+  LAX, CLM, UMP, CEG and CEC one pinned 384-case slice each);
 - **B**: official testbed, passing except documented testbed defects;
 - **C**: no official testbed: a documented reading with hand-computed unit
   tests. BCS, CDSWP and MAR are **preview** engines: the techspec has no
@@ -49,9 +49,9 @@ and put/call parity) and never-panic fuzzing.
 | LAM | A | `lam` 31/31 | yes |  |
 | NAM | A | `nam` 22/22 | yes |  |
 | ANN | A | `ann` 31/31, `ad0` 1/1 | yes |  |
-| LAX | B | `lax` 18/18 | — | also replayed against the LAM testbed and the LAM oracle (tests/lax_parity.rs) |
-| CLM | B | `clm` 15/15 | — |  |
-| UMP | B | `ump` 9/9 | — |  |
+| LAX | A | `lax` 18/18 | yes | also replayed against the LAM testbed and the LAM oracle (tests/lax_parity.rs) |
+| CLM | A | `clm` 15/15 | yes |  |
+| UMP | A | `ump` 9/9 | yes |  |
 | CSH | A | `csh` 4/4 | yes |  |
 | STK | A | `stk` 10/10 | yes |  |
 | COM | A | `com` 4/4 | yes |  |
@@ -61,8 +61,8 @@ and put/call parity) and never-panic fuzzing.
 | CAPFL | A | `capfl` 4/4 | yes | cap − floor = swap leg parity property |
 | OPTNS | A | `optns` 23/23 | yes | call − put = forward parity property |
 | FUTUR | A | `futur` 14/14 | yes |  |
-| CEG | B | `ceg` 13/14 | — | testbed defect: ceg/guarantee14 (SI-010) |
-| CEC | B | `cec` 15/15 | — |  |
+| CEG | A | `ceg` 13/14 | yes | testbed defect: ceg/guarantee14 (SI-010) |
+| CEC | A | `cec` 15/15 | yes |  |
 | BCS | C | — | — | #11; preview reading SI-030 |
 | CDSWP | C | — | — | #11; preview reading SI-031 |
 | MAR | C | — | — | #11; preview reading SI-032 |

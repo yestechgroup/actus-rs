@@ -151,8 +151,8 @@ anchors; the `DefaultAnchors` slice omits them, so both sides read
 ## Sibling oracles
 
 `actus_conformance::sibling_oracle` extends the scheme to CSH, STK, COM,
-FXOUT, SWPPV, SWAPS, CAPFL, OPTNS and FUTUR (v0.4, #11) under the same
-independence rules, reading the techspec section of each type and the
+FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, LAX, CLM, UMP, CEG and CEC (v0.4,
+#11) under the same independence rules, reading the techspec section of each type and the
 SI entries it cites. Each oracle first reproduces its official testbed
 (`tests/differential_siblings.rs`), then is gated against the engine on its
 own pinned slice of 384 cases (`actus_conformance::sibling_corpus`).
@@ -174,6 +174,24 @@ own pinned slice of 384 cases (`actus_conformance::sibling_corpus`).
 - FXOUT multiplies the observed rate by `NT2`: one truncating product.
 - CAPFL subtracts two fixed-income oracle runs of its underlying, within
   the sum of their errors.
+- LAX accrues `Y x Ipnr x Nt` as the fixed-income oracle does; the
+  notional moves only by exact two-decimal amounts, and a rate is an
+  `ARRATE` value or one bounded affine map of an observation, so nothing
+  compounds: an `IP` sums at most a few dozen accrual pieces of three
+  truncations each, within `1e-7`.
+- CLM capitalizes `Y x Ipnr x Nt` into the notional at every `IPCI`, so
+  the truncation error compounds: each step adds at most `3e-9` and
+  scales the carried error by `1 + Y x Ipnr`, which stays below `1.5` over
+  a corpus lifetime of at most 600 days and 100 steps; the error stays
+  within `1e-6`.
+- UMP capitalizes the same way over a longer window: at most about 230
+  steps over 1530 days, with a carried-error factor below `2`, so the
+  error stays within `2e-6`; observed redemptions and increases move the
+  notional by exact two-decimal amounts.
+- CEG and CEC read the covered streams of the fixed-income oracle, whose
+  states carry its own bound; on top, coverage and a nominal fee add a
+  few truncations each (an `NI` projection one accrual), so a reported
+  notional or settlement stays within the fixed-income bound plus `1e-8`.
 
 Every sibling error therefore stays far below the `1e-5` absolute floor,
 and the gates keep the fixed-income bound unchanged.
@@ -223,6 +241,43 @@ and the gates keep the fixed-income bound unchanged.
 - CAPFL: PAM, LAM, NAM and ANN underlyings from the fixed-income
   builders (fixed or floating), a cap, a floor or both, a quarter of the
   underlyings carrying strikes of their own (SI-045).
+- LAX: every role; one to four principal segments, `INC` or `DEC` (the
+  last mostly `DEC`), with month, year and two-week cycles and both
+  stubs, a cycle array of the anchors' length, of one cycle, of one
+  cycle fewer, or none (anchors alone), segment ends on or off the cycle
+  grid; `ARPRNXT` per segment or as one value; a given maturity or one
+  inferred from the schedule; interest on its own array schedule, on the
+  principal one, or on the principal dates (SI-006); array resets with
+  `F` and `V` segments, `RRMLT`, period and life bounds; a premium at
+  `IED`, a termination; the `NC` and `MF` calendars with every business
+  day convention.
+- CLM: every role; a maturity or an observed exercise notice with a
+  notice period of zero, days, weeks or months; capitalization cycles of
+  days, weeks and months with both stubs, anchored at `IED` or later, or
+  none; resets with and without a cycle or an anchor, `RRMLT`, `RRSP`,
+  period and life bounds, a fixed first reset (`RRNXT`); a third of the
+  contracts progressed, half of those with a carried `IPAC`; observed
+  analysis dates; the `NC` and `MF` calendars with every business day
+  convention.
+- UMP: every role; a termination (`TD`/`PTD`), sometimes past the analysis
+  horizon, or the horizon alone; capitalization and reset cycles of days,
+  weeks and months under `SD` and `EOM`, anchored at `IED + cycle` or
+  later; resets with `RRMLT`, `RRSP`, period and life bounds and a fixed
+  first reset (`RRNXT`); zero to five observed `PR`, `PI`, `IP` and `AD`
+  events, a constant `PRNXT` or none; progressed contracts with a carried
+  `IPAC`.
+- CEG and CEC: `BUY` and `SEL`; one or two covered PAM, LAM, NAM or ANN
+  contracts from the fixed-income builders (each with its own rate series
+  and a market value series), or for CEG identifier references with a
+  notional; `NO`, `NI` and `MV` exposures, coverage or none, a maturity or
+  the covered one, every covered credit event type; up to three credit
+  events on a covered or another contract, in the covered performance or
+  another, some after the maturity, a non-covered default stopping its
+  covered contract (SI-015); settlement periods of days, weeks and months;
+  every calendar and business day convention. CEG adds a purchase and `A`
+  or `N` fees on monthly to semi-annual or two-week cycles with both
+  stubs, anchored at `FEANX` or `PRD + FECL`; CEC one or two collateral
+  positions with value series.
 
 **Exclusions.**
 
@@ -236,4 +291,13 @@ and FXOUT carry no `initialExchangeDate` (an engine extension); OPTNS and
 FUTUR are
 European and cash-settled; an exercise recorded before the status date
 always carries its amount; FXOUT terminates only before its maturity;
-CAPFL carries no `PRD`/`TD` and its underlying shares its status date.
+CAPFL carries no `PRD`/`TD` and its underlying shares its status date. LAX starts before its initial exchange,
+always carries `ARPRNXT`, and has no fees, scaling, prepayments, `PRD`,
+scalar interest or reset schedules, or base other than `NT`; its anchors
+fall on days 1 to 28 of a month. CLM carries no fees, `PRD` or `TD`,
+and always has a maturity or an observed notice. UMP carries no fees,
+business day convention (the engine shifts no UMP date, SI-049),
+prepayments or credit events. CEG and CEC carry no observed analysis
+dates, `FEAC` or `TD`, no credit event at or before the status date, and
+no fee anchor before the purchase (SI-050); `NI` covered contracts are
+never shifted, and CEC covered contracts are `RPA`.

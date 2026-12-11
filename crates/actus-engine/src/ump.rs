@@ -12,7 +12,9 @@
 //! - an observed `IP` pays out the accrual; observed `AD` and `PP` follow the
 //!   PAM rows;
 //! - scheduled interest is capitalised (`IPCI` on `S(IPANX, IPCL, Md)`), and
-//!   rate resets follow the PAM `RR` row on the same window;
+//!   rate resets follow the PAM `RR` row on the same window, the first one
+//!   after the status date fixed at `RRNXT` (`RRF`); both series follow
+//!   `endOfMonthConvention` (SI-049);
 //! - the window ends strictly before `terminationDate`, else before the open
 //!   schedule end (`common::open_schedule_end`);
 //! - `TD` pays the PAM `TD` row and reports [`ContractStatus::Terminated`];
@@ -60,6 +62,7 @@ enum Kind {
     InterestPayment,
     InterestCapitalization,
     RateReset,
+    RateResetFixed,
     Monitoring,
     /// `CE`: a change of the contract performance (SI-015).
     CreditEvent(PerformanceChange),
@@ -79,6 +82,7 @@ impl Kind {
             Kind::InterestPayment => EventType::InterestPayment,
             Kind::InterestCapitalization => EventType::InterestCapitalization,
             Kind::RateReset => EventType::RateResetVariable,
+            Kind::RateResetFixed => EventType::RateResetFixed,
             Kind::Termination => EventType::Termination,
         }
     }
@@ -90,8 +94,7 @@ impl Kind {
 }
 
 /// One event slot of the UMP stream: the observed or scheduled kind and its
-/// emission time (no business day convention is applied; UMP has no
-/// schedule-driven shifting needs).
+/// emission time (no business day convention is applied; SI-049).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Slot {
     kind: Kind,
@@ -261,7 +264,9 @@ impl Context {
             ),
         ];
         for (cycle, anchor, event_type, kind) in series {
-            let eomc = EndOfMonthConvention::Sd;
+            let eomc = terms
+                .end_of_month_convention
+                .unwrap_or(EndOfMonthConvention::Sd);
             let Some(anchor) =
                 anchor_or_default(anchor.map(normalize_timestamp), cycle, self.ied, eomc)?
             else {
@@ -271,6 +276,8 @@ impl Context {
                 continue;
             };
             let end = self.window_end;
+            // `RRNXT` fixes the first reset after the status date (SI-049).
+            let mut fixed_pending = kind == Kind::RateReset && terms.next_reset_rate.is_some();
             for time in rolls_before(anchor, cycle, eomc, end)? {
                 if time <= self.ied || time <= self.t0 || time >= end {
                     continue;
@@ -278,6 +285,12 @@ impl Context {
                 if observed.contains(&(time, event_type)) {
                     continue;
                 }
+                let kind = if fixed_pending {
+                    fixed_pending = false;
+                    Kind::RateResetFixed
+                } else {
+                    kind
+                };
                 slots.push(Slot { kind, time });
             }
         }
@@ -362,6 +375,13 @@ impl Context {
                     observed,
                     terms.rate_spread.unwrap_or(Decimal::ZERO),
                 )?;
+                Decimal::ZERO
+            }
+            Kind::RateResetFixed => {
+                state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
+                state.nominal_interest_rate = terms
+                    .next_reset_rate
+                    .ok_or(EngineError::MissingAttribute("nextResetRate"))?;
                 Decimal::ZERO
             }
             Kind::Termination => {
@@ -702,6 +722,68 @@ mod tests {
         // 1000 + 1000 x 0.12 x 31/365 (accrued into IPAC at the reset)
         //      + 1000 x 0.07 x 29/365 (accrual at the reset rate).
         assert_close(events[2].payoff, dec!(1015.7534246575342));
+    }
+
+    /// `endOfMonthConvention = EOM` keeps a month-end series on month ends
+    /// (techspec UMP `IPCI` row through `S`; SI-049).
+    #[test]
+    fn a_month_end_series_follows_the_end_of_month_convention() {
+        let mut raw = base_terms();
+        raw["cycleAnchorDateOfInterestPayment"] = json!("2016-02-29T00:00:00");
+        raw["cycleOfInterestPayment"] = json!("P1ML1");
+        raw["endOfMonthConvention"] = json!("EOM");
+        raw["terminationDate"] = json!("2016-05-15T00:00:00");
+        raw["priceAtTerminationDate"] = json!("1000");
+        let events = UmpEngine
+            .evaluate(&terms(raw), &StateProvider::new())
+            .expect("events");
+        let capitalizations: Vec<NaiveDateTime> = events
+            .iter()
+            .filter(|e| e.event_type == EventType::InterestCapitalization)
+            .map(|e| e.time)
+            .collect();
+        assert_eq!(
+            capitalizations,
+            [
+                t("2016-02-29T00:00:00"),
+                t("2016-03-31T00:00:00"),
+                t("2016-04-30T00:00:00"),
+            ]
+        );
+    }
+
+    /// `RRNXT` fixes the first reset after the status date (`RRF`, techspec
+    /// UMP "Same as PAM"); later resets observe the market (SI-049).
+    #[test]
+    fn the_first_reset_takes_the_next_reset_rate() {
+        let mut raw = base_terms();
+        raw["cycleAnchorDateOfRateReset"] = json!("2016-02-15T00:00:00");
+        raw["cycleOfRateReset"] = json!("P1ML1");
+        raw["marketObjectCodeOfRateReset"] = json!("EUR_Prim");
+        raw["nextResetRate"] = json!("0.04");
+        raw["terminationDate"] = json!("2016-04-01T00:00:00");
+        raw["priceAtTerminationDate"] = json!("1000");
+        let risk = StateProvider::new()
+            .with_rate("EUR_Prim", t("2016-02-15T00:00:00"), dec!(0.06))
+            .with_rate("EUR_Prim", t("2016-03-15T00:00:00"), dec!(0.05));
+        let events = UmpEngine.evaluate(&terms(raw), &risk).expect("events");
+        let resets: Vec<(EventType, Decimal)> = events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.event_type,
+                    EventType::RateResetFixed | EventType::RateResetVariable
+                )
+            })
+            .map(|e| (e.event_type, e.state.nominal_interest_rate))
+            .collect();
+        assert_eq!(
+            resets,
+            vec![
+                (EventType::RateResetFixed, dec!(0.04)),
+                (EventType::RateResetVariable, dec!(0.05)),
+            ]
+        );
     }
 
     /// `RPL` mirrors the payoffs and the notional state.

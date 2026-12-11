@@ -21,20 +21,39 @@ Milestone v0.4, Verification depth (#11).
   reproducing its official testbed and gated against the engine on its own
   pinned 384-case slice. CAPFL evaluates its underlying with the
   fixed-income oracle.
+- A LAX sibling oracle (#11): array principal schedules with `INC`/`DEC`
+  segments, maturity inference, array interest and rate schedules,
+  reproducing all 18 LAX testbed cases and gated on its own pinned
+  384-case slice.
+- A CLM sibling oracle (#11): capitalization, resets, the maturity or the
+  observed call with its notice period, reproducing all 15 CLM testbed
+  cases and gated on its own pinned 384-case slice.
+- A UMP sibling oracle (#11): observed redemptions, increases and interest
+  payments, capitalization and resets to the termination or the horizon,
+  reproducing all 9 UMP testbed cases and gated on its own pinned 384-case
+  slice.
+- CEG and CEC sibling oracles (#11): covered contracts evaluated by the
+  fixed-income oracle with every exposure basis, coverage, purchase, fees,
+  collateral and credit events, reproducing 13 of 14 CEG cases (guarantee14
+  is a documented testbed defect) and all 15 CEC cases, each gated on its
+  own pinned 384-case slice. Every testbed type now has an oracle.
 - The fixed-income oracle matures an ANN without `maturityDate` at its
   `amortizationDate` (the lifetime `min(MD, AMD, ...)`), so the SWAPS
   oracle reproduces all 11 SWAPS testbed cases; a third of the SWAPS slice's
   ANN legs take that shape (slice re-pinned).
 - `actus_conformance::oracle_covered_types()`: the types any oracle covers.
-  CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS and FUTUR move to
-  verification tier A; BCS, CDSWP and MAR enter the tier table as tier C
+  CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, LAX, CLM, UMP, CEG
+  and CEC move to verification tier A; BCS, CDSWP and MAR enter the tier table as tier C
   (#11).
 - `docs/differential-testing.md`: a "Sibling oracles" section with the
   per-type error bound, corpus coverage and exclusions.
 - `docs/spec-interpretations.md`: SI-040 to SI-045 (CSH analysis dates
   before the status date, the SWPPV and SWAPS purchase window, SWAPS single
   settlement merging, SWPPV interest elements at the initial exchange,
-  OPTNS and FUTUR terminations, CAPFL strikes).
+  OPTNS and FUTUR terminations, CAPFL strikes); SI-046 and SI-047 (LAX
+  cycle arrays of another length, the end of an array schedule); SI-048
+  (CLM `IED`, `IPCI` stub, fixed first reset); SI-049 (UMP fixed first
+  reset and end of month convention); SI-050 (CEG nominal fee accrual).
 
 ### Fixed
 
@@ -59,6 +78,22 @@ Milestone v0.4, Verification depth (#11).
     period in OPTNS, FUTUR, FXOUT, CEG and CEC.
   - CAPFL completed a one-sided cap or floor with the underlying's own
     strike; the capped run now takes the CAPFL strikes only (SI-045).
+  - LAX reused the last cycle for anchors beyond a shorter cycle array; it
+    now applies the first cycle to every segment, as the techspec states
+    (SI-046).
+  - LAX kept array schedule elements past the maturity and left the last
+    element unshifted: an element at an inferred maturity became a `PR`
+    on the shifted date, and a last anchor before the maturity was not
+    shifted (SI-047).
+  - CLM shifted `IED` under a business day convention, ignored a long last
+    stub of the `IPCI` cycle, and fixed every reset after `t0` at `RRNXT`
+    instead of the first one (SI-048).
+  - UMP rolled its `IPCI` and `RR` series under `SD` whatever the end of
+    month convention, and ignored `RRNXT` instead of fixing the first reset
+    after `t0` (SI-049).
+  - CEG charged a nominal fee on the notional re-aggregated at the fee date
+    instead of the notional of its period, and accrued the first fee from
+    a shifted anchor; CDSWP premiums follow (SI-050).
 
 ## [0.3.0] - 2026-12-11
 

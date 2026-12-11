@@ -21,7 +21,7 @@
 # exactly `known_defects`; an `oracle` claim names a type an independent
 # oracle covers (`oracle_covered_types()`: the fixed-income oracle for PAM,
 # LAM, NAM and ANN, the sibling oracles for CSH, STK, COM, FXOUT, SWPPV,
-# SWAPS, CAPFL, OPTNS and FUTUR);
+# SWAPS, CAPFL, OPTNS, FUTUR, LAX, CLM, UMP, CEG and CEC);
 # tier C names its issue. The `report` binary and the README render
 # it (`cargo run -p actus-conformance --bin report -- --tiers`).
 
@@ -46,17 +46,20 @@ testbeds = "ann:31/31, ad0:1/1"
 oracle = true
 
 [LAX]
-tier = "B"
+tier = "A"
 testbeds = "lax:18/18"
+oracle = true
 note = "also replayed against the LAM testbed and the LAM oracle (tests/lax_parity.rs)"
 
 [CLM]
-tier = "B"
+tier = "A"
 testbeds = "clm:15/15"
+oracle = true
 
 [UMP]
-tier = "B"
+tier = "A"
 testbeds = "ump:9/9"
+oracle = true
 
 [CSH]
 tier = "A"
@@ -106,16 +109,18 @@ testbeds = "futur:14/14"
 oracle = true
 
 [CEG]
-tier = "B"
+tier = "A"
 testbeds = "ceg:13/14"
 # guarantee14 expects STD = 3508695, the exercise amount plus the accrued fee
 # 80/92 x 10000 truncated to an integer; the engine settles 3508695.65.
 known_defects = "ceg/guarantee14"
 defect_note = "SI-010"
+oracle = true
 
 [CEC]
-tier = "B"
+tier = "A"
 testbeds = "cec:15/15"
+oracle = true
 
 [BCS]
 tier = "C"

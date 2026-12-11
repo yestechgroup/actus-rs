@@ -19,8 +19,9 @@
 //! - at a call the stream ends `XD`, `IP`, `STD`.
 //!
 //! Spec readings (docs/spec-interpretations.md): the window, resets and the
-//! call settlement SI-034; business day shifts SI-023; observed `AD` SI-012;
-//! carried `IPAC` SI-004; rate caps SI-011.
+//! call settlement SI-034; the unshifted `IED`, the `IPCI` stub and the
+//! fixed first reset SI-048; business day shifts SI-023; observed `AD`
+//! SI-012; carried `IPAC` SI-004; rate caps SI-011.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
@@ -30,7 +31,7 @@ use actus_model::{
     EndOfMonthConvention, EventType,
 };
 
-use crate::common::{add_period, rolls_before};
+use crate::common::{add_period, stub_series_unshifted};
 use crate::common::{calculate_first, reset_rate, role_sign, stub_series};
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::engine::ContractEngine;
@@ -212,9 +213,10 @@ impl Context {
 
     /// Whether an event at the emission time `t` is observed: the CLM
     /// analysis window is strictly after the status date, so events at
-    /// exactly `t0` are not reported (testbed clm01, clm04).
+    /// exactly `t0` are not reported (testbed clm01, clm04), and, as in
+    /// PAM, starts at `IED` (SI-048).
     fn observed(&self, t: NaiveDateTime) -> bool {
-        t > self.t0
+        t > self.t0 && t >= self.ied
     }
 
     /// Builds the CLM event skeleton in deterministic (calculation time,
@@ -242,11 +244,12 @@ impl Context {
             }
         }
         if !self.progressed {
-            let (calc, emit) = self.point(self.ied);
+            // `IED` is a single date, not a schedule: no business day shift
+            // (PAM, SI-048).
             slots.push(Slot {
                 kind: Kind::InitialExchange,
-                calc,
-                emit,
+                calc: self.ied,
+                emit: self.ied,
                 obs: self.ied,
             });
         }
@@ -299,8 +302,9 @@ impl Context {
 
     /// The `IPCI` capitalization series (techspec CLM schedule row IPCI).
     ///
-    /// The series unrolls from the anchor `IPANX ?? IED` while the rolled
-    /// date stays strictly before the terminal date; the terminal date
+    /// The series `S(IPANX ?? IED, IPCL, T)` with its stub correction
+    /// (SI-048) keeps the elements strictly before the terminal date; the
+    /// terminal date
     /// itself belongs to the single terminal `IP` event, not to the series
     /// (testbed clm01: one-month cycle over one month yields no IPCI at
     /// all). The anchor element belongs to the series and is dropped by the
@@ -396,15 +400,16 @@ impl Context {
                 obs: anchor,
             }],
         };
+        // `RRNXT` fixes the first reset after the status date only, as in
+        // PAM (SI-048).
+        let mut fixed_pending = terms.next_reset_rate.is_some();
         for mut slot in rolls {
             if self.terminal_cut(slot.calc) {
                 continue;
             }
-            if terms.next_reset_rate.is_some()
-                && slot.calc > self.t0
-                && slot.kind == Kind::RateReset
-            {
+            if fixed_pending && slot.calc > self.t0 && slot.kind == Kind::RateReset {
                 slot.kind = Kind::RateResetFixed;
+                fixed_pending = false;
             }
             slots.push(slot);
         }
@@ -424,14 +429,29 @@ impl Context {
         self.maturity.is_none() && t >= self.exercise
     }
 
-    /// Unrolls the anchor element plus the cycle rolls strictly before the
-    /// rolling end, without stub correction.
+    /// The unshifted elements of `S(anchor, cycle, end)` strictly before
+    /// the rolling end, with the cycle's stub correction (SI-048).
     fn roll_series(
         &self,
         anchor: NaiveDateTime,
         cycle: &Cycle,
     ) -> Result<Vec<NaiveDateTime>, EngineError> {
-        rolls_before(anchor, cycle, self.eomc, self.rolling_end())
+        let end = self.rolling_end();
+        if anchor >= end {
+            return Ok(Vec::new());
+        }
+        Ok(stub_series_unshifted(
+            anchor,
+            cycle,
+            end,
+            self.eomc,
+            BusinessDayConvention::Nos,
+            self.cal,
+        )?
+        .into_iter()
+        .map(|(roll, _)| roll)
+        .filter(|roll| *roll < end)
+        .collect())
     }
 
     /// Resolves the (calculation, emission) pair of one roll date: `CS*`
@@ -924,5 +944,145 @@ mod tests {
         assert_close(events[1].state.nominal_interest_rate, dec!(0.00962962963));
         assert_close(events[2].payoff, dec!(-6.4799594116));
         assert_close(events[3].payoff, dec!(-1000));
+    }
+
+    fn kinds(events: &[ContractEvent]) -> Vec<(EventType, NaiveDateTime)> {
+        events.iter().map(|e| (e.event_type, e.time)).collect()
+    }
+
+    /// `IED` is "Same as PAM": a single date, not a schedule, so a business
+    /// day convention leaves it on its own date (2026-01-03 is a Saturday;
+    /// SI-048). The `IPCI` anchored there is a schedule element and shifts.
+    #[test]
+    fn the_initial_exchange_is_not_shifted() {
+        let terms = terms(json!({
+            "contractType": "CLM",
+            "contractRole": "RPA",
+            "statusDate": "2025-12-30T00:00:00",
+            "initialExchangeDate": "2026-01-03T00:00:00",
+            "maturityDate": "2026-01-20T00:00:00",
+            "notionalPrincipal": "1000",
+            "nominalInterestRate": "0.05",
+            "cycleOfInterestPayment": "P1ML1",
+            "businessDayConvention": "SCF",
+            "calendar": "MF",
+            "dayCountConvention": "A365"
+        }));
+        let events = ClmEngine
+            .evaluate(&terms, &StateProvider::new())
+            .expect("events");
+        assert_eq!(
+            kinds(&events)[..2],
+            [
+                (EventType::InitialExchange, t("2026-01-03T00:00:00")),
+                (EventType::InterestCapitalization, t("2026-01-05T00:00:00")),
+            ]
+        );
+    }
+
+    /// Nothing is reported before `IED` (as in PAM, SI-048): under a
+    /// preceding convention the no-op `IPCI` anchored at a Saturday `IED`
+    /// shifts to the Friday before the exchange and is not reported.
+    #[test]
+    fn nothing_is_reported_before_the_initial_exchange() {
+        let terms = terms(json!({
+            "contractType": "CLM",
+            "contractRole": "RPA",
+            "statusDate": "2025-12-30T00:00:00",
+            "initialExchangeDate": "2026-01-03T00:00:00",
+            "maturityDate": "2026-02-20T00:00:00",
+            "notionalPrincipal": "1000",
+            "nominalInterestRate": "0.05",
+            "cycleOfInterestPayment": "P1ML1",
+            "businessDayConvention": "SCP",
+            "calendar": "MF",
+            "dayCountConvention": "A365"
+        }));
+        let events = ClmEngine
+            .evaluate(&terms, &StateProvider::new())
+            .expect("events");
+        assert_eq!(
+            kinds(&events),
+            vec![
+                (EventType::InitialExchange, t("2026-01-03T00:00:00")),
+                (EventType::InterestCapitalization, t("2026-02-03T00:00:00")),
+                (EventType::InterestPayment, t("2026-02-20T00:00:00")),
+                (EventType::Maturity, t("2026-02-20T00:00:00")),
+            ]
+        );
+    }
+
+    /// The `IPCI` series is `S(s, IPCL, Md)` with its stub (SI-048): under a
+    /// long last stub the roll 2026-01-26 overshot by the next one is
+    /// dropped and the last period runs to the maturity.
+    #[test]
+    fn a_long_stub_capitalization_series_extends_its_last_period() {
+        let terms = terms(json!({
+            "contractType": "CLM",
+            "contractRole": "RPA",
+            "statusDate": "2026-01-01T00:00:00",
+            "initialExchangeDate": "2026-01-05T00:00:00",
+            "maturityDate": "2026-01-30T00:00:00",
+            "notionalPrincipal": "1000",
+            "nominalInterestRate": "0.05",
+            "cycleOfInterestPayment": "P1WL0",
+            "dayCountConvention": "A365"
+        }));
+        let events = ClmEngine
+            .evaluate(&terms, &StateProvider::new())
+            .expect("events");
+        let capitalizations: Vec<NaiveDateTime> = events
+            .iter()
+            .filter(|e| e.event_type == EventType::InterestCapitalization)
+            .map(|e| e.time)
+            .collect();
+        assert_eq!(
+            capitalizations,
+            vec![
+                t("2026-01-05T00:00:00"),
+                t("2026-01-12T00:00:00"),
+                t("2026-01-19T00:00:00"),
+            ]
+        );
+    }
+
+    /// `RRNXT` fixes the first reset after the status date only, as in PAM
+    /// (SI-048); the later ones observe the market.
+    #[test]
+    fn only_the_first_reset_after_the_status_date_is_fixed() {
+        let terms = terms(json!({
+            "contractType": "CLM",
+            "contractRole": "RPA",
+            "statusDate": "2026-01-01T00:00:00",
+            "initialExchangeDate": "2026-01-05T00:00:00",
+            "maturityDate": "2026-04-20T00:00:00",
+            "notionalPrincipal": "1000",
+            "nominalInterestRate": "0.05",
+            "cycleAnchorDateOfRateReset": "2026-02-01T00:00:00",
+            "cycleOfRateReset": "P1ML1",
+            "nextResetRate": "0.04",
+            "marketObjectCodeOfRateReset": "RF",
+            "dayCountConvention": "A365"
+        }));
+        let risk = StateProvider::new().with_rate("RF", t("2026-01-01T00:00:00"), dec!(0.03));
+        let events = ClmEngine.evaluate(&terms, &risk).expect("events");
+        let resets: Vec<(EventType, Decimal)> = events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.event_type,
+                    EventType::RateResetFixed | EventType::RateResetVariable
+                )
+            })
+            .map(|e| (e.event_type, e.state.nominal_interest_rate))
+            .collect();
+        assert_eq!(
+            resets,
+            vec![
+                (EventType::RateResetFixed, dec!(0.04)),
+                (EventType::RateResetVariable, dec!(0.03)),
+                (EventType::RateResetVariable, dec!(0.03)),
+            ]
+        );
     }
 }
