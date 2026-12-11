@@ -2,8 +2,8 @@
 //! types outside the fixed-income family, for differential testing (v0.4,
 //! #11). [`crate::oracle`] covers PAM, LAM, NAM and ANN; this module covers
 //! CSH ([`csh`]), STK ([`stk`]), COM ([`com`]), SWPPV ([`swppv`]), SWAPS
-//! ([`swaps`]), OPTNS and FUTUR ([`optns`]), FXOUT ([`fxout`]) and CAPFL
-//! ([`capfl`]).
+//! ([`swaps`]), OPTNS and FUTUR ([`optns`]), FXOUT ([`fxout`]), CAPFL
+//! ([`capfl`]) and LAX ([`lax`]).
 //!
 //! Invariants:
 //!
@@ -27,6 +27,7 @@ pub mod capfl;
 pub mod com;
 pub mod csh;
 pub mod fxout;
+pub mod lax;
 pub mod optns;
 pub mod stk;
 pub mod swaps;
@@ -41,7 +42,7 @@ use actus_model::{ContractRole, ContractTerms, ContractType, EventType};
 
 /// The contract types the sibling oracles evaluate, for the verification
 /// tier table (`verification.toml`).
-pub const COVERED_TYPES: [ContractType; 9] = [
+pub const COVERED_TYPES: [ContractType; 10] = [
     ContractType::Csh,
     ContractType::Stk,
     ContractType::Com,
@@ -51,6 +52,7 @@ pub const COVERED_TYPES: [ContractType; 9] = [
     ContractType::Capfl,
     ContractType::Optns,
     ContractType::Futur,
+    ContractType::Lax,
 ];
 
 /// One externally observed event `O^ev`: time, event type and the observed
@@ -131,6 +133,7 @@ pub fn evaluate(
         ContractType::Optns | ContractType::Futur => optns::evaluate(terms, observations),
         ContractType::Fxout => fxout::evaluate(terms, observations),
         ContractType::Capfl => capfl::evaluate(terms, observations),
+        ContractType::Lax => lax::evaluate(terms, observations),
         other => Err(format!("sibling oracle scope excludes {other}")),
     }
 }

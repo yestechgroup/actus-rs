@@ -12,11 +12,14 @@
 use chrono::{Datelike, Duration, NaiveDateTime};
 use rust_decimal::Decimal;
 
-use actus_model::enums::{ContractReferenceType, OptionExerciseType, OptionType};
+use actus_model::enums::{
+    ArrayFixVar, ArrayIncDec, ContractReferenceType, InterestCalculationBase, OptionExerciseType,
+    OptionType,
+};
 use actus_model::ReferenceObject;
 use actus_model::{
     BusinessDayConvention, Calendar, ContractReference, ContractReferenceRole, ContractRole,
-    ContractTerms, ContractType, CyclePeriod, DayCountConvention, DeliverySettlement,
+    ContractTerms, ContractType, Cycle, CyclePeriod, DayCountConvention, DeliverySettlement,
     EndOfMonthConvention, EventType,
 };
 
@@ -91,6 +94,7 @@ pub fn generate(contract_type: ContractType, seed: u64, count: usize) -> Vec<Sib
         ContractType::Futur => (0xF07, "futur"),
         ContractType::Fxout => (0xF0, "fxout"),
         ContractType::Capfl => (0xCAF, "capfl"),
+        ContractType::Lax => (0x1A8, "lax"),
         other => panic!("no sibling corpus for {other}"),
     };
     let mut rng = SplitMix64::new(seed ^ salt.wrapping_mul(0xD1B5_4A32_D192_ED03));
@@ -106,6 +110,7 @@ pub fn generate(contract_type: ContractType, seed: u64, count: usize) -> Vec<Sib
                 ContractType::Optns => build_exercised(&mut rng, &id, ContractType::Optns),
                 ContractType::Futur => build_exercised(&mut rng, &id, ContractType::Futur),
                 ContractType::Fxout => build_fxout(&mut rng, &id),
+                ContractType::Lax => build_lax(&mut rng, &id),
                 _ => build_capfl(&mut rng, &id),
             };
             SiblingCase {
@@ -838,5 +843,240 @@ fn build_capfl(rng: &mut SplitMix64, id: &str) -> (ContractTerms, Observations) 
         underlying,
         ContractReferenceRole::Underlying,
     )]);
+    (terms, observations)
+}
+
+/// The rate series code of the LAX `V` segments.
+const LAX_RATE_CODE: &str = "CORPUS-LAX-RF";
+
+/// A LAX array cycle: monthly to yearly, sometimes weekly, short or long
+/// last stub.
+fn lax_cycle(rng: &mut SplitMix64) -> Cycle {
+    let (length, period) = *rng.pick(&[
+        (1, CyclePeriod::Month),
+        (2, CyclePeriod::Month),
+        (3, CyclePeriod::Month),
+        (6, CyclePeriod::Month),
+        (1, CyclePeriod::Year),
+        (2, CyclePeriod::Week),
+    ]);
+    cycle_of(length, period, if rng.below(4) == 0 { 0 } else { 1 })
+}
+
+/// `t + k x c` for anchor placement (days of month stay at most 28).
+fn lax_advance(t: NaiveDateTime, cycle: &Cycle, k: u32) -> NaiveDateTime {
+    match cycle.period() {
+        CyclePeriod::Day => add_days(t, i64::from(cycle.length() * k)),
+        CyclePeriod::Week => add_days(t, i64::from(7 * cycle.length() * k)),
+        CyclePeriod::Month => add_months(t, cycle.length() * k),
+        CyclePeriod::Year => add_months(t, 12 * cycle.length() * k),
+    }
+}
+
+/// A day of month at most 28, so segment ends `s_{i+1} - c` stay on the
+/// cycle grid.
+fn early_day(t: NaiveDateTime) -> NaiveDateTime {
+    if t.day() > 28 {
+        midnight(t.year(), t.month(), 28)
+    } else {
+        t
+    }
+}
+
+/// An array schedule from `start`: anchors, the cycle array as given in the
+/// terms (`None`: anchors only), and the effective cycle per segment.
+fn lax_array(
+    rng: &mut SplitMix64,
+    start: NaiveDateTime,
+    segments: usize,
+    elements: (u32, u32),
+) -> (Vec<NaiveDateTime>, Option<Vec<Cycle>>) {
+    let mut anchors = vec![early_day(start)];
+    let mode = rng.below(10);
+    if mode == 0 {
+        for _ in 1..segments {
+            let next = add_days(*anchors.last().expect("anchor"), rng.range(20, 400) as i64);
+            anchors.push(early_day(next));
+        }
+        return (anchors, None);
+    }
+    let given: Vec<Cycle> = (0..segments).map(|_| lax_cycle(rng)).collect();
+    // The techspec repeats the first cycle when the cycle array's length
+    // differs from the anchors'.
+    let (given, effective) = match mode {
+        1 => (vec![given[0]], vec![given[0]; segments]),
+        2 if segments >= 3 => (given[..segments - 1].to_vec(), vec![given[0]; segments]),
+        _ => (given.clone(), given),
+    };
+    for cycle in effective.iter().take(segments - 1) {
+        let k = rng.range(u64::from(elements.0), u64::from(elements.1)) as u32;
+        let mut next = lax_advance(*anchors.last().expect("anchor"), cycle, k);
+        if rng.below(7) == 0 {
+            next = add_days(next, rng.range(1, 20) as i64);
+        }
+        anchors.push(early_day(next));
+    }
+    (anchors, Some(given))
+}
+
+/// LAX: array principal schedules with `INC` and `DEC` segments, array or
+/// derived interest schedules, array rate resets with `F` and `V`
+/// segments, given or inferred maturity, `TD`.
+#[allow(clippy::too_many_lines)]
+fn build_lax(rng: &mut SplitMix64, id: &str) -> (ContractTerms, Observations) {
+    let ied = start_date(rng);
+    let status_date = add_days(ied, -(rng.range(1, 30) as i64));
+    let mut terms = ContractTerms::new(ContractType::Lax);
+    terms.contract_id = Some(id.to_string());
+    terms.contract_role = *rng.pick(&ALL_ROLES);
+    terms.status_date = Some(status_date);
+    terms.contract_deal_date = Some(add_days(status_date, -2));
+    terms.currency = Some("USD".to_string());
+    terms.initial_exchange_date = Some(ied);
+    let notional = price(rng, 100_000, 100_000_000);
+    terms.notional_principal = Some(notional);
+    terms.nominal_interest_rate = Some(rng.decimal(0, 1000, 4));
+    terms.day_count_convention = Some(*rng.pick(&[
+        DayCountConvention::A360,
+        DayCountConvention::A365,
+        DayCountConvention::Aa,
+        DayCountConvention::ThirtyE360,
+    ]));
+    conventions(rng, &mut terms);
+    if rng.below(5) == 0 {
+        terms.premium_discount_at_ied = Some(rng.decimal(0, 1_000_000, 2) - Decimal::from(5000));
+    }
+    if rng.below(4) == 0 {
+        terms.interest_calculation_base = Some(InterestCalculationBase::Nt);
+    }
+
+    let segments = rng.range(1, 4) as usize;
+    let first = add_days(ied, rng.range(15, 200) as i64);
+    let (anchors, cycles) = lax_array(rng, first, segments, (1, 8));
+    let last = segments - 1;
+    let infer = rng.flip();
+    let increases: Vec<bool> = (0..segments)
+        .map(|i| i < last && rng.below(3) == 0)
+        .collect();
+    let payments: Vec<Decimal> = increases
+        .iter()
+        .enumerate()
+        .map(|(i, increase)| {
+            let percent = if *increase {
+                rng.range(1, 5)
+            } else if i == last {
+                rng.range(3, 30)
+            } else {
+                rng.range(1, 20)
+            };
+            let payment = (notional * Decimal::new(percent as i64, 2)).round_dp(2);
+            if i == last && infer && cycles.is_none() {
+                notional * Decimal::from(10)
+            } else {
+                payment
+            }
+        })
+        .collect();
+    terms.array_cycle_anchor_date_of_principal_redemption = Some(anchors.clone());
+    terms.array_cycle_of_principal_redemption = cycles.clone();
+    terms.array_next_principal_redemption_payment = Some(if segments == 1 && rng.flip() {
+        vec![payments[0]]
+    } else {
+        payments
+    });
+    if rng.below(10) != 0 || increases.iter().any(|increase| *increase) {
+        terms.array_increase_decrease = Some(
+            increases
+                .iter()
+                .map(|increase| {
+                    if *increase {
+                        ArrayIncDec::Inc
+                    } else {
+                        ArrayIncDec::Dec
+                    }
+                })
+                .collect(),
+        );
+    }
+    let last_anchor = anchors[last];
+    let horizon = add_days(last_anchor, 3_650);
+    if !infer {
+        let maturity = match &cycles {
+            Some(given) => {
+                let cycle = given.get(last).unwrap_or(&given[0]);
+                let mut md = lax_advance(last_anchor, cycle, rng.range(1, 12) as u32);
+                if rng.below(4) == 0 {
+                    md = add_days(md, rng.range(1, 25) as i64);
+                }
+                md
+            }
+            None => add_days(last_anchor, rng.range(30, 400) as i64),
+        };
+        terms.maturity_date = Some(maturity);
+    }
+
+    match rng.below(10) {
+        0..=2 => {}
+        3 | 4 => {
+            terms.array_cycle_anchor_date_of_interest_payment = Some(anchors.clone());
+            terms.array_cycle_of_interest_payment = cycles.clone();
+        }
+        _ => {
+            let start = add_days(ied, rng.range(15, 120) as i64);
+            let count = rng.range(1, 3) as usize;
+            let (ip_anchors, ip_cycles) = lax_array(rng, start, count, (1, 12));
+            terms.array_cycle_anchor_date_of_interest_payment = Some(ip_anchors);
+            terms.array_cycle_of_interest_payment = ip_cycles;
+        }
+    }
+
+    let mut observations = Observations::default();
+    if rng.below(10) < 4 {
+        let start = add_days(ied, rng.range(30, 300) as i64);
+        let count = rng.range(1, 3) as usize;
+        let (rr_anchors, rr_cycles) = lax_array(rng, start, count, (1, 6));
+        let kinds: Vec<ArrayFixVar> = (0..count)
+            .map(|_| {
+                if rng.flip() {
+                    ArrayFixVar::Variable
+                } else {
+                    ArrayFixVar::Fixed
+                }
+            })
+            .collect();
+        let rates = kinds
+            .iter()
+            .map(|kind| match kind {
+                ArrayFixVar::Fixed => rng.decimal(0, 1000, 4),
+                ArrayFixVar::Variable => rng.decimal(0, 400, 4) - Decimal::new(100, 4),
+            })
+            .collect();
+        if kinds.contains(&ArrayFixVar::Variable) {
+            terms.market_object_code_of_rate_reset = Some(LAX_RATE_CODE.to_string());
+            observations.series.insert(
+                LAX_RATE_CODE.to_string(),
+                observation_series(rng, ied, horizon),
+            );
+            if rng.below(4) == 0 {
+                terms.rate_multiplier = Some(rng.decimal(5_000, 15_000, 4));
+            }
+            if rng.below(5) == 0 {
+                terms.period_floor = Some(Decimal::new(-100, 4));
+                terms.period_cap = Some(Decimal::new(100, 4));
+            }
+            if rng.below(5) == 0 {
+                terms.life_floor = Some(Decimal::new(100, 4));
+                terms.life_cap = Some(Decimal::new(900, 4));
+            }
+        }
+        terms.array_cycle_anchor_date_of_rate_reset = Some(rr_anchors);
+        terms.array_cycle_of_rate_reset = rr_cycles;
+        terms.array_rate = Some(rates);
+        terms.array_fixed_variable = Some(kinds);
+    }
+    if rng.below(10) == 0 {
+        terms.termination_date = Some(add_days(ied, rng.range(10, 300) as i64));
+        terms.price_at_termination_date = Some(price(rng, 0, 100_000_000));
+    }
     (terms, observations)
 }

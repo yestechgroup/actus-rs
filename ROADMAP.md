@@ -45,7 +45,7 @@ issues (it needs `gh` with write access).
 
 | Area | Finding |
 |------|---------|
-| Verification breadth | The four fixed-income types have the oracle, and CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS and FUTUR have sibling oracles (`actus-conformance::sibling_oracle`, one pinned 384-case slice each); LAX, CLM, UMP, CEG and CEC rest on their testbeds alone (v0.4). |
+| Verification breadth | The four fixed-income types have the oracle, and CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR and LAX have sibling oracles (`actus-conformance::sibling_oracle`, one pinned 384-case slice each); CLM, UMP, CEG and CEC rest on their testbeds alone (v0.4). |
 | Preview types | BCS, CDSWP and MAR have no techspec section, no testbed and, for CDSWP and MAR, no dictionary terms. Their behaviour is a documented reading with hand-computed unit tests. |
 | Reference implementation | The Java `actus-core` artifact needs an actusfrf.org token, so it cannot serve as a differential reference; our own oracles and formal verification have to carry that weight. |
 | No formal methods | There are no proofs yet. Schedule and day count code is small, total and bounded, which makes it a natural target for Kani (v0.5). |
@@ -105,7 +105,7 @@ Every contract type gets a second, independent opinion.
 
 - Extend the oracle (or add sibling oracles) to UMP, CLM, CEG and CEC, and
   extend the corpus generator to match. CSH, STK, COM, FXOUT, SWPPV, SWAPS,
-  CAPFL, OPTNS and FUTUR have sibling oracles (`sibling_oracle`,
+  CAPFL, OPTNS, FUTUR and LAX have sibling oracles (`sibling_oracle`,
   `tests/differential_siblings.rs`).
 - Cross-implementation differential against the reference Java `actus-core`:
   a one-off recorder produces JSON vectors, which are vendored so the tests

@@ -23,7 +23,8 @@
 //! Spec readings (docs/spec-interpretations.md): `INC` segments, array
 //! defaults, the interest and rate schedules and maturity inference SI-005,
 //! SI-006 (superseding SI-002); prepayments SI-012 to SI-014; fees SI-021;
-//! default anchors SI-037; the LAM readings it inherits are listed in
+//! default anchors SI-037; cycle arrays of another length SI-046; the array
+//! schedule end SI-047; the LAM readings it inherits are listed in
 //! [`crate::lam`].
 
 use std::cell::Cell;
@@ -984,10 +985,14 @@ fn infer_array_maturity(
     if increases(last_segment) {
         return Err(unredeemable());
     }
-    let cycle = cycles
-        .get(last_segment)
-        .or(cycles.last())
-        .ok_or_else(unredeemable)?;
+    // The cycle of the last segment, or the first cycle for every segment
+    // when the array lengths differ (SI-046).
+    let cycle = if cycles.len() == anchors.len() {
+        cycles.get(last_segment)
+    } else {
+        cycles.first()
+    }
+    .ok_or_else(unredeemable)?;
     let amount = payment(last_segment).ok_or_else(missing)?;
     let steps = redemption_count(remaining, amount).ok_or_else(unredeemable)?;
     Ok(normalize_timestamp(cycle_step(
@@ -1473,6 +1478,38 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// A cycle array shorter than the anchors applies its first cycle to
+    /// every segment (SI-046), in the schedule and in the maturity
+    /// inference: monthly elements of 10 redeem NT = 100 at the tenth,
+    /// 2026-10-01 (the last cycle, yearly, would infer 2032-05-01).
+    #[test]
+    fn a_shorter_cycle_array_repeats_its_first_cycle() {
+        let terms = terms(json!({
+            "contractType": "LAX",
+            "contractRole": "RPA",
+            "statusDate": "2025-12-30T00:00:00",
+            "initialExchangeDate": "2025-12-31T00:00:00",
+            "notionalPrincipal": "100",
+            "nominalInterestRate": "0.05",
+            "arrayCycleAnchorDateOfPrincipalRedemption":
+                ["2026-01-01T00:00:00", "2026-03-01T00:00:00", "2026-05-01T00:00:00"],
+            "arrayCycleOfPrincipalRedemption": ["P1ML1", "P1YL1"],
+            "arrayNextPrincipalRedemptionPayment": [10, 10, 10],
+            "dayCountConvention": "30E360"
+        }));
+        let events = LaxEngine
+            .evaluate(&terms, &StateProvider::new())
+            .expect("events");
+        let md = events.last().expect("MD");
+        assert_eq!(md.event_type, EventType::Maturity);
+        assert_eq!(md.time, t("2026-10-01T00:00:00"));
+        let redemptions = events
+            .iter()
+            .filter(|e| e.event_type == EventType::PrincipalRedemption)
+            .count();
+        assert_eq!(redemptions, 9);
     }
 
     /// Without a maturity date the maturity is inferred from the array

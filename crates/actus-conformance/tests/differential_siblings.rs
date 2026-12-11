@@ -1,8 +1,8 @@
 //! Differential gates for the sibling oracles (v0.4, #11): CSH, STK, COM,
-//! FXOUT, SWPPV, SWAPS, CAPFL, OPTNS and FUTUR, each a pinned, hash-locked corpus slice of
-//! [`sibling_corpus::SIBLING_CASES`] cases evaluated by the engine and by
-//! its independent oracle (`actus_conformance::sibling_oracle`) and compared
-//! event by event.
+//! FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR and LAX, each a pinned,
+//! hash-locked corpus slice of [`sibling_corpus::SIBLING_CASES`] cases
+//! evaluated by the engine and by its independent oracle
+//! (`actus_conformance::sibling_oracle`) and compared event by event.
 //!
 //! | Gate | Type | Cases | Main features |
 //! |---|---|---|---|
@@ -15,6 +15,7 @@
 //! | futur | FUTUR | 384 | as optns, with `PFUT` |
 //! | fxout | FXOUT | 384 | roles, `DS` `D`/`S`/unset, settlement periods, `PRD`/`TD`, `t0` at maturity |
 //! | capfl | CAPFL | 384 | PAM/LAM/NAM/ANN underlyings, cap, floor or both, underlying strikes |
+//! | lax | LAX | 384 | array `PR`/`PI` segments, cycle arrays of any length, inferred `MD`, array `IP`, `RR`/`RRF`, `TD` |
 //!
 //! Event types and times must match exactly; payoffs and the `NT`/`IPNR`/
 //! `IPAC` states must agree within the bound derived in the
@@ -52,6 +53,7 @@ fn pinned_hash(contract_type: ContractType) -> u64 {
         ContractType::Optns => 0xB394_19BC_28DB_542F,
         ContractType::Futur => 0xB738_3FEB_259F_D514,
         ContractType::Fxout => 0xCA8C_0BF6_D81F_4C1A,
+        ContractType::Lax => 0x6236_8260_7136_1402,
         _ => 0x809C_150D_386E_DB78,
     }
 }
@@ -393,6 +395,30 @@ fn fxout_oracle_reproduces_the_official_testbed() {
 #[test]
 fn capfl_oracle_reproduces_the_official_testbed() {
     assert_eq!(testbed_check("capfl"), 4);
+}
+
+#[test]
+fn lax_oracle_reproduces_the_official_testbed() {
+    assert_eq!(testbed_check("lax"), 18);
+}
+
+#[test]
+fn lax_corpus_agrees_with_the_sibling_oracle() {
+    let counts = gate(ContractType::Lax);
+    for (event_type, floor) in [
+        (EventType::PrincipalRedemption, 2_500),
+        (EventType::PrincipalIncrease, 400),
+        (EventType::InterestPayment, 7_000),
+        (EventType::RateResetVariable, 1_200),
+        (EventType::RateResetFixed, 1_000),
+        (EventType::Termination, 30),
+        (EventType::Maturity, 300),
+    ] {
+        assert!(
+            counts.get(&event_type).copied().unwrap_or(0) > floor,
+            "{event_type}: {counts:?}"
+        );
+    }
 }
 
 #[test]

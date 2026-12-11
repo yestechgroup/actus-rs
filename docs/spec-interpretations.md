@@ -294,10 +294,8 @@ reading.
   rate schedule, the `RR` series is the scalar one with LAM's `RRF`
   (SI-022). Everything else (`IED`, `MD`, `IPCB`, `SC`, `PRD`/`TD`, the
   same-timestamp order, progressed contracts) is LAM's.
-- Not settled: when the cycle array is shorter than the anchor array, the
-  techspec reuses the first cycle and `schedule::array_series` reuses the
-  last. No testbed case has a shorter cycle array, so the engine keeps
-  reusing the last.
+- When the cycle array is shorter than the anchor array, the techspec
+  reuses the first cycle; settled by SI-046 (the engine reused the last).
 
 **Evidence.** `actus-tests-lax.json` at the pinned commit `f7a8064`: 18/18
 cases pass. Techspec l. 1298 and l. 1402.
@@ -2181,3 +2179,59 @@ strike it reports an invalid transition.
 CAPFL sibling oracle slice gives a quarter of its underlyings strikes of
 their own; 11 of 384 cases disagreed before the fix
 (`capfl::tests::the_underlying_strikes_do_not_complete_a_one_sided_parent`).
+
+---
+
+## SI-046: A LAX cycle array of another length repeats its first cycle
+
+**Section.** LAX schedule (techspec l. 1278–1320, the `PR`, `PI`, `RR` and
+`RRF` rows): `C = ARPRCL` if `|ARPRCL| = |ARPRANX|`, else `c_k = ARPRCL_1`
+for every `k`.
+
+**Question.** SI-006 left this open: the engine reused the *last* cycle for
+the anchors beyond the cycle array, the techspec the *first* for every
+segment. The `IP` row (`S~(ARIPANX, ARIPCL, Md)`) states no rule.
+
+**Readings.**
+1. Reuse the last cycle for the remaining anchors (the previous engine).
+2. Apply the first cycle to every segment, as the techspec rows state.
+
+**Chosen.** Reading 2, for the principal, interest and rate arrays alike
+(`schedule::array_series`), and in the maturity inference.
+
+**Evidence.** No LAX testbed case has arrays of different lengths. The LAX
+sibling oracle slice gives a fifth of its arrays a single cycle or one
+cycle fewer than anchors; 13 of 384 cases disagreed before the fix
+(`schedule::tests::array_series_repeats_the_first_cycle_when_the_lengths_differ`,
+`lax::tests::a_shorter_cycle_array_repeats_its_first_cycle`).
+
+---
+
+## SI-047: A LAX array schedule ends at its schedule end
+
+**Section.** Array schedule (techspec section 3.2, `S~(s, c, T)`); LAX
+schedule and states (`Md` row).
+
+**Question.** An inner segment `S(s_i, c_i, s_{i+1} - c_i)` knows nothing
+of `T`: with `Md` before the next anchor, its elements run past the
+maturity. The engine kept them and left only the positionally last element
+unshifted, so (a) a segment element at an inferred `Md` was shifted off it
+and reported as a `PR` redeeming everything before an `MD` paying nothing,
+and (b) a last anchor before `T` (no cycle array) or an inner element that
+happened to end the list was not shifted.
+
+**Readings.**
+1. Keep the inner segments whole; leave the last element unshifted.
+2. End the array schedule at `T`: drop the elements past it, leave `T`
+   itself unshifted (it is the maturity, as in `S(s, c, T)`), and shift
+   every other element under the business day convention.
+
+**Chosen.** Reading 2. An element at `Md` belongs to `MD`, as the
+maturity element of a LAM schedule does (SI-017). The segment end
+`s_{i+1} - c_i` applies the end-of-month convention like a roll: under
+`EOM` a month end of a month shorter than 31 days steps back to a month
+end (the engine's `cycle_back`, kept).
+
+**Evidence.** No LAX testbed case shifts (all use `SCF` on business days
+or no convention). 7 of 384 LAX sibling oracle cases disagreed before
+the fix (`schedule::tests::array_series_ends_at_its_schedule_end`).

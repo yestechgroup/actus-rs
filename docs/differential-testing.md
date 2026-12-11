@@ -151,7 +151,7 @@ anchors; the `DefaultAnchors` slice omits them, so both sides read
 ## Sibling oracles
 
 `actus_conformance::sibling_oracle` extends the scheme to CSH, STK, COM,
-FXOUT, SWPPV, SWAPS, CAPFL, OPTNS and FUTUR (v0.4, #11) under the same
+FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR and LAX (v0.4, #11) under the same
 independence rules, reading the techspec section of each type and the
 SI entries it cites. Each oracle first reproduces its official testbed
 (`tests/differential_siblings.rs`), then is gated against the engine on its
@@ -174,6 +174,11 @@ own pinned slice of 384 cases (`actus_conformance::sibling_corpus`).
 - FXOUT multiplies the observed rate by `NT2`: one truncating product.
 - CAPFL subtracts two fixed-income oracle runs of its underlying, within
   the sum of their errors.
+- LAX accrues `Y x Ipnr x Nt` as the fixed-income oracle does; the
+  notional moves only by exact two-decimal amounts, and a rate is an
+  `ARRATE` value or one bounded affine map of an observation, so nothing
+  compounds: an `IP` sums at most a few dozen accrual pieces of three
+  truncations each, within `1e-7`.
 
 Every sibling error therefore stays far below the `1e-5` absolute floor,
 and the gates keep the fixed-income bound unchanged.
@@ -223,6 +228,16 @@ and the gates keep the fixed-income bound unchanged.
 - CAPFL: PAM, LAM, NAM and ANN underlyings from the fixed-income
   builders (fixed or floating), a cap, a floor or both, a quarter of the
   underlyings carrying strikes of their own (SI-045).
+- LAX: every role; one to four principal segments, `INC` or `DEC` (the
+  last mostly `DEC`), with month, year and two-week cycles and both
+  stubs, a cycle array of the anchors' length, of one cycle, of one
+  cycle fewer, or none (anchors alone), segment ends on or off the cycle
+  grid; `ARPRNXT` per segment or as one value; a given maturity or one
+  inferred from the schedule; interest on its own array schedule, on the
+  principal one, or on the principal dates (SI-006); array resets with
+  `F` and `V` segments, `RRMLT`, period and life bounds; a premium at
+  `IED`, a termination; the `NC` and `MF` calendars with every business
+  day convention.
 
 **Exclusions.**
 
@@ -236,4 +251,7 @@ and FXOUT carry no `initialExchangeDate` (an engine extension); OPTNS and
 FUTUR are
 European and cash-settled; an exercise recorded before the status date
 always carries its amount; FXOUT terminates only before its maturity;
-CAPFL carries no `PRD`/`TD` and its underlying shares its status date.
+CAPFL carries no `PRD`/`TD` and its underlying shares its status date. LAX starts before its initial exchange,
+always carries `ARPRNXT`, and has no fees, scaling, prepayments, `PRD`,
+scalar interest or reset schedules, or base other than `NT`; its anchors
+fall on days 1 to 28 of a month.

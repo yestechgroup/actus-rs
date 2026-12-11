@@ -21,12 +21,16 @@ Milestone v0.4, Verification depth (#11).
   reproducing its official testbed and gated against the engine on its own
   pinned 384-case slice. CAPFL evaluates its underlying with the
   fixed-income oracle.
+- A LAX sibling oracle (#11): array principal schedules with `INC`/`DEC`
+  segments, maturity inference, array interest and rate schedules,
+  reproducing all 18 LAX testbed cases and gated on its own pinned
+  384-case slice.
 - The fixed-income oracle matures an ANN without `maturityDate` at its
   `amortizationDate` (the lifetime `min(MD, AMD, ...)`), so the SWAPS
   oracle reproduces all 11 SWAPS testbed cases; a third of the SWAPS slice's
   ANN legs take that shape (slice re-pinned).
 - `actus_conformance::oracle_covered_types()`: the types any oracle covers.
-  CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS and FUTUR move to
+  CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR and LAX move to
   verification tier A; BCS, CDSWP and MAR enter the tier table as tier C
   (#11).
 - `docs/differential-testing.md`: a "Sibling oracles" section with the
@@ -34,7 +38,8 @@ Milestone v0.4, Verification depth (#11).
 - `docs/spec-interpretations.md`: SI-040 to SI-045 (CSH analysis dates
   before the status date, the SWPPV and SWAPS purchase window, SWAPS single
   settlement merging, SWPPV interest elements at the initial exchange,
-  OPTNS and FUTUR terminations, CAPFL strikes).
+  OPTNS and FUTUR terminations, CAPFL strikes); SI-046 and SI-047 (LAX
+  cycle arrays of another length, the end of an array schedule).
 
 ### Fixed
 
@@ -59,6 +64,13 @@ Milestone v0.4, Verification depth (#11).
     period in OPTNS, FUTUR, FXOUT, CEG and CEC.
   - CAPFL completed a one-sided cap or floor with the underlying's own
     strike; the capped run now takes the CAPFL strikes only (SI-045).
+  - LAX reused the last cycle for anchors beyond a shorter cycle array; it
+    now applies the first cycle to every segment, as the techspec states
+    (SI-046).
+  - LAX kept array schedule elements past the maturity and left the last
+    element unshifted: an element at an inferred maturity became a `PR`
+    on the shifted date, and a last anchor before the maturity was not
+    shifted (SI-047).
 
 ## [0.3.0] - 2026-12-11
 

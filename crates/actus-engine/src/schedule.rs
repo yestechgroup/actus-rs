@@ -403,14 +403,15 @@ pub fn generate_schedule(
 /// regular schedule `S(s_0, c_0, T)`.
 ///
 /// Conventions: EOM snapping applies per segment through the cycle
-/// arithmetic; business day adjustment shifts every element except the final
-/// element `T` (the contract maturity is never shifted), including the
-/// intermediate segment terminations, which are ordinary schedule points.
+/// arithmetic. The schedule ends at `T`: elements of an inner segment past
+/// `T` are dropped, and business day adjustment shifts every element except
+/// `T` itself (the contract maturity is never shifted), including the
+/// intermediate segment terminations and a last anchor before `T` (SI-047).
 /// Empty anchors yield an empty schedule. Without any cycle every anchor at
 /// or before `T` is a single schedule element (techspec LAX schedule: an
 /// undefined cycle array makes each anchor one event; lax12, lax14, lax17).
-/// Extra cycles beyond the anchors and anchors beyond the cycles (last cycle
-/// reused) are tolerated. The stub
+/// A cycle array whose length differs from the anchors' applies its first
+/// cycle to every segment (techspec LAX `PR` row, SI-046). The stub
 /// indicator of each segment's cycle drives the stub correction of that
 /// segment exactly as in [`generate_schedule`].
 ///
@@ -453,13 +454,21 @@ pub fn array_series(
         return Ok(Vec::new());
     }
     let mut unshifted: Vec<NaiveDateTime> = Vec::new();
-    let Some(last_cycle) = cycles.last() else {
+    let Some(first_cycle) = cycles.first() else {
         // No cycle array: every anchor is a single schedule element
         // (techspec LAX schedule, "if ARPRCL is undefined" rows).
         unshifted.extend(anchors.iter().copied().filter(|anchor| *anchor <= end));
-        return Ok(shift_all_but_last(unshifted, bdc, cal));
+        return Ok(shift_all_but_end(unshifted, end, bdc, cal));
     };
-    let cycle_at = |index: usize| cycles.get(index).unwrap_or(last_cycle);
+    // `C = ARPRCL` if `|ARPRCL| = |ARPRANX|`, else `c_k = ARPRCL_1` for
+    // every `k` (techspec LAX schedule, SI-046).
+    let cycle_at = |index: usize| {
+        if cycles.len() == anchors.len() {
+            &cycles[index]
+        } else {
+            first_cycle
+        }
+    };
     for (index, anchor) in anchors.iter().enumerate() {
         let cycle = cycle_at(index);
         let termination = match anchors.get(index.saturating_add(1)) {
@@ -483,25 +492,27 @@ pub fn array_series(
             cal,
         )?);
     }
-    Ok(shift_all_but_last(unshifted, bdc, cal))
+    // An inner segment ends at `s_{i+1} - c_i`, which can lie past `T`: the
+    // array schedule ends at `T` (SI-047).
+    unshifted.retain(|t| *t <= end);
+    Ok(shift_all_but_end(unshifted, end, bdc, cal))
 }
 
 /// Pairs each unshifted array schedule element with its emission time: every
-/// element but the final one (the schedule end) is shifted under `bdc`.
-fn shift_all_but_last(
+/// element but the schedule end `T` itself is shifted under `bdc` (SI-047).
+fn shift_all_but_end(
     unshifted: Vec<NaiveDateTime>,
+    end: NaiveDateTime,
     bdc: BusinessDayConvention,
     cal: Calendar,
 ) -> Vec<(NaiveDateTime, NaiveDateTime)> {
-    let last = unshifted.len().saturating_sub(1);
     unshifted
         .into_iter()
-        .enumerate()
-        .map(|(position, t)| {
-            let emitted = if position < last {
-                shift_business_day(t, bdc, cal)
-            } else {
+        .map(|t| {
+            let emitted = if t == end {
                 t
+            } else {
+                shift_business_day(t, bdc, cal)
             };
             (t, emitted)
         })
@@ -1339,6 +1350,82 @@ mod tests {
         )
         .unwrap();
         assert_eq!(schedule, d(&["2026-01-01T00:00:00", "2026-06-01T00:00:00"]));
+    }
+
+    #[test]
+    fn array_series_repeats_the_first_cycle_when_the_lengths_differ() {
+        // Techspec LAX schedule (SI-046): a cycle array whose length
+        // differs from the anchors' applies `ARPRCL_1` to every segment.
+        let series = array_series(
+            &d(&[
+                "2026-01-01T00:00:00",
+                "2026-03-01T00:00:00",
+                "2026-05-01T00:00:00",
+            ]),
+            &[
+                cycle(1, CyclePeriod::Month, 1),
+                cycle(1, CyclePeriod::Year, 1),
+            ],
+            t("2026-07-01T00:00:00"),
+            EndOfMonthConvention::Sd,
+            BusinessDayConvention::Nos,
+            Calendar::Nc,
+        )
+        .unwrap();
+        let unshifted: Vec<NaiveDateTime> = series.iter().map(|(calc, _)| *calc).collect();
+        assert_eq!(
+            unshifted,
+            d(&[
+                "2026-01-01T00:00:00",
+                "2026-02-01T00:00:00",
+                "2026-03-01T00:00:00",
+                "2026-04-01T00:00:00",
+                "2026-05-01T00:00:00",
+                "2026-06-01T00:00:00",
+                "2026-07-01T00:00:00",
+            ])
+        );
+    }
+
+    #[test]
+    fn array_series_ends_at_its_schedule_end() {
+        // SI-047: an inner segment running past `T` is cut at `T`; the
+        // element at `T` is the unshifted schedule end, every other
+        // element shifts, the last anchor included. 2026-08-01 is a
+        // Saturday; 2026-05-01 a Friday.
+        let series = array_series(
+            &d(&["2026-05-01T00:00:00", "2027-05-01T00:00:00"]),
+            &[
+                cycle(3, CyclePeriod::Month, 1),
+                cycle(3, CyclePeriod::Month, 1),
+            ],
+            t("2026-08-01T00:00:00"),
+            EndOfMonthConvention::Sd,
+            BusinessDayConvention::Scf,
+            Calendar::Mf,
+        )
+        .unwrap();
+        assert_eq!(
+            series,
+            vec![
+                (t("2026-05-01T00:00:00"), t("2026-05-01T00:00:00")),
+                (t("2026-08-01T00:00:00"), t("2026-08-01T00:00:00")),
+            ]
+        );
+        // Anchors only, the last before `T` on a Saturday: it shifts.
+        let anchors = array_series(
+            &d(&["2026-05-01T00:00:00", "2026-08-01T00:00:00"]),
+            &[],
+            t("2026-09-01T00:00:00"),
+            EndOfMonthConvention::Sd,
+            BusinessDayConvention::Scf,
+            Calendar::Mf,
+        )
+        .unwrap();
+        assert_eq!(
+            anchors.last().copied(),
+            Some((t("2026-08-01T00:00:00"), t("2026-08-03T00:00:00")))
+        );
     }
 
     #[test]
