@@ -1,20 +1,24 @@
 //! Sibling oracles: independent re-implementations of the stable contract
 //! types outside the fixed-income family, for differential testing (v0.4,
 //! #11). [`crate::oracle`] covers PAM, LAM, NAM and ANN; this module covers
-//! CSH ([`csh`]), STK ([`stk`]), SWPPV ([`swppv`]) and SWAPS ([`swaps`]).
+//! CSH ([`csh`]), STK ([`stk`]), COM ([`com`]), SWPPV ([`swppv`]), SWAPS
+//! ([`swaps`]), OPTNS and FUTUR ([`optns`]), FXOUT ([`fxout`]) and CAPFL
+//! ([`capfl`]).
 //!
 //! ## Independence rules
 //!
 //! The rules of [`crate::oracle`] apply unchanged: every state transition,
 //! payoff and schedule rule is implemented from the techspec text
 //! (`vendor/actus/techspecs/actus-techspecs.tex`, sections "CSH: Cash",
-//! "STK: Stock", "SWPPV: Plain Vanilla Interest Rate Swap" and "SWAPS:
-//! Swap") and the documented readings of `docs/spec-interpretations.md`. No
+//! "STK: Stock", "COM: Commodity", "FXOUT: Foreign Exchange Outright",
+//! "SWPPV: Plain Vanilla Interest Rate Swap", "SWAPS: Swap", "CAPFL:
+//! Cap-Floor", "OPTNS: Option" and "FUTUR: Future") and the documented
+//! readings of `docs/spec-interpretations.md`. No
 //! code is shared with `crates/actus-engine` and nothing imports
 //! `actus_engine`. The siblings do share the fixed-point arithmetic and the
 //! section 3 schedule, business day and year fraction utilities of
-//! [`crate::oracle`], and SWAPS evaluates its legs with the fixed-income
-//! oracle itself: both are oracle code, independent of the engine, and
+//! [`crate::oracle`], and SWAPS and CAPFL evaluate their legs and
+//! underlying with the fixed-income oracle itself: both are oracle code, independent of the engine, and
 //! already gated against it.
 //!
 //! ## Numerical regime and comparison bound
@@ -41,6 +45,16 @@
 //! - SWAPS re-uses the leg oracle and its bound unchanged; the merge of
 //!   congruent events in single settlement only adds two leg values
 //!   (exact).
+//! - COM is the STK stream without dividends: one product per payoff.
+//! - OPTNS and FUTUR subtract a strike or futures price from one
+//!   observation (exact at money scale, the corpus prices carry at most
+//!   two decimals) and multiply by the role sign: exact.
+//! - FXOUT multiplies the observed rate by `NT2` (one truncating product,
+//!   within `1e-9`) and subtracts it from `NT`.
+//! - CAPFL takes the difference of two fixed-income oracle runs of its
+//!   underlying, so its error is at most the sum of the two runs' errors,
+//!   each within the fixed-income bound's absolute floor by the
+//!   [`crate::oracle`] derivation.
 //!
 //! Every sibling error therefore stays far below the absolute floor of the
 //! fixed-income bound, and the gates (`tests/differential_siblings.rs`)
@@ -50,7 +64,11 @@
 //! as in [`crate::oracle`]; a single miscounted day in an accrual (2.7e-3
 //! relative) or a wrong sign stays far outside it.
 
+pub mod capfl;
+pub mod com;
 pub mod csh;
+pub mod fxout;
+pub mod optns;
 pub mod stk;
 pub mod swaps;
 pub mod swppv;
@@ -64,11 +82,16 @@ use actus_model::{ContractRole, ContractTerms, ContractType, EventType};
 
 /// The contract types the sibling oracles evaluate, for the verification
 /// tier table (`verification.toml`).
-pub const COVERED_TYPES: [ContractType; 4] = [
+pub const COVERED_TYPES: [ContractType; 9] = [
     ContractType::Csh,
     ContractType::Stk,
+    ContractType::Com,
+    ContractType::Fxout,
     ContractType::Swppv,
     ContractType::Swaps,
+    ContractType::Capfl,
+    ContractType::Optns,
+    ContractType::Futur,
 ];
 
 /// One externally observed event `O^ev`: time, event type and the observed
@@ -131,7 +154,7 @@ pub struct SiblingEvent {
     pub accrued: i128,
 }
 
-/// Evaluates a CSH, STK, SWPPV or SWAPS contract independently of the
+/// Evaluates a contract of a [`COVERED_TYPES`] type independently of the
 /// engine.
 ///
 /// # Errors
@@ -145,6 +168,10 @@ pub fn evaluate(
         ContractType::Stk => stk::evaluate(terms, observations),
         ContractType::Swppv => swppv::evaluate(terms, observations),
         ContractType::Swaps => swaps::evaluate(terms, observations),
+        ContractType::Com => com::evaluate(terms, observations),
+        ContractType::Optns | ContractType::Futur => optns::evaluate(terms, observations),
+        ContractType::Fxout => fxout::evaluate(terms, observations),
+        ContractType::Capfl => capfl::evaluate(terms, observations),
         other => Err(format!("sibling oracle scope excludes {other}")),
     }
 }
@@ -197,4 +224,62 @@ pub(crate) fn status_date(terms: &ContractTerms) -> Result<NaiveDateTime, String
 /// Sequence"); events of equal keys keep their construction order.
 pub(crate) fn sort_by_sequence(events: &mut [SiblingEvent]) {
     events.sort_by_key(|event| (event.time, event.event_type.priority()));
+}
+
+/// `t + P` for an ISO 8601 settlement period `P` (`P<n>D`, `W`, `M` or `Y`,
+/// with an optional ACTUS stub suffix, which a single period ignores),
+/// then business-day shifted: the settlement time `XD + STD` of the OPTNS,
+/// FUTUR and FXOUT schedules (SI-008, SI-009). Months and years roll with
+/// the end-of-month convention; a zero period is `t` itself. Without a
+/// period the settlement is at `t`, shifted.
+pub(crate) fn settlement_time(
+    terms: &ContractTerms,
+    t: NaiveDateTime,
+) -> Result<NaiveDateTime, String> {
+    use actus_model::{
+        BusinessDayConvention, Calendar, Cycle, CyclePeriod, CycleStub, EndOfMonthConvention,
+    };
+    let unshifted = match terms.settlement_period.as_deref() {
+        None => t,
+        Some(raw) => {
+            let upper = raw.trim().to_ascii_uppercase();
+            let body = upper
+                .strip_prefix('P')
+                .ok_or_else(|| format!("invalid settlementPeriod {raw}"))?;
+            let digits: String = body.chars().take_while(char::is_ascii_digit).collect();
+            let unit = &body[digits.len()..];
+            let unit = ["L0", "L1", "S0", "S1"]
+                .iter()
+                .find_map(|stub| unit.strip_suffix(stub))
+                .unwrap_or(unit);
+            let n: u32 = digits
+                .parse()
+                .map_err(|_| format!("invalid settlementPeriod {raw}"))?;
+            let months = |count: u32| -> Result<NaiveDateTime, String> {
+                if count == 0 {
+                    return Ok(t);
+                }
+                let cycle = Cycle::new(count, CyclePeriod::Month, CycleStub::Short, 0)
+                    .map_err(|e| e.to_string())?;
+                let eomc = terms
+                    .end_of_month_convention
+                    .unwrap_or(EndOfMonthConvention::Sd);
+                Ok(crate::oracle::roll(t, 1, &cycle, eomc))
+            };
+            match unit {
+                "D" => t + Duration::days(i64::from(n)),
+                "W" => t + Duration::weeks(i64::from(n)),
+                "M" => months(n)?,
+                "Y" => months(n * 12)?,
+                _ => return Err(format!("invalid settlementPeriod {raw}")),
+            }
+        }
+    };
+    Ok(crate::oracle::shift(
+        unshifted,
+        terms
+            .business_day_convention
+            .unwrap_or(BusinessDayConvention::Nos),
+        terms.calendar.unwrap_or(Calendar::Nc),
+    ))
 }

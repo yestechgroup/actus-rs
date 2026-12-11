@@ -31,6 +31,24 @@
 //!   series); the roles `RFL`, `PFL` and unset; `DS` `D`, `S` and unset; a
 //!   parent purchase or termination, a third of them on a first-leg
 //!   interest date.
+//! - COM: every role, the quantity absent or set, a purchase and a
+//!   termination before, at or after the status date (some at
+//!   `23:59:59`), and a unit, `marketValueObserved` and dividend terms the
+//!   COM schedule ignores.
+//! - OPTNS and FUTUR: every role; calls, puts and collars (`CP` with
+//!   `OPS2`) or a futures price; the underlying by `contractStructure` or
+//!   `marketObjectCode`; settlement periods of days (with a stub suffix),
+//!   weeks and months, zero included; every business day convention;
+//!   maturities at month ends and `23:59:59`; an exercise already recorded
+//!   at the status date (`exerciseDate`/`exerciseAmount`) or ahead of it;
+//!   a purchase and a termination before the maturity.
+//! - FXOUT: every role, four second currencies, `DS` `D`, `S` and unset,
+//!   settlement periods as for OPTNS, a purchase and a termination before
+//!   the maturity, the status date at the maturity, and the fx rate
+//!   observed at the maturity or earlier.
+//! - CAPFL: PAM, LAM, NAM and ANN underlyings from the fixed-income
+//!   builders (fixed or floating), a cap, a floor or both, a quarter of the
+//!   underlyings carrying strikes of their own (SI-045).
 //!
 //! ## Exclusions
 //!
@@ -39,11 +57,17 @@
 //! carries `IPNR2`, `IPCL` and, when floating, `RRANX`, and an anchor-alone
 //! reset sits on a business day (a single schedule time is not shifted);
 //! the SWAPS legs stay inside the fixed-income corpus shapes (no
-//! `amortizationDate`).
+//! `amortizationDate`). COM, OPTNS, FUTUR and FXOUT carry no
+//! `initialExchangeDate` (an engine extension); OPTNS and FUTUR are
+//! European and cash-settled; an exercise recorded before the status date
+//! always carries its amount; FXOUT terminates only before its maturity;
+//! CAPFL carries no `PRD`/`TD` and its underlying shares its status date.
 
 use chrono::{Datelike, Duration, NaiveDateTime};
 use rust_decimal::Decimal;
 
+use actus_model::enums::{ContractReferenceType, OptionExerciseType, OptionType};
+use actus_model::ReferenceObject;
 use actus_model::{
     BusinessDayConvention, Calendar, ContractReference, ContractReferenceRole, ContractRole,
     ContractTerms, ContractType, CyclePeriod, DayCountConvention, DeliverySettlement,
@@ -116,6 +140,11 @@ pub fn generate(contract_type: ContractType, seed: u64, count: usize) -> Vec<Sib
         ContractType::Stk => (0x57C, "stk"),
         ContractType::Swppv => (0x5BB, "swppv"),
         ContractType::Swaps => (0x5BA, "swaps"),
+        ContractType::Com => (0xC03, "com"),
+        ContractType::Optns => (0x0B7, "optns"),
+        ContractType::Futur => (0xF07, "futur"),
+        ContractType::Fxout => (0xF0, "fxout"),
+        ContractType::Capfl => (0xCAF, "capfl"),
         other => panic!("no sibling corpus for {other}"),
     };
     let mut rng = SplitMix64::new(seed ^ salt.wrapping_mul(0xD1B5_4A32_D192_ED03));
@@ -126,7 +155,12 @@ pub fn generate(contract_type: ContractType, seed: u64, count: usize) -> Vec<Sib
                 ContractType::Csh => build_csh(&mut rng, &id),
                 ContractType::Stk => build_stk(&mut rng, &id),
                 ContractType::Swppv => build_swppv(&mut rng, &id),
-                _ => build_swaps(&mut rng, &id),
+                ContractType::Swaps => build_swaps(&mut rng, &id),
+                ContractType::Com => build_com(&mut rng, &id),
+                ContractType::Optns => build_exercised(&mut rng, &id, ContractType::Optns),
+                ContractType::Futur => build_exercised(&mut rng, &id, ContractType::Futur),
+                ContractType::Fxout => build_fxout(&mut rng, &id),
+                _ => build_capfl(&mut rng, &id),
             };
             SiblingCase {
                 id,
@@ -564,5 +598,294 @@ fn build_swaps(rng: &mut SplitMix64, id: &str) -> (ContractTerms, Observations) 
         }
     }
     terms.contract_structure = Some(legs);
+    (terms, observations)
+}
+
+/// COM: a role, a quantity, purchase and termination; dividend attributes
+/// and a unit that the COM schedule ignores.
+fn build_com(rng: &mut SplitMix64, id: &str) -> (ContractTerms, Observations) {
+    let status_date = start_date(rng);
+    let mut terms = ContractTerms::new(ContractType::Com);
+    terms.contract_id = Some(id.to_string());
+    terms.contract_role = *rng.pick(&ALL_ROLES);
+    terms.status_date = Some(status_date);
+    terms.contract_deal_date = Some(add_days(status_date, -2));
+    terms.currency = Some("USD".to_string());
+    conventions(rng, &mut terms);
+    if rng.below(10) < 7 {
+        terms.quantity = Some(rng.decimal(1, 100_000, 2));
+    }
+    if rng.flip() {
+        terms.unit = Some((*rng.pick(&["BRL", "BSH", "GLN", "TON"])).to_string());
+    }
+    // Purchase only, termination only, both, or neither.
+    let shape = rng.below(7);
+    let mut from = status_date;
+    if shape < 5 && shape != 1 {
+        // Sometimes at or before the status date (not reported).
+        let prd = match rng.below(8) {
+            0 => status_date,
+            1 => add_days(status_date, -(rng.range(1, 30) as i64)),
+            _ => add_days(status_date, rng.range(1, 90) as i64),
+        };
+        from = from.max(prd);
+        terms.purchase_date = Some(if rng.below(5) == 0 {
+            end_of_day(prd)
+        } else {
+            prd
+        });
+        terms.price_at_purchase_date = Some(price(rng, 1_000, 500_000));
+    }
+    if (1..=3).contains(&shape) {
+        let td = if rng.below(10) == 0 {
+            add_days(status_date, -(rng.range(0, 30) as i64))
+        } else {
+            add_days(from, rng.range(1, 1500) as i64)
+        };
+        terms.termination_date = Some(if rng.below(5) == 0 {
+            end_of_day(td)
+        } else {
+            td
+        });
+        terms.price_at_termination_date = Some(price(rng, 1_000, 500_000));
+        if rng.below(4) == 0 {
+            terms.market_value_observed = Some(price(rng, 1_000, 500_000));
+        }
+    }
+    if rng.below(5) == 0 {
+        terms.cycle_anchor_date_of_dividend = Some(add_days(status_date, rng.range(1, 60) as i64));
+        terms.cycle_of_dividend = Some(cycle_of(3, CyclePeriod::Month, 1));
+        terms.next_dividend_payment_amount = Some(rng.decimal(10, 500, 2));
+    }
+    (terms, Observations::default())
+}
+
+/// The underlying series code of OPTNS and FUTUR.
+const UNDERLYING_CODE: &str = "CORPUS-UDL";
+
+/// A settlement period: none, days (with and without a stub suffix),
+/// weeks, months, or a zero month period.
+fn settlement_period(rng: &mut SplitMix64) -> Option<String> {
+    match rng.below(12) {
+        0 => None,
+        1..=3 => Some("P0D".to_string()),
+        4..=6 => Some(format!("P{}D", rng.range(1, 10))),
+        7 => Some(format!("P{}DL0", rng.range(1, 5))),
+        8 => Some(format!("P{}W", rng.range(1, 3))),
+        9 | 10 => Some(format!("P{}M", rng.range(1, 3))),
+        _ => Some("P0M".to_string()),
+    }
+}
+
+/// OPTNS or FUTUR: a European cash-settled position on an observed
+/// underlying, bought, held to maturity or terminated, or already
+/// exercised at the status date.
+fn build_exercised(
+    rng: &mut SplitMix64,
+    id: &str,
+    contract_type: ContractType,
+) -> (ContractTerms, Observations) {
+    let start = start_date(rng);
+    let offset = rng.range(30, 700) as i64;
+    let maturity = maybe_month_end(rng, add_days(start, offset));
+    let mut terms = ContractTerms::new(contract_type);
+    terms.contract_id = Some(id.to_string());
+    terms.contract_role = *rng.pick(&ALL_ROLES);
+    terms.contract_deal_date = Some(add_days(start, -2));
+    terms.currency = Some("USD".to_string());
+    terms.maturity_date = Some(if rng.below(8) == 0 {
+        end_of_day(add_days(maturity, -1))
+    } else {
+        maturity
+    });
+    conventions(rng, &mut terms);
+    terms.settlement_period = settlement_period(rng);
+    terms.delivery_settlement = *rng.pick(&[Some(DeliverySettlement::S), None]);
+    if rng.below(5) == 0 {
+        terms.market_object_code = Some(UNDERLYING_CODE.to_string());
+    } else {
+        terms.contract_structure = Some(vec![ContractReference {
+            object: Some(ReferenceObject::MarketObjectCode(
+                UNDERLYING_CODE.to_string(),
+            )),
+            reference_type: Some(ContractReferenceType::MarketObjectIdentifier),
+            reference_role: Some(ContractReferenceRole::Underlying),
+        }]);
+    }
+    if contract_type == ContractType::Optns {
+        terms.option_exercise_type = *rng.pick(&[Some(OptionExerciseType::European), None]);
+        let option_type = *rng.pick(&[OptionType::Call, OptionType::Put, OptionType::CallPut]);
+        terms.option_type = Some(option_type);
+        terms.option_strike1 = Some(price(rng, 5_000, 25_000));
+        if option_type == OptionType::CallPut {
+            terms.option_strike2 = Some(price(rng, 5_000, 25_000));
+        }
+    } else {
+        terms.futures_price = Some(price(rng, 5_000, 25_000));
+    }
+    let mut status_date = start;
+    match rng.below(20) {
+        // Exercised at or before the status date: the settlement pends.
+        0..=2 => {
+            let exercise = add_days(maturity, -(rng.range(0, 10) as i64));
+            terms.exercise_date = Some(exercise);
+            terms.exercise_amount = Some(price(rng, 0, 10_000));
+            status_date = add_days(exercise, rng.range(0, 5) as i64);
+        }
+        // An exercise date ahead, observed when it comes.
+        3 | 4 => {
+            terms.exercise_date = Some(add_days(start, rng.range(1, 30) as i64).min(maturity));
+        }
+        _ => {}
+    }
+    terms.status_date = Some(status_date);
+    if rng.below(10) < 7 {
+        let prd = add_days(start, rng.range(1, 20) as i64);
+        terms.purchase_date = Some(if rng.below(5) == 0 {
+            end_of_day(prd)
+        } else {
+            prd
+        });
+        terms.price_at_purchase_date = Some(price(rng, 100, 3_000));
+    }
+    if status_date == start && rng.below(5) == 0 {
+        let from = terms.purchase_date.unwrap_or(start);
+        let td = day_between(rng, add_days(from, 1), maturity, 1);
+        if td > from && td < maturity {
+            terms.termination_date = Some(td);
+            terms.price_at_termination_date = Some(price(rng, 100, 3_000));
+        }
+    }
+    let mut series = Vec::new();
+    let mut at = add_days(start, -10);
+    while at <= add_days(maturity, 10) {
+        series.push((at, price(rng, 2_000, 30_000)));
+        at = add_days(at, rng.range(1, 20) as i64);
+    }
+    let mut observations = Observations::default();
+    observations
+        .series
+        .insert(UNDERLYING_CODE.to_string(), series);
+    (terms, observations)
+}
+
+/// FXOUT: delivered or cash-settled exchange of two notionals, bought or
+/// terminated early, sometimes evaluated between maturity and settlement.
+fn build_fxout(rng: &mut SplitMix64, id: &str) -> (ContractTerms, Observations) {
+    let start = start_date(rng);
+    let offset = rng.range(30, 800) as i64;
+    let maturity = maybe_month_end(rng, add_days(start, offset));
+    let currency2 = *rng.pick(&["EUR", "GBP", "JPY", "CHF"]);
+    let mut terms = ContractTerms::new(ContractType::Fxout);
+    terms.contract_id = Some(id.to_string());
+    terms.contract_role = *rng.pick(&ALL_ROLES);
+    terms.contract_deal_date = Some(add_days(start, -2));
+    terms.currency = Some("USD".to_string());
+    terms.currency2 = Some(currency2.to_string());
+    terms.maturity_date = Some(if rng.below(6) == 0 {
+        end_of_day(add_days(maturity, -1))
+    } else {
+        maturity
+    });
+    terms.notional_principal = Some(price(rng, 100_000, 1_000_000_000));
+    terms.notional_principal2 = Some(price(rng, 100_000, 1_000_000_000));
+    conventions(rng, &mut terms);
+    terms.delivery_settlement = *rng.pick(&[
+        Some(DeliverySettlement::D),
+        Some(DeliverySettlement::S),
+        Some(DeliverySettlement::S),
+        None,
+    ]);
+    if terms.delivery_settlement == Some(DeliverySettlement::S) {
+        terms.settlement_period = settlement_period(rng);
+    }
+    let mut status_date = start;
+    if rng.below(10) == 0 {
+        status_date = maturity;
+    } else {
+        let mut from = start;
+        if rng.below(10) < 4 {
+            let prd = add_days(start, rng.range(1, 25) as i64);
+            from = prd;
+            terms.purchase_date = Some(prd);
+            terms.price_at_purchase_date = Some(signed_price(rng));
+        }
+        if rng.below(5) == 0 {
+            let td = day_between(rng, add_days(from, 1), maturity, 1);
+            if td > from && td < maturity {
+                terms.termination_date = Some(if rng.below(4) == 0 {
+                    end_of_day(add_days(td, -1))
+                } else {
+                    td
+                });
+                terms.price_at_termination_date = Some(signed_price(rng));
+            }
+        }
+    }
+    terms.status_date = Some(status_date);
+    let mut series = Vec::new();
+    let mut at = add_days(start, -5);
+    while at <= add_days(maturity, 5) {
+        series.push((at, rng.decimal(5_000, 20_000, 4)));
+        at = add_days(at, rng.range(1, 30) as i64);
+    }
+    if rng.flip() {
+        series.retain(|(time, _)| *time != maturity);
+        series.push((maturity, rng.decimal(5_000, 20_000, 4)));
+        series.sort_by_key(|(time, _)| *time);
+    }
+    let mut observations = Observations::default();
+    observations
+        .series
+        .insert(format!("{currency2}/USD"), series);
+    (terms, observations)
+}
+
+/// CAPFL: a PAM, LAM, NAM or ANN underlying from the fixed-income builders
+/// with a cap, a floor or both, sometimes carrying strikes of its own.
+fn build_capfl(rng: &mut SplitMix64, id: &str) -> (ContractTerms, Observations) {
+    let ied = start_date(rng);
+    let status_date = add_days(ied, -(rng.range(5, 20) as i64));
+    let maturity = add_months(ied, rng.range(10, 48) as u32);
+    let underlying_type = *rng.pick(&[
+        ContractType::Pam,
+        ContractType::Pam,
+        ContractType::Lam,
+        ContractType::Nam,
+        ContractType::Ann,
+    ]);
+    let (mut underlying, series) = match underlying_type {
+        ContractType::Pam => build_pam_dated(rng, status_date, ied, maturity),
+        other => build_amortizing_dated(rng, other, status_date, ied, maturity),
+    };
+    underlying.contract_id = Some(format!("{id}-udl"));
+    let mut observations = Observations::default();
+    if let Some(code) = underlying.market_object_code_of_rate_reset.clone() {
+        observations.series.insert(code, series);
+    }
+    let mut terms = ContractTerms::new(ContractType::Capfl);
+    terms.contract_id = Some(id.to_string());
+    terms.contract_role = *rng.pick(&ALL_ROLES);
+    terms.status_date = Some(status_date);
+    terms.contract_deal_date = Some(add_days(status_date, -2));
+    terms.currency = Some("USD".to_string());
+    let floor = Decimal::new(200 + rng.range(0, 500) as i64, 4);
+    let cap = floor + Decimal::new(50 + rng.range(0, 500) as i64, 4);
+    match rng.below(3) {
+        0 => terms.life_cap = Some(cap),
+        1 => terms.life_floor = Some(floor),
+        _ => {
+            terms.life_cap = Some(cap);
+            terms.life_floor = Some(floor);
+        }
+    }
+    if rng.below(4) == 0 {
+        underlying.life_cap = Some(cap + Decimal::new(100, 4));
+        underlying.life_floor = Some(floor - Decimal::new(100, 4));
+    }
+    terms.contract_structure = Some(vec![ContractReference::contract(
+        underlying,
+        ContractReferenceRole::Underlying,
+    )]);
     (terms, observations)
 }

@@ -50,11 +50,24 @@ pub fn evaluate(
     if terms.contract_type != ContractType::Stk {
         return Err(format!("STK oracle given {}", terms.contract_type));
     }
+    position(terms, observations, true)
+}
+
+/// The STK position stream, with or without the dividend schedule (COM is
+/// "Same as STK" without dividends).
+pub(crate) fn position(
+    terms: &ContractTerms,
+    observations: &Observations,
+    dividends: bool,
+) -> Result<Vec<SiblingEvent>, String> {
+    let name = terms.contract_type;
     if terms.initial_exchange_date.is_some() {
-        return Err("STK oracle scope excludes initialExchangeDate".into());
+        return Err(format!("{name} oracle scope excludes initialExchangeDate"));
     }
     if terms.market_object_code.is_some() && terms.termination_date.is_some() {
-        return Err("STK oracle scope excludes an observed termination price".into());
+        return Err(format!(
+            "{name} oracle scope excludes an observed termination price"
+        ));
     }
     let t0 = status_date(terms)?;
     let sgn = role_sign(terms.contract_role);
@@ -82,7 +95,12 @@ pub fn evaluate(
             .ok_or("priceAtPurchaseDate required")?;
         events.push(event(EventType::Purchase, prd, pay(-price)?));
     }
-    for (calc, emit) in dividend_dates(terms, observations, termination)? {
+    let schedule = if dividends {
+        dividend_dates(terms, observations, termination)?
+    } else {
+        Vec::new()
+    };
+    for (calc, emit) in schedule {
         if emit <= t0
             || purchase.is_some_and(|prd| emit <= prd)
             || termination.is_some_and(|td| emit >= td)
