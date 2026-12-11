@@ -1,39 +1,29 @@
 //! CEG: Credit Enhancement Guarantee (paper §7.17, sections 5 "Risk Factor
-//! Observer", 6 "Child Contract Observer"; mirrors the CEC engine's
-//! credit-event and child-observer machinery).
+//! Observer", 6 "Child Contract Observer"; shares the credit event and child
+//! observer machinery with CEC).
 //!
 //! A guarantee covers one or more covered contracts (`CTST^CoveredContract`
-//! references — `COVE`-tagged, else every embedded `CNT` reference) and is
-//! triggered by credit events observed on them. The engine emits two event
-//! groups:
+//! references: `COVE`-tagged, else every embedded `CNT` reference) and is
+//! triggered by credit events observed on them. Two event groups:
 //!
-//! - **Guarantee notional / protection** (dictionary Table 1 `BUY`/`SEL`,
-//!   `R(CNTRL)`): the guaranteed exposure is
-//!   `CECVR x sum(n_i)` over the covered contracts, with the per-contract
-//!   exposure `n_i` resolved per `CEGE` from the child's own event stream
-//!   (child contract observer): the notional state for `NO`, notional plus
-//!   the interest accrued since the child's last event for `NI`, and the
-//!   child's own market value observation for `MV`. A qualifying observed
-//!   credit event (matching covered contract identifier, contract
-//!   performance equal to `creditEventTypeCovered` `CETC`, default `DF`,
-//!   at or before maturity) emits an `XD` exercise at the observation time
-//!   (zero payoff, `Nt = sgn x exposure` state) and a `STD` settlement at
-//!   the credit event time plus the `settlementPeriod` `STP` (default
-//!   `P0D`), shifted per the business day convention, paying
-//!   `sgn x exposure`. After a settlement the guarantee is terminated (no
-//!   further events).
-//! - **Guarantee fee** (`FP` events on the fee schedule `FEANX`/`FECL`):
-//!   per `FEB`, the nominal basis `N` (default) pays
-//!   `R(CNTRL) x FER x NT x Y` with `Y` the day count fraction between the
-//!   previous and current fee schedule point (the anchor point itself
-//!   accrues zero), and the absolute basis `A` pays `R(CNTRL) x FER`. The
-//!   notional `NT` is re-aggregated from the covered children at every fee
-//!   date, so amortising exposures pay declining fees. Without a trigger,
-//!   the fee schedule runs to maturity and a zero-payoff `MD` closes the
-//!   stream; with a trigger, fees at or before the credit event time remain.
+//! - **Protection.** The guaranteed notional is `CECV x exposure`, the
+//!   exposure being the guarantee's own `notionalPrincipal` when set, else the
+//!   covered contracts' aggregate per `CEGE` (`ceg::exposure`). A qualifying
+//!   credit event emits `XD` (zero payoff) and `STD` `settlementPeriod` later,
+//!   paying the guaranteed notional plus the accrued fee; the guarantee then
+//!   ends.
+//! - **Fees.** `FP` on the `FEANX`/`FECL` schedule (`ceg::fee_schedule`), on
+//!   the nominal (`FEB = N`, default) or absolute (`FEB = A`) basis, with the
+//!   notional re-aggregated at every fee date. Without a trigger the fees run
+//!   to maturity and a zero-payoff `MD` closes the stream.
 //!
-//! Contract role sign: the protection seller (`SEL`) carries `-1`, every
-//! other role defaults to the buying orientation `+1` (mirroring CEC).
+//! `PRD` pays `-sgn x PPRD`. Contract role sign per [`contract_role_sign`]:
+//! the protection seller (`SEL`) carries `-1`.
+//!
+//! Spec readings (docs/spec-interpretations.md): coverage, identifier
+//! references, fees and settlement SI-010; role sign SI-003; the CEC
+//! counterpart SI-035; CDSWP, which reuses this machinery, SI-031; the
+//! default fee anchor SI-037.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
@@ -45,8 +35,8 @@ use actus_model::{
     EndOfMonthConvention, EventType,
 };
 
-use crate::common::contract_role_sign;
 use crate::common::stub_series;
+use crate::common::{anchor_or_default, contract_role_sign};
 use crate::credit_enhancement::{
     covered_exposure, credit_event_trigger, event_state, maturity_date, settlement_date,
     terminal_state,
@@ -176,7 +166,7 @@ impl ContractEngine for CegEngine {
 /// the testbed's contract-identifier references, guarantee01 to guarantee08,
 /// carry no contract to evaluate), else the aggregate over the embedded
 /// covered contracts per `guaranteedExposure`.
-fn exposure(
+pub(crate) fn exposure(
     terms: &ContractTerms,
     covered: &[&ContractReference],
     t: NaiveDateTime,
@@ -191,11 +181,11 @@ fn exposure(
 /// One fee schedule element: the emission time, the guaranteed notional
 /// (after coverage) and the fee amount.
 #[derive(Debug, Clone, Copy)]
-struct Fee {
-    calc: NaiveDateTime,
-    time: NaiveDateTime,
-    notional: Decimal,
-    amount: Decimal,
+pub(crate) struct Fee {
+    pub(crate) calc: NaiveDateTime,
+    pub(crate) time: NaiveDateTime,
+    pub(crate) notional: Decimal,
+    pub(crate) amount: Decimal,
 }
 
 /// The fee accrued from the last fee date at or before `at` to `at`, paid
@@ -204,7 +194,7 @@ struct Fee {
 /// with `t_next` one fee cycle after `t_prev` (guarantee14: 80/92 x 10000);
 /// `FEB = N` accrues `FER x NT x Y(t_prev, at)`. Nothing accrues without a
 /// fee schedule.
-fn accrued_fee(
+pub(crate) fn accrued_fee(
     terms: &ContractTerms,
     fees: &[Fee],
     at: NaiveDateTime,
@@ -242,7 +232,7 @@ fn accrued_fee(
 
 /// The covered contract references: `COVE`-tagged entries, else every
 /// embedded `CNT` reference.
-fn covered_contracts(structure: &[ContractReference]) -> Vec<&ContractReference> {
+pub(crate) fn covered_contracts(structure: &[ContractReference]) -> Vec<&ContractReference> {
     let tagged: Vec<&ContractReference> = structure
         .iter()
         .filter(|r| r.reference_role == Some(ContractReferenceRole::CoveredContract))
@@ -262,12 +252,13 @@ fn covered_contracts(structure: &[ContractReference]) -> Vec<&ContractReference>
 /// The fee schedule (techspec `FP`: `R(CNTRL) x FER x NT x Y` per `FEB`),
 /// with `NT` the guaranteed notional after coverage (SI-010).
 ///
-/// The schedule unrolls from `FEANX` per `FECL` to maturity; `Y` is the day
+/// The schedule unrolls from `FEANX` (else `PRD + FECL`, techspec CEG `FP`
+/// row, SI-037) per `FECL` to maturity; `Y` is the day
 /// count fraction from the previous schedule point (the anchor accrues
 /// zero), and the notional is re-aggregated from the covered children at
 /// every fee date. `FEB = A` pays the absolute `FER`; `FEB = N` (default)
 /// pays `FER x NT x Y`.
-fn fee_schedule(
+pub(crate) fn fee_schedule(
     terms: &ContractTerms,
     covered: &[&ContractReference],
     maturity: NaiveDateTime,
@@ -278,16 +269,22 @@ fn fee_schedule(
         Some(rate) => rate,
         None => return Ok(Vec::new()),
     };
-    let (anchor, cycle) = match (
-        terms.cycle_anchor_date_of_fee.map(normalize_timestamp),
-        terms.cycle_of_fee.as_ref(),
-    ) {
-        (Some(anchor), Some(cycle)) => (anchor, cycle),
-        _ => return Ok(Vec::new()),
-    };
     let eomc = terms
         .end_of_month_convention
         .unwrap_or(EndOfMonthConvention::Sd);
+    let cycle = terms.cycle_of_fee.as_ref();
+    let anchor = match terms.purchase_date.map(normalize_timestamp) {
+        Some(purchase) => anchor_or_default(
+            terms.cycle_anchor_date_of_fee.map(normalize_timestamp),
+            cycle,
+            purchase,
+            eomc,
+        )?,
+        None => terms.cycle_anchor_date_of_fee.map(normalize_timestamp),
+    };
+    let (Some(anchor), Some(cycle)) = (anchor, cycle) else {
+        return Ok(Vec::new());
+    };
     let bdc = terms
         .business_day_convention
         .unwrap_or(BusinessDayConvention::Nos);
@@ -298,7 +295,9 @@ fn fee_schedule(
     let basis = terms.fee_basis;
 
     let mut schedule = Vec::new();
-    let mut previous = anchor;
+    // An anchor past maturity leaves the single element `MD` (SI-038),
+    // which accrues nothing.
+    let mut previous = anchor.min(maturity);
     for (calc, emit) in stub_series(anchor, cycle, maturity, eomc, bdc, cal)? {
         let notional = (ck(coverage) * exposure(terms, covered, emit, risk)?).get()?;
         let year_fraction = day_count_fraction(previous, calc, dcc)?;
@@ -441,6 +440,62 @@ mod tests {
         assert_eq!(md.payoff, Decimal::ZERO);
         assert_eq!(md.state.contract_status, ContractStatus::Matured);
         assert_eq!(events.len(), 6);
+    }
+
+    #[test]
+    fn fee_anchor_defaults_to_purchase_plus_cycle() {
+        // Techspec CEG `FP` row: `s = PRD + FECL` when `FEANX` is unset
+        // (SI-037); without `PRD` there is no default and no fee.
+        let fee_times = |terms: &ContractTerms| -> Vec<NaiveDateTime> {
+            CegEngine
+                .evaluate(terms, &risk_with(&[]))
+                .expect("events")
+                .iter()
+                .filter(|e| e.event_type == EventType::FeePayment)
+                .map(|e| e.time)
+                .collect()
+        };
+        let mut purchased = golden();
+        purchased.cycle_anchor_date_of_fee = None;
+        purchased.purchase_date = Some(t("2025-01-01T00:00:00"));
+        purchased.price_at_purchase_date = Some(dec!(1000));
+        assert_eq!(
+            fee_times(&purchased),
+            [
+                t("2025-04-01T00:00:00"),
+                t("2025-07-01T00:00:00"),
+                t("2025-10-01T00:00:00"),
+                t("2026-01-01T00:00:00"),
+            ]
+        );
+        let mut explicit = purchased.clone();
+        explicit.cycle_anchor_date_of_fee = Some(t("2025-04-01T00:00:00"));
+        assert_eq!(
+            CegEngine
+                .evaluate(&purchased, &risk_with(&[]))
+                .expect("events"),
+            CegEngine
+                .evaluate(&explicit, &risk_with(&[]))
+                .expect("events")
+        );
+        purchased.purchase_date = None;
+        assert!(fee_times(&purchased).is_empty());
+    }
+
+    #[test]
+    fn fee_anchor_past_maturity_pays_nothing_after_it() {
+        // `S(FEANX, FECL, MD)` with `FEANX > MD` is the single element `MD`
+        // (SI-038), a zero-length fee period.
+        let mut late = golden();
+        late.cycle_anchor_date_of_fee = Some(t("2026-06-01T00:00:00"));
+        let fees: Vec<(NaiveDateTime, Decimal)> = CegEngine
+            .evaluate(&late, &risk_with(&[]))
+            .expect("events")
+            .iter()
+            .filter(|e| e.event_type == EventType::FeePayment)
+            .map(|e| (e.time, e.payoff))
+            .collect();
+        assert_eq!(fees, [(t("2026-01-01T00:00:00"), Decimal::ZERO)]);
     }
 
     #[test]

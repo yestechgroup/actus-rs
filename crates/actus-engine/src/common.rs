@@ -70,6 +70,26 @@ pub fn roll(
     cycle_step(anchor, index, cycle, eomc)
 }
 
+/// The start `s` of a cyclic schedule row (SI-037): the anchor when set,
+/// else the first roll `base + cycle` (`IED + XXCL` in the fixed-income
+/// rows of the techspec, `PRD + FECL` in the CEG `FP` row), and `None`
+/// when neither the anchor nor the cycle is set.
+///
+/// # Errors
+/// As [`roll`].
+pub(crate) fn anchor_or_default(
+    anchor: Option<NaiveDateTime>,
+    cycle: Option<&Cycle>,
+    base: NaiveDateTime,
+    eomc: EndOfMonthConvention,
+) -> Result<Option<NaiveDateTime>, EngineError> {
+    match (anchor, cycle) {
+        (Some(anchor), _) => Ok(Some(anchor)),
+        (None, Some(cycle)) => roll(base, 1, cycle, eomc).map(Some),
+        (None, None) => Ok(None),
+    }
+}
+
 /// Unrolls one cyclic series into (calculation time, emission time) pairs
 /// where the schedule end always belongs to the schedule.
 ///
@@ -265,14 +285,15 @@ pub fn initial_base_amount(
 /// The `PR` payoff and state transition shared by NAM and ANN (techspec
 /// NAM functions table, PR row: `pof/stf PR NAM`).
 ///
-/// The payoff is `Nsc x (Prnxt - Ipac(t+))` after the period accrual has
+/// The net redemption is `Prnxt - Ipac(t+)` after the period accrual has
 /// been added to `Ipac` by the caller, capped at the remaining notional
 /// magnitude: ann13 redeems only the outstanding principal once the fixed
 /// annuity exceeds it and pays zero redemptions afterwards, while every NAM
 /// fixture is unaffected because their net redemptions never exceed the
 /// notional (nam17's negative redemptions pass the cap unchanged). The
-/// notional reduces by the payoff and the `NT`/`NTIED` base semantics
-/// re-fixes the calculation base to the reduced notional. `Prnxt` is never
+/// notional reduces by the unscaled net redemption (techspec NAM `STF_PR`)
+/// and the payoff is `Nsc` times it (`POF_PR_NAM`, SI-016); the `NT`/`NTIED`
+/// base semantics re-fixes the calculation base to the reduced notional. `Prnxt` is never
 /// recalculated here (nam17 pays negative redemptions while the notional
 /// grows).
 ///
@@ -282,19 +303,17 @@ pub fn apply_principal_redemption(
     state: &mut ContractState,
     base_tracks_notional: bool,
 ) -> Result<Decimal, EngineError> {
-    let payoff = (state.notional_scaling_multiplier
-        * (ck(state.next_principal_redemption_payment) - state.accrued_interest))
-        .get()?;
-    let payoff = if payoff.abs() > state.notional_principal.abs() {
+    let net = (ck(state.next_principal_redemption_payment) - state.accrued_interest).get()?;
+    let net = if net.abs() > state.notional_principal.abs() {
         state.notional_principal
     } else {
-        payoff
+        net
     };
-    state.notional_principal = (ck(state.notional_principal) - payoff).get()?;
+    state.notional_principal = (ck(state.notional_principal) - net).get()?;
     if base_tracks_notional {
         state.interest_calculation_base_amount = state.notional_principal;
     }
-    Ok(payoff)
+    (ck(net) * state.notional_scaling_multiplier).get()
 }
 
 /// The variable rate reset transition `STF_RR` (techspec PAM functions
@@ -375,7 +394,7 @@ pub(crate) fn open_schedule_end(
 
 /// The anchor followed by every cycle roll strictly before `end`, without
 /// stub correction and without business day shifting (the CLM, UMP and STK
-/// series idiom).
+/// series idiom). An anchor after `end` yields no element (SI-038).
 ///
 /// # Errors
 /// [`EngineError::InvalidSchedule`] past [`MAX_SCHEDULE_ROLLS`] elements,
@@ -386,6 +405,9 @@ pub(crate) fn rolls_before(
     eomc: EndOfMonthConvention,
     end: NaiveDateTime,
 ) -> Result<Vec<NaiveDateTime>, EngineError> {
+    if anchor > end {
+        return Ok(Vec::new());
+    }
     let mut rolls = vec![anchor];
     let mut index: u64 = 0;
     loop {

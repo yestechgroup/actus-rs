@@ -1,6 +1,7 @@
 //! Schedule generation primitives (ACTUS techspec sections "Schedule",
 //! "End Of Month Shift Convention", "Business Day Shift Convention" and
-//! "Business Day Calendar").
+//! "Business Day Calendar"). An anchor at or past the schedule end yields
+//! the end alone (SI-038).
 
 use chrono::{Datelike, Duration, Months, NaiveDate, NaiveDateTime, Weekday};
 
@@ -254,7 +255,7 @@ pub fn cycle_step(
 /// by one step).
 ///
 /// Month and year cycles subtract whole months while keeping the anchor's
-/// day of month (clamped to shorter months, mirroring [`add_cycle`]); day
+/// day of month (clamped to shorter months, mirroring `add_cycle`); day
 /// and week cycles subtract the corresponding number of days. With the End
 /// Of Month Shift Convention active for the anchor the result snaps to the
 /// previous month end, so an EOM schedule rolls `Jan 31 -> Feb 28 -> Jan 31`
@@ -316,11 +317,14 @@ pub fn cycle_back(
 ///    i.e. t_1..t_(n-1) per the techspec; the final schedule element
 ///    (`termination`) is not shifted.
 ///
-/// Degenerate input `termination <= anchor` yields `[anchor]`.
+/// Degenerate input `termination <= anchor` yields `[termination]`: the
+/// techspec defines `S(s, c, T)` for `s < T` only, with `T` the last element
+/// of every schedule, so an anchor at or past the end contributes no element
+/// after `T` (SI-038).
 ///
 /// # Errors
 /// [`EngineError::InvalidSchedule`] when the cycle rolls more than
-/// [`MAX_SCHEDULE_ROLLS`] times before `termination` (for example a daily
+/// `MAX_SCHEDULE_ROLLS` times before `termination` (for example a daily
 /// cycle over millennia), when a roll leaves the representable calendar, or
 /// when an overshooting cycle has an undefined stub indicator.
 pub fn generate_schedule(
@@ -332,7 +336,7 @@ pub fn generate_schedule(
     cal: Calendar,
 ) -> Result<Vec<NaiveDateTime>, EngineError> {
     if termination <= anchor {
-        return Ok(vec![anchor]);
+        return Ok(vec![termination]);
     }
     let snap_to_month_end = snaps_to_month_end(anchor, cycle, eomc);
     let mut rolled = vec![anchor];
@@ -462,6 +466,14 @@ pub fn array_series(
             Some(next) => cycle_back(*next, cycle, eomc)?,
             None => end,
         };
+        if termination <= *anchor {
+            // A segment shorter than its cycle is its anchor alone; an
+            // anchor past the schedule end contributes nothing (SI-038).
+            if *anchor <= end {
+                unshifted.push(*anchor);
+            }
+            continue;
+        }
         unshifted.extend(generate_schedule(
             *anchor,
             cycle,
@@ -973,7 +985,7 @@ mod tests {
     }
 
     #[test]
-    fn degenerate_termination_yields_anchor_only() {
+    fn degenerate_termination_yields_the_termination_only() {
         let equal = generate_schedule(
             t("2013-01-01T00:00:00"),
             &cycle(1, CyclePeriod::Month, 0),
@@ -994,7 +1006,7 @@ mod tests {
             Calendar::Nc,
         )
         .unwrap();
-        assert_eq!(inverted, d(&["2013-01-01T00:00:00"]));
+        assert_eq!(inverted, d(&["2012-01-01T00:00:00"]));
     }
 
     #[test]

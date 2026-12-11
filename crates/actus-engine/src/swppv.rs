@@ -1,40 +1,26 @@
 //! SWPPV: Plain Vanilla Interest Rate Swap (paper §7.12, sections 4
 //! "Contract Composition" and 6 "Child Contract Observer").
 //!
-//! A plain vanilla swap exchanges fixed against floating interest on a
-//! common notional over a common schedule. Two construction modes are
-//! supported:
+//! A plain vanilla swap exchanges fixed against floating interest on a common
+//! notional over a common schedule. Two construction modes:
 //!
-//! - **Composed mode** (`contractStructure` set, paper §4): the legs are the
-//!   `CTST^FirstLeg_Contract` (fixed) and `CTST^SecondLeg_Contract`
-//!   (floating) references, evaluated through the child contract observer
-//!   `U_ev` — each leg's event stream is produced by the leg's own contract
-//!   engine with the parent's contract role propagated into the child
-//!   evaluation (techspec Example 14), mirroring the SWAPS composition
-//!   machinery.
-//! - **Degenerate mode** (no `contractStructure`): a built-in two-leg
-//!   construction directly from the parent terms. Both legs are synthetic
-//!   PAM contracts on the parent's `IED`/`MD`/`NT`/`IPANX`/`IPCL` schedule;
-//!   the fixed leg carries `IPNR`, the floating leg resets per the parent
-//!   rate-reset schedule (`RRANX`/`RRCL`) — or, when the parent sets
-//!   `RRMO` without a reset schedule, once per interest period — observed
-//!   through `obs(rf, RRMO, t)` scaled by `RRMLT`/`RRSP`.
+//! - **Composed mode** (`contractStructure` set): the fixed `FIL` and floating
+//!   `SEL` legs run through their own engines under the roles the parent role
+//!   assigns, as in SWAPS, and congruent leg events always merge into one net
+//!   event (net settlement). The net `IP` is
+//!   `R(CNTRL) x NT x (IPNR_fixed - IPNR_float) x Y`, and congruent `IED`/`MD`
+//!   legs net to zero for equal notionals.
+//! - **Degenerate mode** (no `contractStructure`): the swap's own state
+//!   machine on the parent terms, emitting `IPFX`/`IPFL` under
+//!   `deliverySettlement = D` and one net `IP` otherwise.
 //!
-//! **Net settlement** (paper §7.12 "IP Payoff: Net settlement of fixed vs
-//! floating accrued interest"): unlike SWAPS in cash-settlement mode, SWPPV
-//! always merges congruent events — leg events sharing time and event type
-//! collapse into one net event summing the payoffs and notionals. Because a
-//! plain vanilla swap exchanges no principal, congruent `IED`/`MD` legs net
-//! to zero for equal leg notionals (the no-principal-exchange invariant the
-//! tests assert); the net `IP` payoff is
-//! `R(CNTRL) x NT x (IPNR_fixed - IPNR_float) x Y` per period.
+//! Parent role (dictionary Table 1): `RFL`/`RF` (and an unset role) carry
+//! `+1`, `PFL`/`PF` carry `-1`. The swap holds no accrued state of its own in
+//! composed mode; merged events report the parent's interest states.
 //!
-//! Parent role (dictionary Table 1): `RFL` (receive first/fixed leg, and an
-//! unset role) carries `+1` and evaluates the first leg as `RPA` / second
-//! leg as `RPL`; `PFL` (pay first leg) carries `-1` and flips the
-//! assignment. Merged post-event states report the parent's own
-//! interest-bearing states (the parent swap carries no accrued state of its
-//! own, mirroring the SWAPS single-settlement behaviour).
+//! Spec readings (docs/spec-interpretations.md): the degenerate mode, `TD` and
+//! the `IPFX`/`IPFL` extensions SI-005, SI-009; the composed mode and leg
+//! roles SI-036; role sign SI-003; default anchors SI-037.
 
 use rust_decimal::Decimal;
 
@@ -48,7 +34,7 @@ use actus_model::{
 
 use crate::ann::AnnEngine;
 use crate::clm::ClmEngine;
-use crate::common::stub_series;
+use crate::common::{anchor_or_default, stub_series};
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::engine::{ContractEngine, EngineRegistry};
 use crate::event::{sort_events, ContractEvent};
@@ -217,14 +203,15 @@ impl Kind {
 /// leg accruals. Every event first accrues `Y x IPNR x NT` on the fixed
 /// leg and `Y x Ipnr x NT` on the floating leg.
 ///
-/// - Interest dates `S(IPANX, IPCL, MD)` (the maturity included): under
+/// - Interest dates `S(IPANX, IPCL, MD)` (the maturity included; `IPANX`
+///   defaults to `IED + IPCL`, SI-037): under
 ///   `deliverySettlement = D` they emit `IPFX` paying `sgn x` the fixed
 ///   accrual, then `IPFL` paying `-sgn x` the floating accrual; otherwise
 ///   one net `IP` paying `sgn x (fixed - floating)`.
-/// - `RR` on `S(RRANX, RRCL, MD)` without the maturity (the anchor alone
-///   without a cycle): `Ipnr = RRMLT x O(RRMO, t) + RRSP`. Without a reset
-///   schedule and with `RRMO` set, the rate resets on every interest date
-///   from `IED`.
+/// - `RR` on `S(RRANX, RRCL, MD)` without the maturity (`RRANX` defaults
+///   to `IED + RRCL`, SI-037; the anchor alone without a cycle):
+///   `Ipnr = RRMLT x O(RRMO, t) + RRSP`. Without a reset anchor or cycle
+///   and with `RRMO` set, the rate resets on every interest date from `IED`.
 /// - `MD` pays nothing and zeroes the notional; the rate is kept.
 /// - `PRD` pays `-sgn x PPRD`; events before it are not reported.
 /// - `TD` pays the unsigned `PTD`, ends the contract and zeroes the
@@ -272,22 +259,24 @@ fn evaluate_native(
         .unwrap_or(fixed_rate);
 
     let mut slots: Vec<(NaiveDateTime, Kind)> = vec![(ied, Kind::InitialExchange)];
+    let ip_cycle = terms.cycle_of_interest_payment.as_ref();
     let interest_dates: Vec<NaiveDateTime> = match (
-        terms
-            .cycle_anchor_date_of_interest_payment
-            .map(normalize_timestamp),
-        terms.cycle_of_interest_payment.as_ref(),
+        anchor_or_default(
+            terms
+                .cycle_anchor_date_of_interest_payment
+                .map(normalize_timestamp),
+            ip_cycle,
+            ied,
+            eomc,
+        )?,
+        ip_cycle,
     ) {
         (Some(anchor), Some(cycle)) => stub_series(anchor, cycle, maturity, eomc, bdc, cal)?
             .into_iter()
             .map(|(calc, _)| calc)
             .collect(),
         (Some(anchor), None) => vec![anchor, maturity],
-        (None, Some(cycle)) => stub_series(ied, cycle, maturity, eomc, bdc, cal)?
-            .into_iter()
-            .map(|(calc, _)| calc)
-            .collect(),
-        (None, None) => vec![maturity],
+        (None, _) => vec![maturity],
     };
     let mut interest_dates: Vec<NaiveDateTime> = interest_dates
         .into_iter()
@@ -302,11 +291,17 @@ fn evaluate_native(
             slots.push((*t, Kind::NetInterest));
         }
     }
+    let rr_cycle = terms.cycle_of_rate_reset.as_ref();
     let reset_dates: Vec<NaiveDateTime> = match (
-        terms
-            .cycle_anchor_date_of_rate_reset
-            .map(normalize_timestamp),
-        terms.cycle_of_rate_reset.as_ref(),
+        anchor_or_default(
+            terms
+                .cycle_anchor_date_of_rate_reset
+                .map(normalize_timestamp),
+            rr_cycle,
+            ied,
+            eomc,
+        )?,
+        rr_cycle,
     ) {
         (Some(anchor), Some(cycle)) => stub_series(anchor, cycle, maturity, eomc, bdc, cal)?
             .into_iter()
@@ -685,6 +680,39 @@ mod tests {
         assert_eq!(
             ips,
             vec![dec!(25000), dec!(25000), dec!(25000), dec!(25000)]
+        );
+    }
+
+    /// Techspec SWPPV `IP` and `RR` rows: `s = IED + IPCL` and
+    /// `s = IED + RRCL` when the anchors are unset (SI-037); the reset
+    /// cycle is honoured, not replaced by the interest dates.
+    #[test]
+    fn degenerate_anchors_default_to_ied_plus_cycle() {
+        let mut swap = golden();
+        swap.cycle_anchor_date_of_interest_payment = None;
+        swap.cycle_of_rate_reset = Some("P6ML1".parse().expect("cycle"));
+        let risk = flat_float_risk().with_rate("USD-SOFR", t("2025-06-01T00:00:00"), dec!(0.035));
+        let events = SwppvEngine.evaluate(&swap, &risk).expect("events");
+        let of_type = |event_type: EventType| -> Vec<(NaiveDateTime, Decimal)> {
+            events
+                .iter()
+                .filter(|e| e.event_type == event_type)
+                .map(|e| (e.time, e.payoff))
+                .collect()
+        };
+        assert_eq!(
+            of_type(EventType::RateResetVariable),
+            [(t("2025-07-01T00:00:00"), Decimal::ZERO)]
+        );
+        // Fixed 3 % against 2.5 %, then against 3.5 % from the July reset.
+        assert_eq!(
+            of_type(EventType::InterestPayment),
+            [
+                (t("2025-04-01T00:00:00"), dec!(12500)),
+                (t("2025-07-01T00:00:00"), dec!(12500)),
+                (t("2025-10-01T00:00:00"), dec!(-12500)),
+                (t("2026-01-01T00:00:00"), dec!(-12500)),
+            ]
         );
     }
 

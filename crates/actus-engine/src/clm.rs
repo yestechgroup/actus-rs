@@ -1,43 +1,26 @@
 //! CLM: Call Money (ACTUS techspec section 7.6 "CLM: Call Money"; the full
 //! LaTeX techspec section "CLM: Call Money").
 //!
-//! A call money deposit rolls like a PAM contract but capitalizes interest
-//! at every interest cycle point: the `IPCI` series unrolls from
-//! `IPANX ?? IED` while the rolled date stays strictly before the terminal
-//! date, and a single `IP` event at the terminal date pays the residual
-//! accrual before `MD` repays the capitalized notional. The terminal date
-//! per the states table is `MD` when set; otherwise the contract is callable:
-//! one observed `XD` (exercise notice, supplied through
+//! A call money deposit rolls like a PAM contract but capitalizes interest at
+//! every interest cycle point: the `IPCI` series unrolls from `IPANX ?? IED`
+//! while the rolled date stays strictly before the terminal date, and a single
+//! `IP` event at the terminal date pays the residual accrual before `MD` repays
+//! the capitalized notional. The terminal date is `MD` when set; otherwise the
+//! contract is callable: one observed `XD` (exercise notice, supplied through
 //! [`RiskFactorProvider::observed_events`]) ends the rolling schedule and
-//! settlement happens `XDN` later (`STD`), with the final accrual frozen at
-//! the notice date.
+//! settlement happens `XDN` later (`STD`), with the final accrual frozen at the
+//! notice date.
 //!
-//! Conventions implemented here, resolved against the official testbed
-//! (vendor/actus/tests/actus-tests-clm.json):
+//! Invariants:
 //!
-//! - Events at or before the status date are not observed, including events
-//!   at exactly `t0` (testbed clm01 drops the `IED`/`IPCI` at
-//!   `IED == t0`, clm04 the `IPCI` at `t0`); a progressed contract starts
-//!   from the raw terms states (`sgn x NT`, `IPNR`, `IPAC`) without
-//!   progression accrual, so dropped schedule points leave no trace
-//!   (clm03, clm04).
-//! - The `RR` series mirrors PAM (unroll from `RRANX ?? IED`, long last stub
-//!   with the terminal element removed); with a reset anchor but no reset
-//!   cycle the series degenerates to the single anchor point (clm15).
-//! - `SC*` business day conventions shift first and calculate on the shifted
-//!   date, while the rate observation reads the market object at the
-//!   unshifted roll date (clm10: reset calculated Friday 2015-08-14 from the
-//!   Sunday roll 2015-08-16, observed value of 2015-08-16).
-//! - The terminal `IP`/`MD` pair calculates on the business-day-adjusted
-//!   maturity but emits at the raw maturity date (clm10: accrual ends Friday
-//!   2015-09-18, events dated Sunday 2015-09-20).
-//! - At a call settlement the reference emits, in order, `XD` (payoff 0), the
-//!   final `IP` and `STD` (principal repayment) at the settlement date. When
-//!   notice and settlement share the date the `XD` post-state carries the
-//!   frozen accrual in `IPAC` (clm13, clm14); when settlement lies `XDN`
-//!   later, the `XD` post-state reports `IPAC = 0` while the `IP` payoff
-//!   still carries the full frozen accrual plus the pre-notice `IPAC`
-//!   (clm07, clm08). No interest accrues across the notice window.
+//! - events at or before the status date, `t0` itself included, are not
+//!   observed, and a progressed contract starts from the raw terms states;
+//! - no interest accrues across the notice window;
+//! - at a call the stream ends `XD`, `IP`, `STD`.
+//!
+//! Spec readings (docs/spec-interpretations.md): the window, resets and the
+//! call settlement SI-034; business day shifts SI-023; observed `AD` SI-012;
+//! carried `IPAC` SI-004; rate caps SI-011.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;

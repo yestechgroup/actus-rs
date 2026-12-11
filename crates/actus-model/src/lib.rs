@@ -11,6 +11,10 @@
 //!   objects (camelCase keys, decimal/date/cycle coercion).
 //! - [`builders`] — applicability-enforcing typed builders
 //!   (`PamBuilder`, `LamBuilder`, `NamBuilder`, `AnnBuilder`).
+//! - [`interpreted`] — the applicability tables the engines read for the
+//!   types whose dictionary matrix is empty (`CDSWP`, `MAR`; preview
+//!   readings, docs/spec-interpretations.md SI-033), and the dictionary
+//!   tables for every other type.
 //! - [`metadata`] — serde-serializable metadata views (contract type
 //!   taxonomy, applicability tables, labelled attribute dictionary) for
 //!   UI clients.
@@ -30,6 +34,7 @@ pub mod cycle;
 pub mod enums;
 pub mod error;
 pub mod generated;
+pub mod interpreted;
 pub mod metadata;
 pub mod serde_helpers;
 pub mod source;
@@ -38,9 +43,10 @@ pub mod terms;
 pub use builders::{AnnBuilder, LamBuilder, NamBuilder, PamBuilder};
 pub use cycle::{Cycle, CyclePeriod, CycleStub};
 pub use enums::{
-    BusinessDayConvention, Calendar, ContractPerformance, ContractReferenceRole,
-    ContractReferenceType, ContractRole, CreditEventType, DayCountConvention, DeliverySettlement,
-    EndOfMonthConvention, GuaranteedExposure, InterestCalculationBase, ScalingEffect,
+    BoundaryDirection, BoundaryEffect, BoundaryLeg, BusinessDayConvention, Calendar,
+    ContractPerformance, ContractReferenceRole, ContractReferenceType, ContractRole,
+    CreditEventType, DayCountConvention, DeliverySettlement, EndOfMonthConvention,
+    GuaranteedExposure, InterestCalculationBase, ScalingEffect,
 };
 pub use error::ModelError;
 pub use generated::applicability::{self, Applicability};

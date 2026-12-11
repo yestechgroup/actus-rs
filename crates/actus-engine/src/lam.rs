@@ -8,53 +8,23 @@
 //! series, the `IP` interest series (with the `IPCI` capitalization series
 //! while `IPCED` is in the future), the optional `IPCB` base re-fixing
 //! series (`IPCB = NTL` only), the `RR`/`RRF` rate reset series, the `SC`
-//! scaling series, the purchase/termination pair `PRD`/`TD` and `MD`.
+//! scaling series, the `FP` fee series, the purchase/termination pair
+//! `PRD`/`TD` and `MD`.
 //!
-//! Conventions implemented here, resolved against the official testbed:
+//! Invariants:
 //!
-//! - Maturity inference (techspec LAM states table, `Md`): when the `MD`
-//!   attribute is absent, maturity is the `ceil(NT / PRNXT)`-th element of
-//!   the redemption schedule, i.e. the date the notional is fully redeemed
-//!   (lam01, lam05); conversely a missing `PRNXT` defaults to `NT` divided
-//!   by the number of redemption schedule elements including the maturity
-//!   element (lam27, lam29 to lam31). The techspec's year-fraction count
-//!   formula diverges from the reference implementation here; the fixtures
-//!   follow the schedule element count.
-//! - The `IPCB` base semantics: `NT` and `NTIED` re-fix the base amount to
-//!   the current notional at every `PR` (and `IED`/`IPCI` for `NT`); `NTL`
-//!   keeps the terms `IPCBA` value and re-fixes it to the notional only at
-//!   the `IPCB` schedule points (lam16, lam17). The techspec `PR` row
-//!   re-fixes only for `NT`, which contradicts the reference behaviour
-//!   observed in lam18 (`NTIED` tracking the notional).
-//! - Every state transition accrues `Y x IPNR x IPCB` into `IPAC` first
-//!   (the techspec `PR` row omits the accrual line, but the reference
-//!   carries it: the `PR` post-state in lam01 holds the period accrual that
-//!   the same-timestamp `IP` then pays, dictionary sequence `PR` before
-//!   `IP`). The redemption amount cannot exceed the remaining notional: the
-//!   next redemption payment is capped at `|NT|` after each `PR` (lam25 pays
-//!   a zero redemption once the notional is fully redeemed, while lam26
-//!   keeps paying the unscaled `PRNXT` with a scaled payoff while notional
-//!   remains).
-//! - `PRD` suppresses emission of the same-timestamp events that precede it
-//!   in the dictionary sequence while they still mutate the state (lam02:
-//!   the `PR`/`IP` at the purchase date applied, `NT` post-purchase reflects
-//!   the redemption, only `PRD` is reported), and keeps the accrued interest
-//!   in `IPAC` after paying it into the price (lam18, lam21).
-//! - `SC` re-fixes the scaling multipliers to `index(t) / SCCDD` per the
-//!   scaling effect direction (lam25, lam26). The techspec `SC` row spells
-//!   the update `(obs - SCIED) / SCIED`, which with the reference
-//!   initialisation `Nsc(t0) = Isc(t0) = 1` is the same ratio relative to
-//!   the deal-date index; the fixtures implement the ratio form.
-//! - Rate resets follow the PAM machinery: the first redemption-cycle rate
-//!   point after the status date becomes a fixed reset `RRF` applying
-//!   `RRNXT` (lam14, the first testbed exercise of that path), the remaining
-//!   points observe the market object with multiplier and spread. Schedule
-//!   elements at maturity belong to `MD` and are not emitted separately
-//!   (`PR`, `RR`, `SC`, `IPCB`).
-//! - Events emitted before the initial exchange date mutate the state but
-//!   are not reported (the ann09 reading; a preceding business day shift can
-//!   place the emission of an anchor-date schedule element before the
-//!   initial exchange while the calculation stays on the schedule date).
+//! - `PRNXT` is constant and a redemption never exceeds the remaining
+//!   notional, so `NT` never changes sign;
+//! - every transition, `PR` included, accrues `Y x IPNR x IPCB` into `IPAC`
+//!   before it applies;
+//! - schedule elements calculated at the maturity belong to `MD`.
+//!
+//! Spec readings (docs/spec-interpretations.md): maturity inference and the
+//! `PRNXT` default SI-026; the `PR` row and its cap SI-027; the interest
+//! calculation base SI-020; schedules SI-017, SI-022, SI-023; same-timestamp
+//! order SI-024; reporting windows SI-025; `PRD`/`TD` SI-001; observed events
+//! SI-012 to SI-015; scaling SI-016; progressed contracts SI-018;
+//! fees SI-021; default anchors SI-037.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
@@ -93,6 +63,8 @@ impl ContractEngine for LamEngine {
         terms: &ContractTerms,
         risk: &dyn RiskFactorProvider,
     ) -> Result<Vec<ContractEvent>, EngineError> {
+        let resolved = fixed_income::with_default_anchors(terms)?;
+        let terms = resolved.as_ref();
         let ctx = Context::new(terms)?;
         fixed_income::evaluate_schedule(
             ctx.ied,
@@ -100,6 +72,7 @@ impl ContractEngine for LamEngine {
             amortizer::schedule(&ctx.conventions(), ctx.ied, terms)?,
             risk,
             terms,
+            fixed_income::Fees::new(&ctx.conventions(), ctx.ied, ctx.sgn, terms)?,
             || progressed_initial(&ctx, terms),
             || initial_state(&ctx, terms),
             |state, slot| ctx.apply(state, slot, terms, risk),
@@ -305,6 +278,7 @@ impl Context {
                     .ok_or(EngineError::MissingAttribute("nextResetRate"))?;
                 Decimal::ZERO
             }
+            Kind::FeePayment => fixed_income::apply_fee_payment(state, accrual, self.sgn, terms)?,
             Kind::ScalingIndexFixing => {
                 fixed_income::apply_scaling_index_fixing(state, accrual, slot.calc, terms, risk)?
             }

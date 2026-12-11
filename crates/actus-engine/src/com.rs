@@ -4,7 +4,7 @@
 //! A physical or synthetic commodity holding: the paper defines it as
 //! "similar to STK", i.e. the equity position engine minus the dividend
 //! schedule. The evaluation therefore shares the STK implementation
-//! ([`crate::stk::evaluate_position`]) with [`Dividends::None`]:
+//! (`stk::evaluate_position`) with `Dividends::None`:
 //!
 //! - Entry: the purchase cash flow `-sgn x QT x PPRD` settles at
 //!   `purchaseDate`, or at `initialExchangeDate` when set and coinciding;
@@ -15,7 +15,7 @@
 //!   defaults to 1 (SI-007).
 //! - Sale: the terminal `TD` at `terminationDate` sells at
 //!   `sgn x QT x PTD` per unit, zeroing the notional state and reporting
-//!   [`ContractStatus::Terminated`]. The per-unit sale price resolves as
+//!   [`ContractStatus::Terminated`](crate::state::ContractStatus::Terminated). The per-unit sale price resolves as
 //!   the market observation of `marketObjectCode` at `TD` (per-unit price
 //!   convention, `rate` view then `index` view of the provider), then the
 //!   terms `priceAtTerminationDate`, then `marketValueObserved`.
@@ -24,7 +24,7 @@
 //!   attribute (`UT`, e.g. barrels) is descriptive and carries no
 //!   arithmetic role.
 //! - Without a termination date the stream ends after the entry with status
-//!   [`ContractStatus::Active`] (an open holding has no terminal event).
+//!   [`ContractStatus::Active`](crate::state::ContractStatus::Active) (an open holding has no terminal event).
 //! - Events at or before the status date `t0` are not observed.
 
 use actus_model::{ContractTerms, ContractType};

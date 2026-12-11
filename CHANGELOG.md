@@ -2,18 +2,35 @@
 
 All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
-will follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it
-publishes its first release. Until then everything is under `Unreleased`.
+follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (0.x:
+minor versions may break the API).
 
 ## [Unreleased]
 
-Everything since the crates were imported from `onboarding-os`.
+## [0.3.0] - 2026-12-11
+
+Milestone v0.3, Spec completeness (#10). The first tagged release: everything
+since the crates were imported from `onboarding-os`. Highlights:
+
+- Engines for all 21 ACTUS dictionary v1.4 contract types. BCS, CDSWP and
+  MAR are preview readings (no techspec section or testbed; SI-030 to
+  SI-033).
+- 276/277 official testbed cases pass; the one failure (CEG guarantee14) is
+  a documented testbed defect.
+- The loan family covers observed events, prepayment and penalties,
+  scaling, fees, rate reset caps and floors, contract performance,
+  progressed contracts and the techspec's default cycle anchors, each
+  differentially tested against the independent oracle in its own pinned
+  corpus slice.
+- Every spec reading is recorded in `docs/spec-interpretations.md`
+  (SI-001 to SI-038); module docs are short and link to it.
 
 ### Added
 
 - Engines for 18 of the 21 ACTUS dictionary v1.4 contract types: PAM, LAM,
   LAX, NAM, ANN, CLM, UMP, CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS,
-  FUTUR, CEG and CEC. BCS, CDSWP and MAR have no engine yet.
+  FUTUR, CEG and CEC. BCS, CDSWP and MAR followed as preview engines (see
+  the end of this list).
 - `actus-wasm`: wasm-bindgen bindings for validation, evaluation and
   applicability metadata, tested natively and in a real wasm runtime.
 - `actus-web`: the ACTUS Explorer web visualizer (issue #1), with client unit
@@ -33,7 +50,7 @@ Everything since the crates were imported from `onboarding-os`.
   - `fuzz/`: cargo-fuzz targets `json_raw` and `terms_structured`, with a
     nightly CI job.
   - `crates/actus-testgen`: a structure-aware generator of extreme but
-    well-formed terms for all 18 engine types, with seed contracts in
+    well-formed terms for all 21 engine types, with seed contracts in
     `seeds/*.json`.
   - A stable "never panic, bounded time" property test
     (`tests/never_panics.rs`).
@@ -92,6 +109,55 @@ Everything since the crates were imported from `onboarding-os`.
     default.
   - A contract whose terms are already `DF` reports no events (#4).
 - `ContractPerformance` implements `Default` (`PF`).
+- Differential feature slices (#10). The oracle models `SC` scaling,
+  observed `PP` with `PY` penalties, `PRD`/`TD`, progressed contracts
+  (`IED` < `SD`), the `AA`, `30E360ISDA` and `28E336` day counts and the
+  `NTIED`/`NTL` interest calculation bases. `corpus::generate_feature`
+  draws one 384-case slice per feature (PAM, LAM, NAM and ANN; LAM, NAM and
+  ANN for the base), each gated against the engine under its own pinned
+  hash (`tests/differential_features.rs`), also comparing `NSC`, `ISC` and
+  `IPCB`. The 2048-case corpus and its hash are unchanged. A seventh slice
+  gates fees (`FP`, `Feac`), also comparing `FEAC`.
+- PAM and ANN schedule the `SC` series and start their scaling multipliers
+  from `SCNT`/`SCIP`; PAM used `SCCDD`, an index level, as the multiplier.
+  NAM and ANN lower the notional by the unscaled net redemption (SI-016).
+- `30E360ISDA` counts a month-end start date as day 30 in every month, not
+  only in February (SI-019).
+- PAM, LAM, NAM, ANN and LAX charge fees (SI-021). They schedule the
+  `FP` series `S(FEANX, FECL, MD)`, accrue `Feac` in every transition on
+  `FEB = N` (`Y × Nt × FER`) or `FEB = A` (the elapsed share of `FER`),
+  pay `sgn × FER` or the accrued fee at `FP` and reset it there. A carried
+  `FEAC` starts the accrual. The shared fixed-income loop holds the
+  machinery (`fixed_income::Fees`); before, the fee terms were ignored.
+- `docs/spec-interpretations.md`: SI-016 to SI-021 (scaling, elements
+  calculated at the maturity, progressed contracts, day counts, interest
+  calculation bases, fees).
+- Preview (tier C) engines for the last three dictionary types, so every
+  one of the 21 has an engine. None has a techspec section or testbed;
+  each is a documented reading with hand-computed unit tests:
+  - BCS (SI-030): boundary monitoring events `BDM` on the underlying, a
+    `BDC` at the first crossing, and the knock-in or knock-out switch
+    between the `FIL` and `SEL` legs, whose events pass through a
+    `PRD`/`TD`/`MD` window.
+  - CDSWP (SI-031): the CEG credit-event protection (`XD`, `STD` net of the
+    accrued premium) with the fee schedule as the premium the protection
+    buyer pays (`FP`).
+  - MAR (SI-032): initial and variation margin calls (`MR`) on the observed
+    value of the covered contracts, past a minimum transfer amount, on the
+    boundary monitoring schedule; `MD` returns the collateral.
+- `ContractTerms` gains the dictionary boundary terms `boundaryValue`,
+  `boundaryDirection`, `boundaryEffect`, `boundaryLegInitiallyActive`,
+  `boundaryMonitoringAnchorDate`, `boundaryMonitoringCycle` and
+  `boundaryMonitoringEndDate`, with the enums `BoundaryDirection`,
+  `BoundaryEffect` and `BoundaryLeg` (breaking for struct literals).
+- `actus_model::interpreted::tables`: the applicability the engines read,
+  with preview tables for CDSWP and MAR, whose dictionary matrix is empty
+  (SI-033). The WASM validator and the Explorer forms use it.
+- BCS keeps the dictionary rank of `XD` in `sequence_rank_for`, like OPTNS
+  and FUTUR.
+- The Explorer, the WASM default terms and the test generator cover BCS,
+  CDSWP and MAR, with hand-written seeds in
+  `crates/actus-testgen/seeds/{bcs,cdswp,mar}.json`.
 
 ### Changed
 
@@ -128,8 +194,37 @@ Everything since the crates were imported from `onboarding-os`.
 - `ContractTerms::array_fixed_variable` is an `Option<Vec<ArrayFixVar>>`,
   as the dictionary's `Enum[]` type requires (#44). RUSTSEC-2026-0543 (chrono
   unmaintained) is ignored with a reason in `deny.toml`; see #32.
+- Every remaining `unwrap`, `expect` and `panic!` outside tests in
+  `actus-engine`, `actus-model` and `actus-wasm` carries an
+  `// INVARIANT:` comment, and `tests/invariant_comments.rs` keeps it that
+  way. `actus_web::serve` returns an error instead of panicking when the
+  built assets are missing.
+- Module docs are short (purpose, techspec section, invariants, links) and
+  carry no change history (#21). The spec readings they held moved to
+  `docs/spec-interpretations.md`: new entries SI-022 to SI-029 (schedules,
+  business day shifts, same-timestamp order, reporting windows, maturity
+  inference, the amortizer `PR` rows, the `IP` series next to `IPCI`, the
+  ANN annuity) and SI-034 to SI-036 (CLM, CEC, SWAPS), and additions to
+  SI-003, SI-006 to SI-011 and SI-017. The oracle's error bound, its scope
+  and the corpus coverage moved to `docs/differential-testing.md`, and the
+  WASM JSON shapes to the functions they describe. The NAM and SWPPV module
+  docs no longer describe superseded behaviour (an uncapped NAM redemption,
+  a synthetic two-PAM SWPPV degenerate mode).
+- `actus_engine::evaluate`, `EngineRegistry`, the `actus-wasm` JSON entry
+  points (`evaluate_json`, `evaluate_json_with_risk`, `validate_json`,
+  `applicability_json`, `evaluate_terms`) and `ContractTerms` parsing carry
+  runnable doctests on a minimal PAM.
+- `crates/actus-engine/tests/module_doc_length.rs` fails when a module doc
+  under any crate's `src/` (outside `generated/`) exceeds 40 lines.
 
 ### Fixed
+
+- Three engine defects found by the first differential run (#10):
+  intermediate `IPCI` transitions under `SC*` conventions calculated on the
+  unshifted date, which also broke the `IP`/`IPCI` deduplication; a shifted
+  `IPCI` double-counted the accrued interest; and PAM, LAM and NAM reported
+  schedule elements shifted before `IED`, which ANN already hid (SI-023,
+  SI-025).
 
 - ACTUS Explorer default terms validate and evaluate for all 18 engine
   types (#42). LAX, UMP, STK, COM, FXOUT, SWPPV, CAPFL, OPTNS, FUTUR and
@@ -228,3 +323,20 @@ Everything since the crates were imported from `onboarding-os`.
   (#40).
 - The WASM scenario silently dropped a credit event's `contractId`, so
   CEG/CEC never triggered through the JSON API (#41).
+- Unset cycle anchors now take the techspec default `IED + cycle` (SI-037).
+  PAM, LAM, NAM, ANN and LAX default `IPANX`, `PRANX`, `RRANX`, `SCANX` and
+  `IPCBANX`: a PAM with `cycleOfInterestPayment` but no anchor lost its
+  interest, and the amortizers failed with "missing required attribute:
+  cycleAnchorDateOfPrincipalRedemption". UMP and the degenerate SWPPV roll
+  from `IED + cycle` instead of `IED`, and the SWPPV honours an `RRCL`
+  without `RRANX`. CEG and CDSWP default `FEANX` to `PRD + FECL`. A
+  differential slice of 384 cases that omit anchors pins the defaults
+  against the oracle.
+- A cycle anchor at or past its schedule end (explicit, or a default
+  `IED + cycle` beyond maturity) no longer reports events after `MD`.
+  `S(s, c, T)` with `s >= T` is now the schedule end `T` alone (SI-038):
+  a PAM whose interest cycle outlasts the contract pays its interest at
+  `MD` instead of a zero `IP` after it, and `PR`, `RR`, `SC`, `IPCB`, CLM
+  `IPCI`, STK dividends and CEG fees past maturity are no longer
+  scheduled. The default-anchor differential slice now covers such
+  anchors.

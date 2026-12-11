@@ -1,41 +1,28 @@
 //! OPTNS: Option (techspec OPTNS schedule and functions, paper §7.15).
-//! FUTUR shares this implementation ([`evaluate_exercised`]) and differs
+//! FUTUR shares this implementation (`evaluate_exercised`) and differs
 //! only in its exercise amount.
 //!
-//! A cash-settled European option on an underlying market object. The
-//! underlying is the `contractStructure` entry with role `UDL` and type
-//! `MOC` (falling back to the `marketObjectCode` attribute); its price
-//! series is observed through the risk factor observer, index view first.
-//! The payoffs are per unit: the dictionary does not apply
-//! `notionalPrincipal` to OPTNS or FUTUR, and every event reports
-//! `notionalPrincipal = 0`.
+//! A cash-settled European option on an underlying market object: the
+//! `contractStructure` entry with role `UDL` and type `MOC`, else the
+//! `marketObjectCode` attribute. Payoffs are per unit and every event reports
+//! `notionalPrincipal = 0`. The stream:
 //!
-//! The event stream (SI-008, matching all 23 OPTNS and 14 FUTUR testbed
-//! cases):
+//! - `IED` (only with `premiumDiscountAtIED`): `-sgn x PDIED`;
+//! - `PRD` at `purchaseDate`: `-sgn x PPRD`;
+//! - `MD` at the maturity: zero payoff;
+//! - `XD` at the exercise date (the maturity, or a past `exerciseDate`):
+//!   zero payoff, fixing the exercise amount `Xa`;
+//! - `STD` at the exercise date plus `settlementPeriod`, business-day shifted:
+//!   `sgn x Xa`.
 //!
-//! - `IED` (only when `premiumDiscountAtIED` is set): the premium paid at
-//!   the initial exchange date, `-sgn x PDIED`.
-//! - `PRD` at `purchaseDate`: `-sgn x PPRD`.
-//! - `MD` at the maturity: zero payoff.
-//! - `XD` at the exercise date: zero payoff, fixing the exercise amount
-//!   `Xa`. A European option exercises at its maturity; an `exerciseDate`
-//!   attribute names an exercise that already happened, with its
-//!   `exerciseAmount` (option13/14, future13/14).
-//! - `STD` at the exercise date plus `settlementPeriod`, business-day
-//!   shifted: `sgn x Xa`.
-//!
+//! `Xa` is the intrinsic value of the call, the put or both (`CP`) at the
+//! underlying observed at `XD`, else the `exerciseAmount` attribute.
 //! Same-timestamp events run in the dictionary order `MD, XD, STD`
-//! ([`crate::event::sequence_rank_for`]). Events at or before the status
-//! date are not observed, so a contract evaluated after its exercise emits
-//! only the pending `STD`.
+//! ([`crate::event::sequence_rank_for`]); events at or before the status date
+//! are not observed. Other exercise types and physical delivery
+//! (`deliverySettlement = D`) report an invalid transition.
 //!
-//! The option exercise amount is `max(S - OPS1, 0)` for a call,
-//! `max(OPS1 - S, 0)` for a put, and their sum for `CP`, with `S` the
-//! underlying observed at the exercise date. Without an observation the
-//! `exerciseAmount` attribute is used. Only European exercise is supported:
-//! another `optionExerciseType` reports an invalid transition. Only cash
-//! settlement is implemented: `deliverySettlement = D` (physical delivery)
-//! reports an invalid transition, and an unset value settles in cash.
+//! Spec readings (docs/spec-interpretations.md): SI-008; role sign SI-003.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;

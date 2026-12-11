@@ -15,25 +15,30 @@
 //! return plain [`Timing`]s that the engines map onto their slots. Where the
 //! engines differ on purpose (for example the sign applied to a carried
 //! `accruedInterest` term), the difference is an explicit parameter, so
-//! every divergence is visible at the call site.
+//! every divergence is visible at the call site. Unset cycle anchors are
+//! defaulted to `IED + cycle` once, before evaluation (SI-037).
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 
-use actus_model::enums::{PenaltyType, PrepaymentEffect};
+use actus_model::enums::{FeeBasis, PenaltyType, PrepaymentEffect};
 use actus_model::{
     BusinessDayConvention, Calendar, ContractPerformance, ContractTerms, Cycle, DayCountConvention,
     EndOfMonthConvention, EventType, InterestCalculationBase, ScalingEffect,
 };
 
-use crate::common::{anchored_series, calculation_time, stub_series, stub_series_unshifted};
+use crate::common::{
+    anchor_or_default, anchored_series, calculation_time, stub_series, stub_series_unshifted,
+};
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::event::ContractEvent;
 use crate::num::ck;
 use crate::performance::{self, PerformanceChange};
 use crate::risk::{ObservedEvent, RiskFactorProvider};
+use crate::schedule::shift_business_day;
 use crate::state::ContractState;
 use crate::EngineError;
 
@@ -80,6 +85,51 @@ pub(crate) enum RateReset {
     Fixed,
     /// `RR`: observes the market object.
     Variable,
+}
+
+/// The terms with every unset cycle anchor of the fixed-income schedule
+/// rows defaulted to `IED + cycle` (techspec PAM schedule rows `IP`,
+/// `IPCI`, `RR`, `RRF`, `SC`, the LAM rows `PR` and `IPCB` and the `t^-`
+/// rules of the LAM/NAM `Md` and the LAM `Prnxt` states, all "Same as
+/// PAM/LAM" for NAM, ANN and LAX; SI-037): `IPANX`, `PRANX`, `RRANX`,
+/// `SCANX` and `IPCBANX`. An anchor stays unset when its cycle is unset,
+/// and the terms are returned unchanged without `IED`. The `FP` anchor is
+/// defaulted by [`fee_schedule`] itself.
+pub(crate) fn with_default_anchors(
+    terms: &ContractTerms,
+) -> Result<Cow<'_, ContractTerms>, EngineError> {
+    let Some(ied) = terms.initial_exchange_date.map(normalize_timestamp) else {
+        return Ok(Cow::Borrowed(terms));
+    };
+    let eomc = terms
+        .end_of_month_convention
+        .unwrap_or(EndOfMonthConvention::Sd);
+    let mut resolved = terms.clone();
+    for (anchor, cycle) in [
+        (
+            &mut resolved.cycle_anchor_date_of_interest_payment,
+            &terms.cycle_of_interest_payment,
+        ),
+        (
+            &mut resolved.cycle_anchor_date_of_principal_redemption,
+            &terms.cycle_of_principal_redemption,
+        ),
+        (
+            &mut resolved.cycle_anchor_date_of_rate_reset,
+            &terms.cycle_of_rate_reset,
+        ),
+        (
+            &mut resolved.cycle_anchor_date_of_scaling_index,
+            &terms.cycle_of_scaling_index,
+        ),
+        (
+            &mut resolved.cycle_anchor_date_of_interest_calculation_base,
+            &terms.cycle_of_interest_calculation_base,
+        ),
+    ] {
+        *anchor = anchor_or_default(*anchor, cycle.as_ref(), ied, eomc)?;
+    }
+    Ok(Cow::Owned(resolved))
 }
 
 /// The `IP`/`IPCI` series from `IPANX` with cycle `IPCL` up to maturity.
@@ -583,6 +633,204 @@ pub(crate) fn apply_penalty(
     Ok(payoff)
 }
 
+/// The `FP` fee payment series (techspec PAM schedule row FP, "Same as PAM"
+/// for LAM, NAM, ANN and LAX): `S(s, FECL, MD)` with `s = FEANX`, else
+/// `IED + FECL`, including the maturity element (SI-021). Undefined when
+/// `FER` is unset or zero, or when neither `FEANX` nor `FECL` is set; an
+/// anchor without a cycle yields `(FEANX, MD)` (techspec `S(s, ∅, T)`).
+/// Elements before `IED` or after maturity are dropped.
+pub(crate) fn fee_schedule(
+    c: &Conventions,
+    ied: NaiveDateTime,
+    terms: &ContractTerms,
+) -> Result<Vec<Timing>, EngineError> {
+    if terms.fee_rate.is_none_or(|rate| rate.is_zero()) {
+        return Ok(Vec::new());
+    }
+    let cycle = terms.cycle_of_fee.as_ref();
+    let Some(anchor) = anchor_or_default(
+        terms.cycle_anchor_date_of_fee.map(normalize_timestamp),
+        cycle,
+        ied,
+        c.eomc,
+    )?
+    else {
+        return Ok(Vec::new());
+    };
+    let series = match cycle {
+        Some(cycle) => stub_series(anchor, cycle, c.maturity, c.eomc, c.bdc, c.cal)?,
+        None => {
+            let emit = shift_business_day(anchor, c.bdc, c.cal);
+            let mut series = vec![(calculation_time(c.bdc, anchor, emit), emit)];
+            if anchor < c.maturity {
+                series.push((c.maturity, c.maturity));
+            }
+            series
+        }
+    };
+    Ok(series
+        .into_iter()
+        .filter(|(calc, _)| *calc >= ied && *calc <= c.maturity)
+        .map(|(calc, emit)| Timing { calc, emit })
+        .collect())
+}
+
+/// The fee state machinery of one evaluation (techspec PAM states table
+/// row `Feac` and the `Feac` lines of every `STF`, SI-021).
+///
+/// [`evaluate_schedule`] initialises `Feac` at the status date and accrues
+/// it before every state transition, so each engine's `FP` arm only pays
+/// and resets it ([`apply_fee_payment`]):
+///
+/// - `FEB = N` (also when `FEB` is unset): `Feac⁺ = Feac⁻ + Y(Sd⁻, t) ×
+///   Nt⁻ × FER`;
+/// - `FEB = A`: `Feac⁺ = Y(t^FP⁻, t) / Y(t^FP⁻, t^FP⁺) × sgn × FER`, with
+///   `t^FP⁻` the last `FP` applied (else `IED`) and `t^FP⁺` the next `FP`
+///   after `t`; without a next `FP` (or on a zero-length period) `Feac` is
+///   left unchanged.
+///
+/// Nothing accrues at or before `IED`. Without `FER` every step is a no-op.
+pub(crate) struct Fees {
+    rate: Option<Decimal>,
+    absolute: bool,
+    sgn: Decimal,
+    dcc: DayCountConvention,
+    ied: NaiveDateTime,
+    /// The `FP` calculation times, ascending.
+    payments: Vec<NaiveDateTime>,
+    /// The calculation time of the last `FP` applied, else `IED`.
+    last_payment: NaiveDateTime,
+}
+
+impl Fees {
+    /// The fee machinery of a contract with conventions `c`, initial
+    /// exchange `ied` and role sign `sgn`.
+    pub(crate) fn new(
+        c: &Conventions,
+        ied: NaiveDateTime,
+        sgn: Decimal,
+        terms: &ContractTerms,
+    ) -> Result<Fees, EngineError> {
+        let mut payments: Vec<NaiveDateTime> = fee_schedule(c, ied, terms)?
+            .into_iter()
+            .map(|timing| timing.calc)
+            .collect();
+        payments.sort();
+        Ok(Fees {
+            rate: terms.fee_rate,
+            absolute: is_absolute_fee(terms),
+            sgn,
+            dcc: c.dcc,
+            ied,
+            payments,
+            last_payment: ied,
+        })
+    }
+
+    /// `Y(t^FP⁻, t) / Y(t^FP⁻, t^FP⁺)`, the elapsed share of the fee period
+    /// around `t` starting at `from`; `None` without a next `FP` or on a
+    /// zero-length period.
+    fn elapsed_share(
+        &self,
+        from: NaiveDateTime,
+        t: NaiveDateTime,
+    ) -> Result<Option<Decimal>, EngineError> {
+        let Some(next) = self.payments.iter().copied().find(|p| *p > t) else {
+            return Ok(None);
+        };
+        let period = day_count_fraction(from, next, self.dcc)?;
+        if period.is_zero() {
+            return Ok(None);
+        }
+        let elapsed = day_count_fraction(from, t, self.dcc)?;
+        Ok(Some((ck(elapsed) / period).get()?))
+    }
+
+    /// Sets `Feac` at the status date `t0` (techspec PAM states table): 0
+    /// without `FER`, else the role-signed `FEAC` when carried, else for a
+    /// contract `progressed` past `IED` the accrual since the last `FP`
+    /// before `t0` (else `IED`), otherwise 0.
+    fn initialise(
+        &mut self,
+        state: &mut ContractState,
+        t0: NaiveDateTime,
+        progressed: bool,
+        terms: &ContractTerms,
+    ) -> Result<(), EngineError> {
+        let Some(rate) = self.rate else {
+            return Ok(());
+        };
+        self.last_payment = self
+            .payments
+            .iter()
+            .copied()
+            .filter(|p| *p < t0)
+            .max()
+            .unwrap_or(self.ied);
+        state.fee_accrued = if let Some(carried) = terms.fee_accrued {
+            (ck(self.sgn) * carried).get()?
+        } else if !progressed {
+            Decimal::ZERO
+        } else if self.absolute {
+            match self.elapsed_share(self.last_payment, t0)? {
+                Some(share) => (ck(share) * self.sgn * rate).get()?,
+                None => Decimal::ZERO,
+            }
+        } else {
+            let yf = day_count_fraction(self.last_payment, t0, self.dcc)?;
+            (ck(yf) * state.notional_principal * rate).get()?
+        };
+        Ok(())
+    }
+
+    /// Accrues `Feac` from the state before the transition at `t`.
+    fn accrue(&self, state: &mut ContractState, t: NaiveDateTime) -> Result<(), EngineError> {
+        let Some(rate) = self.rate else {
+            return Ok(());
+        };
+        if t <= self.ied {
+            return Ok(());
+        }
+        if self.absolute {
+            if let Some(share) = self.elapsed_share(self.last_payment, t)? {
+                state.fee_accrued = (ck(share) * self.sgn * rate).get()?;
+            }
+        } else {
+            let yf = day_count_fraction(state.status_date, t, self.dcc)?;
+            state.fee_accrued =
+                (ck(state.fee_accrued) + ck(yf) * state.notional_principal * rate).get()?;
+        }
+        Ok(())
+    }
+}
+
+/// Whether the fee rate is an absolute amount (`FEB = A`); an unset basis
+/// reads as `N` (SI-021).
+fn is_absolute_fee(terms: &ContractTerms) -> bool {
+    terms.fee_basis == Some(FeeBasis::AbsoluteValue)
+}
+
+/// The `FP` fee payment (techspec PAM functions table, FP row): accrues the
+/// period interest into `IPAC`, pays `sgn × FER` (`FEB = A`) or `Feac⁻ +
+/// Y(Sd⁻, t) × Nt⁻ × FER` (`FEB = N`; the shared loop has already accrued
+/// `Feac` to `t`, see [`Fees`]) and resets `Feac` to zero. The caller
+/// advances `SD`.
+pub(crate) fn apply_fee_payment(
+    state: &mut ContractState,
+    accrual: Decimal,
+    sgn: Decimal,
+    terms: &ContractTerms,
+) -> Result<Decimal, EngineError> {
+    state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
+    let payoff = if is_absolute_fee(terms) {
+        (ck(sgn) * terms.fee_rate.unwrap_or(Decimal::ZERO)).get()?
+    } else {
+        state.fee_accrued
+    };
+    state.fee_accrued = Decimal::ZERO;
+    Ok(payoff)
+}
+
 /// The event loop shared by PAM, LAM, NAM, ANN and LAX.
 ///
 /// The observed events the family replays (`AD`, `PP`; see
@@ -603,6 +851,10 @@ pub(crate) fn apply_penalty(
 /// reported: emitted at or after `IED`, after the status date, and inside
 /// the purchase/termination window.
 ///
+/// The fee machinery `fees` initialises `Feac` at the status date and
+/// accrues it before every applied slot; after an `FP` slot it records the
+/// payment as the start of the next fee period (see [`Fees`], SI-021).
+///
 /// Slots whose calculation time precedes the status date are skipped
 /// entirely: the starting state already holds the `t0` values, so those
 /// transitions are history. This covers the `IED` slot of a progressed
@@ -616,6 +868,7 @@ pub(crate) fn evaluate_schedule<S: ScheduledEvent>(
     slots: Vec<S>,
     risk: &dyn RiskFactorProvider,
     terms: &ContractTerms,
+    mut fees: Fees,
     progressed: impl FnOnce() -> Result<ContractState, EngineError>,
     pre_ied: impl FnOnce() -> Result<ContractState, EngineError>,
     mut apply: impl FnMut(&mut ContractState, S) -> Result<Decimal, EngineError>,
@@ -632,11 +885,16 @@ pub(crate) fn evaluate_schedule<S: ScheduledEvent>(
     };
     let mut events = Vec::new();
     let t0 = normalize_timestamp(t0);
+    fees.initialise(&mut state, t0, is_progressed, terms)?;
     for (slot, origin) in merge_observed(slots, &risk.observed_events(), &changes, terms) {
         if normalize_timestamp(slot.calc()) < t0 {
             continue;
         }
+        fees.accrue(&mut state, slot.calc())?;
         let payoff = apply(&mut state, slot)?;
+        if slot.event_type() == EventType::FeePayment {
+            fees.last_payment = slot.calc();
+        }
         let defaulted = match origin {
             Origin::Credit(change) => {
                 performance::apply_performance(&mut state, &change);

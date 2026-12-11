@@ -9,40 +9,19 @@
 //! notional state until a credit event on a covered contract triggers the
 //! protection, then settles.
 //!
-//! The guaranteed notional per the states table aggregates the covered
-//! exposure `n_i` (techspec "CEC" states and functions, attribute `CEGE`):
-//! the covered contract's notional `Nt` for `NO`, `Nt + IPAC` for `NI`, and
-//! the covered contract's own market value observation for `MV`, scaled by
-//! the coverage ratio `CECV` and capped by the covering collateral value
-//! `v_j = obs(rf, MOC_j, t)`. The credit event arrives through the
-//! externally observed event stream: an observed `CE` event triggers the CEC
-//! when its contract identifier matches a covered contract, its contract
-//! performance state (`PRF`) equals `creditEventTypeCovered` (`CETC`,
-//! default `DF`), and it occurs at or before the CEC maturity (the parent
-//! `MD` term, else the latest covered contract maturity per the states
-//! table).
+//! - The guaranteed exposure aggregates the covered contracts per `CEGE`
+//!   (`NO`, `NI` or `MV`), scaled by the coverage `CECV`.
+//! - A qualifying observed `CE` (covered identifier, performance
+//!   `creditEventTypeCovered`, at or before maturity) emits `XD` with the
+//!   uncapped exposure as state and `STD` paying it capped by the collateral
+//!   value `sum obs(rf, MOC_j, t)`, `settlementPeriod` later.
+//! - Without one, a single zero-payoff `MD` closes the stream.
 //!
-//! Resolved against the official testbed
-//! (vendor/actus/tests/actus-tests-cec.json):
+//! Covered contracts run under their own roles; the parent sign applies after
+//! aggregation.
 //!
-//! - The exercise `XD` fires at the credit event time with zero payoff and
-//!   sets `Nt = sgn x CECV x sum(n_i)` — the guaranteed exposure is *not*
-//!   capped by the collateral value here (collateral15: `Nt = 3.5M` against
-//!   a 100k collateral observation).
-//! - The settlement `STD` pays `sgn x min(sum(v_j), Nt)` — the settlement is
-//!   capped by the collateral value (collateral15 pays the 100k observation)
-//!   — and zeroes the notional. The settlement date is the credit event time
-//!   plus `settlementPeriod` (`STP`, default `P0D`), shifted per the
-//!   business day convention (collateral13: Sunday 2020-09-20 under `MF` /
-//!   `CSF` settles Monday 2020-09-21).
-//! - Without a qualifying credit event the CEC emits a single zero-payoff
-//!   `MD` at the maturity (collateral01, collateral03/04/05/07/12: the
-//!   credit event is missing, references an uncovered contract, arrives
-//!   after the covered maturity, or carries a performance state other than
-//!   the covered one).
-//! - The covered children are evaluated under their *own* contract roles and
-//!   the parent role sign is applied after aggregation (collateral08/09: a
-//!   `SEL` parent reports the negative of the positive covered exposure).
+//! Spec readings (docs/spec-interpretations.md): exposure, exercise and
+//! settlement SI-035; credit event matching SI-010; role sign SI-003.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;

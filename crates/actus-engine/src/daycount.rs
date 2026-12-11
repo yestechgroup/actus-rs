@@ -55,8 +55,9 @@ fn is_last_day_of_month(t: NaiveDateTime) -> bool {
 ///   by 365 (non-leap years) or 366 (leap years).
 /// - `ThirtyE360` (Eurobond): `((y2-y1)*360 + (m2-m1)*30 + (d2-d1)) / 360`
 ///   with both day-of-month values capped at 30.
-/// - `ThirtyE360Isda`: as `ThirtyE360`, with additional ISDA end-of-February
-///   adjustments.
+/// - `ThirtyE360Isda`: as `ThirtyE360`, but a day of month that is the last
+///   day of its month (February included) counts as 30 on both ends
+///   (SI-019).
 /// - `TwentyEightE336`: `((y2-y1)*336 + (m2-m1)*28 +
 ///   (min(d2,28)-min(d1,28))) / 336`.
 ///
@@ -175,17 +176,17 @@ fn thirty_e_360(
     isda: bool,
 ) -> Result<Decimal, EngineError> {
     let (d1, d2) = if isda {
-        let d1 = if is_last_day_of_feb(start) {
-            30
-        } else {
-            start.day()
+        // ISDA: a date that is the last day of its month counts as day 30,
+        // February included, on both ends (SI-019; the maturity exception
+        // for a February `D2` needs a termination date the interface lacks).
+        let day = |t: NaiveDateTime| {
+            if is_last_day_of_month(t) {
+                30
+            } else {
+                t.day()
+            }
         };
-        let d2 = if is_last_day_of_feb(end) {
-            30
-        } else {
-            end.day().min(30)
-        };
-        (d1, d2)
+        (day(start), day(end))
     } else {
         (start.day().min(30), end.day().min(30))
     };
@@ -253,10 +254,6 @@ fn business_days_over_fixed(
     (ck(Decimal::from(count)) / Decimal::from(basis)).get()
 }
 
-fn is_last_day_of_feb(t: NaiveDateTime) -> bool {
-    t.month() == 2 && is_last_day_of_month(t)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,6 +295,28 @@ mod tests {
         for fraction in extra {
             assert_eq!(fraction, Decimal::ZERO);
         }
+    }
+
+    #[test]
+    fn thirty_e_360_isda_counts_a_31st_start_as_day_30() {
+        // ISDA 2006 4.16(h): a D1 that is the last day of its month is 30,
+        // whichever month (SI-019). Jan 31 to Feb 28 2033 is 30 days:
+        // (2 - 1) x 30 + 30 - 30.
+        let fraction = day_count_fraction(
+            t("2033-01-31T00:00:00"),
+            t("2033-02-28T00:00:00"),
+            DayCountConvention::ThirtyE360Isda,
+        )
+        .unwrap();
+        assert_eq!(fraction, dec!(30) / dec!(360));
+        // A 31st start into a 31st end: 30 days, as 30E/360.
+        let fraction = day_count_fraction(
+            t("2033-03-31T00:00:00"),
+            t("2033-05-31T00:00:00"),
+            DayCountConvention::ThirtyE360Isda,
+        )
+        .unwrap();
+        assert_eq!(fraction, dec!(60) / dec!(360));
     }
 
     #[test]

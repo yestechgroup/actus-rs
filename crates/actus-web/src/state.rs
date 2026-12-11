@@ -56,6 +56,9 @@ fn type_descriptions(
         ("CAPFL", ("Cap-Floor", "Interest rate option that pays when reference rate exceeds a cap or falls below a floor.", "Combines a cap (upper rate limit RRLC) and floor (lower rate limit RRLF) on an underlying interest rate contract. Payoff is the absolute difference between the capped/floored and uncapped cash flows.", vec!["IED", "IP", "MD"])),
         ("OPTNS", ("Option", "Right but not obligation to buy (call) or sell (put) an underlying at a specified strike price.", "Standard option contract. At exercise date (XD), holder can exercise if in-the-money. Call options (OPTP=C) profit when St > OPS1 (strike). Put options (OPTP=P) profit when St < OPS1. The settlement (STD) pays max(\u{b1}(St-OPS1), 0) per unit, settlementPeriod after the exercise.", vec!["PRD", "MD", "XD", "STD"])),
         ("FUTUR", ("Future", "Obligation to buy or sell an underlying at a predetermined forward price at a future date.", "Futures contract settling St - PFUT per unit (STD) after its maturity, where St is the spot price and PFUT is the forward price. Unlike options, futures create an obligation for both parties.", vec!["PRD", "MD", "XD", "STD"])),
+        ("BCS", ("Boundary Controlled Switch", "Preview: a switch between two leg contracts, knocked in or out when the underlying crosses a boundary.", "Preview reading (tier C, SI-030): no techspec section or testbed. Boundary monitoring events (BDM) observe the underlying (MOC) on the BMANX/BMCL schedule; the first crossing of BV in direction BDR emits BDC and applies the boundary effect BEF: knock in the first or second leg, or knock out the active one. The stream carries the active leg's events, signed by the parent role.", vec!["BDM", "BDC", "PRD", "MD"])),
+        ("CDSWP", ("Credit Default Swap", "Preview: protection on reference contracts against a premium paid by the protection buyer.", "Preview reading (tier C, SI-031): no techspec section, testbed or dictionary terms. The premium leg is the CEG fee schedule (FP, paid by the BUY side); a covered credit event (CETC) triggers XD and a settlement STD paying CECV \u{d7} notional less the accrued premium.", vec!["FP", "XD", "STD", "MD"])),
+        ("MAR", ("Margining", "Preview: initial and variation margin calls on the observed value of covered contracts.", "Preview reading (tier C, SI-032): no techspec section, testbed or dictionary terms. The covered value is observed on the margining schedule (BMANX/BMCL); MR calls the initial margin (NT) and every CECV-scaled value move past the minimum transfer amount (BV); MD returns the collateral.", vec!["MR", "MD"])),
         ("CEG", ("Credit Enhancement Guarantee", "Guarantee contract covering credit events on one or more underlying contracts.", "Credit enhancement providing protection against credit events (CE) on covered contracts. Guarantor pays when covered contracts default. Exposure depends on coverage ratio (CECVR) and guarantee type (CEGE: NI=non-integrated, NO=notional).", vec!["IED", "FP", "MD"])),
     ]
     .into_iter()
@@ -132,7 +135,7 @@ pub fn param_views(
     values: &BTreeMap<String, String>,
     report: &dto::ValidationReport,
 ) -> Vec<ParamView> {
-    let tables = actus_model::generated::applicability::tables(contract_type);
+    let tables = actus_model::interpreted::tables(contract_type);
     specs::param_specs(contract_type)
         .into_iter()
         .map(|spec| {
@@ -729,6 +732,8 @@ pub fn build_state(selected_acronym: &str) -> Value {
     let entries = type_entries();
     let selected: Result<ContractType, _> = selected_acronym.parse();
     let selected_type = selected.unwrap_or(ContractType::Pam);
+    // INVARIANT: the catalogue lists every engine type, PAM included, and an
+    // unparseable selection falls back to PAM above.
     let selected_entry = entries
         .iter()
         .find(|e| e.acronym == selected_type.as_acronym())

@@ -4,69 +4,33 @@
 //! (PAM, LAM, NAM, ANN) plus the risk factor observation series a floating
 //! rate contract needs, from a single `u64` seed. Generation is fully
 //! in-memory and deterministic (splitmix64, no external RNG dependency): the
-//! same seed always produces the same case list, which the regression test
-//! pins as a hash so accidental corpus drift is caught.
+//! same seed always produces the same case list, which the gates pin as a
+//! hash so accidental corpus drift is caught.
 //!
-//! ## Coverage (per the differential plan)
+//! - [`generate`]: the 2048-case base corpus, 512 per type, over fixed and
+//!   floating rates, capitalization, both roles, both end-of-month
+//!   conventions, the `NC`/`MF` calendars with every shift convention, the
+//!   `A365`/`A360`/`30E360` day counts, both last stubs, `PDIED` and a
+//!   carried `IPAC`.
+//! - [`generate_feature`]: one slice of [`FEATURE_CASES`] cases per
+//!   [`Feature`], each on its own seeded stream and pinned by its own hash, so
+//!   the base corpus and its hash never change when a slice is added.
 //!
-//! - fixed and floating rates (`RR` market observations with multiplier and
-//!   spread, plus `RRNXT` fixed resets);
-//! - with and without capitalization (`IPCED` on PAM and NAM);
-//! - `RPA` and `RPL` contract roles;
-//! - `EOM` and `SD` end-of-month conventions (techspec section "End Of Month
-//!   Shift Convention");
-//! - `NC` and `MF` calendars with the shift/calculate business day
-//!   conventions (`NOS`, `SCF`, `SCMF`, `CSF`, `CSMF`, `SCP`, `SCMP`);
-//! - day counts `A365`, `A360`, `30E360`;
-//! - long (`0`) and short (`1`) last stubs on all cycles;
-//! - `PDIED` premium/discount and carried `IPAC` on a subset of cases.
-//!
-//! ## Exclusions (v1, deliberate and documented)
-//!
-//! - scaling (`SCEF`/`SCIP`/`SCNT`/`SCIXSD`) — the oracle does not model the
-//!   `SC` event in v1;
-//! - fees (`FER`/`FECL`/`FEANX`/`FEAC`/`FEB`), prepayment and penalty
-//!   (`OPANX`/`OPCL`/`PPEF`/`PYRT`/`PYTP`), purchase/termination
-//!   (`PRD`/`PPRD`/`TD`/`PTD`) and progressed contracts (`IED` < `SD`) —
-//!   outside the v1 PAM oracle scope;
-//! - zero-coupon terms (`IPNR` absent) and `fixingDays`;
-//! - day counts `Aa`, `30E360ISDA`, `28E336`;
-//! - interest calculation base semantics other than the `NT` default.
-//!
-//! PAM capitalization cases anchor the interest schedule on a day of month
-//! at most 28 (never February 28/29), so `IPCED` is an exact unclamped roll
-//! of the interest cycle under either end-of-month convention; this keeps
-//! the two readings of the techspec IP-schedule anchor (section 7.1 builds
-//! the IP series from `IPED`-anchored rolls, the engine anchors on `IPANX`
-//! and removes the IPCI calculation dates) exactly equivalent.
-//!
-//! LAM/NAM/ANN cases are generated valid (attribute shape mirrors the
-//! vendored testbeds). ANN cases carry the `PRNXT` attribute on roughly 60
-//! percent of the slice (a constant payment, the ann01-style shape) and omit
-//! it on the rest (the ann09/ann15-style shape), so the oracle v2 gate
-//! exercises the techspec annuity amount function through the reference `PRF`
-//! fixing series on the `PRNXT`-less share. No other mix change was needed:
-//! the amortization date balloon horizon (`AD`) stays out of the corpus
-//! because the annuity function is fully testable dimensioned to the
-//! maturity attribute, and the `AD` balloon path remains covered by the
-//! official ann12 fixture.
-//!
-//! The NAM shape places the capitalization dates on redemption dates
-//! (`IPANX = PRANX`, `IPCED` two cycles past the anchor) — a contract shape
-//! no official fixture exercises. The v2 differential gate covers it; the
-//! spec ambiguity it exposes (whether an `IP` event fires next to the
-//! redemption at a capitalization date) is resolved through the
-//! fixture-pinned replacement machinery and documented in the oracle module
-//! docs and the engine's LAM/NAM/ANN reading notes.
+//! Exclusions (zero-coupon terms, `fixingDays`, scheduled optionality, `AD`
+//! and `CE`, maturity inference and the ANN amortization date) and the shapes
+//! chosen to keep the comparison exact are listed in
+//! `docs/differential-testing.md`; the spec readings they touch are SI-012,
+//! SI-026, SI-028 and SI-029 in `docs/spec-interpretations.md`.
 
 use std::fmt;
 
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
 use rust_decimal::Decimal;
 
+use actus_model::enums::{FeeBasis, PenaltyType, PrepaymentEffect};
 use actus_model::{
     BusinessDayConvention, Calendar, ContractRole, ContractTerms, ContractType, Cycle, CyclePeriod,
-    CycleStub, DayCountConvention, EndOfMonthConvention,
+    CycleStub, DayCountConvention, EndOfMonthConvention, InterestCalculationBase, ScalingEffect,
 };
 
 /// Seed of the pinned regression corpus (mnemonic spelling of "ACTUS" within
@@ -88,12 +52,20 @@ pub struct CorpusCase {
     /// Observed rate series for the terms' `marketObjectCodeOfRateReset`
     /// (ascending by observation time; empty when the rate is fixed).
     pub risk_factors: Vec<(NaiveDateTime, Decimal)>,
+    /// Observed scaling index series for the terms'
+    /// `marketObjectCodeOfScalingIndex` (ascending; empty outside the
+    /// scaling slice).
+    pub scaling_index: Vec<(NaiveDateTime, Decimal)>,
+    /// Observed principal prepayments `O^ev(CID, PP, t)`: time and unsigned
+    /// amount (ascending; empty outside the prepayment slice).
+    pub prepayments: Vec<(NaiveDateTime, Decimal)>,
 }
 
 /// FNV-1a 64 hash over the serialized corpus (id, terms, risk factors).
 ///
-/// The pinned value in [`corpus_is_byte_stable_for_the_pinned_seed`] makes
-/// any change to generation logic or corpus composition visible in review.
+/// The pinned value in the `corpus_is_byte_stable_for_the_pinned_seed`
+/// test makes any change to generation logic or corpus composition visible
+/// in review.
 #[must_use]
 pub fn corpus_hash(cases: &[CorpusCase]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -116,6 +88,24 @@ pub fn corpus_hash(cases: &[CorpusCase]) -> u64 {
                     .expect("decimal serializes")
                     .as_slice(),
             );
+        }
+        // The feature slices' observations; absent from the 2048-case
+        // corpus, whose pinned hash therefore stays unchanged.
+        for (marker, series) in [(0x04u8, &case.scaling_index), (0x05u8, &case.prepayments)] {
+            if series.is_empty() {
+                continue;
+            }
+            feed(&mut hash, &[marker]);
+            for (time, value) in series {
+                feed(&mut hash, time.to_string().as_bytes());
+                feed(&mut hash, &[0x02]);
+                feed(
+                    &mut hash,
+                    serde_json::to_vec(value)
+                        .expect("decimal serializes")
+                        .as_slice(),
+                );
+            }
         }
         feed(&mut hash, &[0x03]);
     }
@@ -155,9 +145,555 @@ pub fn generate(seed: u64, count: usize) -> Vec<CorpusCase> {
             id: format!("corpus-{index:04}-{}", ContractTypeName(contract_type)),
             terms,
             risk_factors,
+            scaling_index: Vec::new(),
+            prepayments: Vec::new(),
         });
     }
     cases
+}
+
+/// Number of cases in each feature slice of the differential corpus
+/// ([`generate_feature`]); the applicable contract types cycle, so a
+/// four-type feature carries 96 cases per type and the three-type
+/// interest calculation base slice 128.
+pub const FEATURE_CASES: usize = 384;
+
+/// A feature slice of the differential corpus: the v1 exclusions closed in
+/// v0.3, each generated as its own pinned slice so the 2048-case corpus of
+/// [`generate`] stays byte-identical.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Feature {
+    /// `SC` scaling: `SCEF` (`I00`, `0N0`, `IN0`, and `000` on a fifth),
+    /// `SCANX`/`SCCL` monthly to half-yearly, `SCMO`, `SCCDD` near 100,
+    /// carried `SCNT`/`SCIP` on 40 percent each, and an index random walk
+    /// on the 30-day observation grid (PAM, LAM, NAM, ANN; SI-016).
+    Scaling,
+    /// Observed prepayments `PP`: one to three of 5 to 30 percent of the
+    /// notional (120 percent on one in twenty, to exercise the cap), with
+    /// `PPEF` `N`/`A`/`M`/absent and the penalties `PY` of type
+    /// `N`/`A`/`R`/`I`/absent with `PYRT`. The rate differential penalty
+    /// observes the rate series, which a fixed rate case then carries
+    /// without a reset cycle (PAM, LAM, NAM, ANN; SI-012 to SI-014).
+    Prepayment,
+    /// Purchase `PRD`/`PPRD` alone, termination `TD`/`PTD` alone, or both,
+    /// at a random day or (30 percent) on an interest schedule date (PAM,
+    /// LAM, NAM, ANN; SI-001, SI-025).
+    PurchaseTermination,
+    /// Progressed contracts: the status date inside the contract life
+    /// (`IED` < `SD`), with a carried `IPAC` on half the cases (PAM, LAM,
+    /// NAM, ANN; SI-018).
+    Progressed,
+    /// The `AA`, `30E360ISDA` and `28E336` day count conventions (PAM, LAM,
+    /// NAM, ANN; SI-019).
+    DayCount,
+    /// The `NT`, `NTIED` and `NTL` interest calculation bases, with `IPCBA`
+    /// on three quarters of the non-`NT` cases and the `NTL`
+    /// `IPCBANX`/`IPCBCL` fixing cycle; LAM, NAM and ANN only, PAM has no
+    /// base (SI-020).
+    InterestCalculationBase,
+    /// Fees: `FEB` `N`/`A`/absent with `FER` (zero on one case in sixteen),
+    /// the `FP` schedule as `FECL` alone, `FEANX` with `FECL`, `FEANX`
+    /// alone or neither, a carried `FEAC` on 30 percent, mixed with
+    /// progressed, purchased or terminated and (amortizers) `IPCB` cases
+    /// (PAM, LAM, NAM, ANN; SI-021).
+    Fees,
+    /// Default anchors: `IPANX`, `PRANX`, `RRANX`, `SCANX` and `IPCBANX`
+    /// each omitted on two thirds of the cases that set the cycle, and at
+    /// least one per case (read as `IED + cycle`), and anchors at or past
+    /// maturity on a third (SI-038), mixed with scaling, `NTL` bases and progressed
+    /// contracts on a quarter each (PAM, LAM, NAM, ANN; SI-037).
+    DefaultAnchors,
+}
+
+impl Feature {
+    /// Every feature slice, in gate order.
+    pub const ALL: [Feature; 8] = [
+        Feature::Scaling,
+        Feature::Prepayment,
+        Feature::PurchaseTermination,
+        Feature::Progressed,
+        Feature::DayCount,
+        Feature::InterestCalculationBase,
+        Feature::Fees,
+        Feature::DefaultAnchors,
+    ];
+
+    /// The contract types the slice cycles through.
+    #[must_use]
+    pub fn contract_types(self) -> &'static [ContractType] {
+        match self {
+            Feature::InterestCalculationBase => {
+                &[ContractType::Lam, ContractType::Nam, ContractType::Ann]
+            }
+            _ => &[
+                ContractType::Pam,
+                ContractType::Lam,
+                ContractType::Nam,
+                ContractType::Ann,
+            ],
+        }
+    }
+
+    /// The short slice name used in case identifiers.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Feature::Scaling => "sc",
+            Feature::Prepayment => "pp",
+            Feature::PurchaseTermination => "prd-td",
+            Feature::Progressed => "progressed",
+            Feature::DayCount => "dcc",
+            Feature::InterestCalculationBase => "ipcb",
+            Feature::Fees => "fp",
+            Feature::DefaultAnchors => "anchors",
+        }
+    }
+
+    /// The per-feature salt mixed into the seed, so the slices draw
+    /// independent streams from one corpus seed.
+    fn salt(self) -> u64 {
+        match self {
+            Feature::Scaling => 0x5C,
+            Feature::Prepayment => 0x99,
+            Feature::PurchaseTermination => 0x9D,
+            Feature::Progressed => 0x16ED,
+            Feature::DayCount => 0xDCC,
+            Feature::InterestCalculationBase => 0x1CB,
+            Feature::Fees => 0xFEE,
+            Feature::DefaultAnchors => 0xA4C,
+        }
+    }
+}
+
+/// Market object code of the corpus scaling index series.
+const SCALING_INDEX_CODE: &str = "CORPUS-INDEX-RF";
+/// Market object code of the corpus rate series.
+const RATE_CODE: &str = "CORPUS-RATE-RF";
+
+/// Generates `count` deterministic cases of one feature slice from `seed`.
+///
+/// Each case starts from the regular PAM/LAM/NAM/ANN generator (the same
+/// builders as [`generate`], on the slice's own stream) and then receives
+/// the feature's attributes and observations. The output is a pure function
+/// of `(feature, seed, count)`; [`generate`] is not affected.
+#[must_use]
+pub fn generate_feature(feature: Feature, seed: u64, count: usize) -> Vec<CorpusCase> {
+    let mut rng = SplitMix64::new(seed ^ feature.salt().wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let types = feature.contract_types();
+    let mut cases = Vec::with_capacity(count);
+    for index in 0..count {
+        let contract_type = types[index % types.len()];
+        let (terms, risk_factors) = match contract_type {
+            ContractType::Pam => build_pam(&mut rng),
+            other => build_amortizing(&mut rng, other),
+        };
+        let mut case = CorpusCase {
+            id: format!(
+                "corpus-{}-{index:04}-{}",
+                feature.name(),
+                ContractTypeName(contract_type)
+            ),
+            terms,
+            risk_factors,
+            scaling_index: Vec::new(),
+            prepayments: Vec::new(),
+        };
+        match feature {
+            Feature::Scaling => scaling_block(&mut rng, &mut case),
+            Feature::Prepayment => prepayment_block(&mut rng, &mut case),
+            Feature::PurchaseTermination => purchase_termination_block(&mut rng, &mut case),
+            Feature::Progressed => progressed_block(&mut rng, &mut case),
+            Feature::DayCount => {
+                case.terms.day_count_convention = Some(*rng.pick(&[
+                    DayCountConvention::Aa,
+                    DayCountConvention::ThirtyE360Isda,
+                    DayCountConvention::TwentyEightE336,
+                ]));
+            }
+            Feature::InterestCalculationBase => calculation_base_block(&mut rng, &mut case),
+            Feature::Fees => fee_block(&mut rng, &mut case),
+            Feature::DefaultAnchors => default_anchor_block(&mut rng, &mut case),
+        }
+        cases.push(case);
+    }
+    cases
+}
+
+fn dates_of(case: &CorpusCase) -> (NaiveDateTime, NaiveDateTime) {
+    (
+        case.terms.initial_exchange_date.expect("ied set"),
+        case.terms.maturity_date.expect("maturity set"),
+    )
+}
+
+fn whole_days(from: NaiveDateTime, to: NaiveDateTime) -> u64 {
+    u64::try_from((to - from).num_days()).unwrap_or(0)
+}
+
+/// A random midnight strictly between `from` and `to` (at least `margin`
+/// days inside either end).
+fn day_between(
+    rng: &mut SplitMix64,
+    from: NaiveDateTime,
+    to: NaiveDateTime,
+    margin: u64,
+) -> NaiveDateTime {
+    let span = whole_days(from, to);
+    let offset = if span > 2 * margin {
+        rng.range(margin, span - margin)
+    } else {
+        span / 2
+    };
+    add_days(from, offset as i64)
+}
+
+/// Scaling: a scaling effect (mostly scaling), an index cycle anchored one
+/// to three months after the initial exchange, `SCCDD` near 100, optional
+/// carried `SCNT`/`SCIP` multipliers, and an index random walk on the
+/// 30-day observation grid.
+fn scaling_block(rng: &mut SplitMix64, case: &mut CorpusCase) {
+    let (ied, maturity) = dates_of(case);
+    let terms = &mut case.terms;
+    terms.scaling_effect = Some(*rng.pick(&[
+        ScalingEffect::Interest,
+        ScalingEffect::Notional,
+        ScalingEffect::InterestAndNotional,
+        ScalingEffect::InterestAndNotional,
+        ScalingEffect::NoScaling,
+    ]));
+    let (length, period) = *rng.pick(&[
+        (1u32, CyclePeriod::Month),
+        (3u32, CyclePeriod::Month),
+        (6u32, CyclePeriod::Month),
+    ]);
+    let stub = rng.below(2) as u8;
+    let mut anchor = add_months(ied, rng.range(1, 3) as u32);
+    if anchor >= maturity {
+        anchor = ied;
+    }
+    terms.cycle_anchor_date_of_scaling_index = Some(anchor);
+    terms.cycle_of_scaling_index = Some(cycle_of(length, period, stub));
+    terms.market_object_code_of_scaling_index = Some(SCALING_INDEX_CODE.to_string());
+    terms.scaling_index_at_contract_deal_date = Some(Decimal::new(rng.range(900, 1100) as i64, 1));
+    if rng.below(100) < 40 {
+        terms.notional_scaling_multiplier = Some(rng.decimal(9_000, 11_000, 4));
+    }
+    if rng.below(100) < 40 {
+        terms.interest_scaling_multiplier = Some(rng.decimal(9_000, 11_000, 4));
+    }
+    let mut level: i64 = rng.range(950, 1050) as i64;
+    let mut at = add_days(ied, -7);
+    let horizon = add_days(maturity, 7);
+    while at <= horizon {
+        case.scaling_index.push((at, Decimal::new(level, 1)));
+        level += rng.range(0, 40) as i64 - 15;
+        at = add_days(at, 30);
+    }
+}
+
+/// Prepayments: a prepayment effect (`N`, `A`, `M` or absent), a penalty
+/// type (`N`, `A`, `R`, `I` or absent) with its rate, and one to three
+/// observed prepayments strictly inside the contract life (occasionally
+/// exceeding the outstanding notional). The rate differential penalty
+/// observes the rate market object, so `I` cases carry a rate series.
+fn prepayment_block(rng: &mut SplitMix64, case: &mut CorpusCase) {
+    let (ied, maturity) = dates_of(case);
+    let notional = case.terms.notional_principal.expect("notional set");
+    let terms = &mut case.terms;
+    terms.prepayment_effect = *rng.pick(&[
+        None,
+        Some(PrepaymentEffect::NoPrepayment),
+        Some(PrepaymentEffect::ReducesRedemptionAmount),
+        Some(PrepaymentEffect::ReducesRedemptionAmount),
+        Some(PrepaymentEffect::ReducesMaturity),
+    ]);
+    terms.penalty_type = *rng.pick(&[
+        None,
+        Some(PenaltyType::NoPenalty),
+        Some(PenaltyType::FixedPenalty),
+        Some(PenaltyType::RelativePenalty),
+        Some(PenaltyType::InterestRateDifferential),
+    ]);
+    match terms.penalty_type {
+        Some(PenaltyType::FixedPenalty) => {
+            terms.penalty_rate = Some(Decimal::new(rng.range(1_000, 50_000) as i64, 2));
+        }
+        Some(PenaltyType::RelativePenalty) => {
+            terms.penalty_rate = Some(rng.decimal(50, 500, 4));
+        }
+        Some(PenaltyType::InterestRateDifferential)
+            if terms.market_object_code_of_rate_reset.is_none() =>
+        {
+            terms.market_object_code_of_rate_reset = Some(RATE_CODE.to_string());
+            case.risk_factors = observation_series(rng, ied, maturity);
+        }
+        _ => {}
+    }
+    let observations = rng.range(1, 3);
+    let mut times: Vec<NaiveDateTime> = (0..observations)
+        .map(|_| day_between(rng, ied, maturity, 1))
+        .collect();
+    times.sort();
+    times.dedup();
+    for time in times {
+        let share = if rng.below(100) < 5 {
+            Decimal::new(12, 1)
+        } else {
+            rng.decimal(500, 3_000, 4)
+        };
+        case.prepayments
+            .push((time, (notional * share).round_dp(2)));
+    }
+}
+
+/// Purchase and termination: `PRD` alone, `TD` alone, or both (`PRD`
+/// first), at a random day or exactly on an interest schedule date, with
+/// prices within five percent of the notional.
+fn purchase_termination_block(rng: &mut SplitMix64, case: &mut CorpusCase) {
+    let (ied, maturity) = dates_of(case);
+    let notional = case.terms.notional_principal.expect("notional set");
+    let anchor = case
+        .terms
+        .cycle_anchor_date_of_interest_payment
+        .unwrap_or(ied);
+    let terms = &mut case.terms;
+    let shape = rng.below(3);
+    let pick_date = |rng: &mut SplitMix64, from: NaiveDateTime| {
+        if rng.below(100) < 30 {
+            let rolled = add_months(anchor, rng.range(1, 6) as u32);
+            if rolled > from && rolled < maturity {
+                return rolled;
+            }
+        }
+        day_between(rng, from, maturity, 1)
+    };
+    let price = |rng: &mut SplitMix64| (notional * rng.decimal(9_500, 10_500, 4)).round_dp(2);
+    if shape != 1 {
+        let prd = pick_date(rng, ied);
+        terms.purchase_date = Some(prd);
+        terms.price_at_purchase_date = Some(price(rng));
+    }
+    if shape != 0 {
+        let from = terms.purchase_date.unwrap_or(ied);
+        let td = pick_date(rng, from);
+        terms.termination_date = Some(td);
+        terms.price_at_termination_date = Some(price(rng));
+    }
+}
+
+/// Progressed contracts: the status date moves into the contract life
+/// (after the initial exchange, before maturity); the terms then describe
+/// the contract as at the status date, so on roughly half the cases the
+/// accrued interest is carried.
+fn progressed_block(rng: &mut SplitMix64, case: &mut CorpusCase) {
+    let (ied, maturity) = dates_of(case);
+    let status_date = day_between(rng, ied, maturity, 20);
+    let notional = case.terms.notional_principal.expect("notional set");
+    let rate = case.terms.nominal_interest_rate.expect("rate set");
+    let terms = &mut case.terms;
+    terms.status_date = Some(status_date);
+    terms.accrued_interest = if rng.flip() {
+        Some((notional * rate * Decimal::new(rng.range(0, 1_000) as i64, 4)).round_dp(6))
+    } else {
+        None
+    };
+}
+
+/// Fees: a basis (`N` or `A`, absent on a fifth, which reads as `N`), a
+/// rate of 0.1 to 2 percent (`N`) or an amount of 1 to 50 (`A`), zero on
+/// one case in sixteen, and a schedule shape: `FECL` alone (anchored at
+/// `IED + FECL`), `FEANX` with `FECL`, `FEANX` alone (paid there and at
+/// maturity) or neither (no `FP`; the accrual is paid at `MD`). A carried
+/// `FEAC` on 30 percent; a quarter of the cases are progressed (the
+/// status date inside the contract life) and one in eight is purchased or
+/// terminated, so the `Feac` initialisation and the `PRD`/`TD` rows are
+/// exercised too; a quarter of the amortizers draw an interest calculation
+/// base, so the fee accrues on `Nt` while the interest accrues on `Ipcb`.
+fn fee_block(rng: &mut SplitMix64, case: &mut CorpusCase) {
+    if rng.below(100) < 25 {
+        progressed_block(rng, case);
+    }
+    if rng.below(8) == 0 {
+        purchase_termination_block(rng, case);
+    }
+    if case.terms.contract_type != ContractType::Pam && rng.below(4) == 0 {
+        calculation_base_block(rng, case);
+    }
+    let (ied, maturity) = dates_of(case);
+    let terms = &mut case.terms;
+    terms.fee_basis = *rng.pick(&[
+        None,
+        Some(FeeBasis::NominalValue),
+        Some(FeeBasis::NominalValue),
+        Some(FeeBasis::AbsoluteValue),
+        Some(FeeBasis::AbsoluteValue),
+    ]);
+    let rate = if rng.below(16) == 0 {
+        Decimal::ZERO
+    } else if terms.fee_basis == Some(FeeBasis::AbsoluteValue) {
+        Decimal::new(rng.range(100, 5_000) as i64, 2)
+    } else {
+        rng.decimal(10, 200, 4)
+    };
+    terms.fee_rate = Some(rate);
+    let shape = rng.below(20);
+    let cycle = {
+        let (length, period) = *rng.pick(&[
+            (1u32, CyclePeriod::Month),
+            (3u32, CyclePeriod::Month),
+            (6u32, CyclePeriod::Month),
+            (1u32, CyclePeriod::Year),
+        ]);
+        cycle_of(length, period, rng.below(2) as u8)
+    };
+    let mut anchor = add_months(ied, rng.range(1, 6) as u32);
+    if anchor >= maturity {
+        anchor = day_between(rng, ied, maturity, 1);
+    }
+    match shape {
+        0..=6 => terms.cycle_of_fee = Some(cycle),
+        7..=15 => {
+            terms.cycle_anchor_date_of_fee = Some(anchor);
+            terms.cycle_of_fee = Some(cycle);
+        }
+        16..=17 => terms.cycle_anchor_date_of_fee = Some(anchor),
+        _ => {}
+    }
+    if rng.below(100) < 30 {
+        terms.fee_accrued = Some(Decimal::new(rng.range(0, 500) as i64, 2));
+    }
+}
+
+/// Default anchors: a scaling block, (amortizers) an interest calculation
+/// base block and a progressed status date on a quarter of the cases each,
+/// then every cycle anchor whose cycle is set is omitted on two thirds,
+/// when its default `IED + cycle` precedes maturity (at least one such
+/// anchor per case). `IPANX` is kept when
+/// `IPCED` was placed off the `IED` grid, so the capitalization end stays
+/// an exact roll of the interest cycle.
+fn default_anchor_block(rng: &mut SplitMix64, case: &mut CorpusCase) {
+    if rng.below(4) == 0 {
+        scaling_block(rng, case);
+    }
+    if case.terms.contract_type != ContractType::Pam && rng.below(4) == 0 {
+        calculation_base_block(rng, case);
+    }
+    if rng.below(4) == 0 {
+        progressed_block(rng, case);
+    }
+    let (ied, maturity) = dates_of(case);
+    let terms = &mut case.terms;
+    let keep_interest_anchor = terms.capitalization_end_date.is_some()
+        && terms.cycle_anchor_date_of_interest_payment != Some(ied);
+    let fits = |cycle: Option<Cycle>| {
+        cycle.is_some_and(|cycle| {
+            add_months(ied, months_of(cycle.period(), cycle.length())) < maturity
+        })
+    };
+    let mut eligible: Vec<&mut Option<NaiveDateTime>> = Vec::new();
+    if !keep_interest_anchor && fits(terms.cycle_of_interest_payment) {
+        eligible.push(&mut terms.cycle_anchor_date_of_interest_payment);
+    }
+    if fits(terms.cycle_of_principal_redemption) {
+        eligible.push(&mut terms.cycle_anchor_date_of_principal_redemption);
+    }
+    if fits(terms.cycle_of_rate_reset) {
+        eligible.push(&mut terms.cycle_anchor_date_of_rate_reset);
+    }
+    if fits(terms.cycle_of_scaling_index) {
+        eligible.push(&mut terms.cycle_anchor_date_of_scaling_index);
+    }
+    if fits(terms.cycle_of_interest_calculation_base) {
+        eligible.push(&mut terms.cycle_anchor_date_of_interest_calculation_base);
+    }
+    let mut omitted = 0;
+    for anchor in eligible.iter_mut() {
+        if rng.below(3) != 0 {
+            **anchor = None;
+            omitted += 1;
+        }
+    }
+    if omitted == 0 && !eligible.is_empty() {
+        let index = rng.below(eligible.len() as u64) as usize;
+        *eligible[index] = None;
+    }
+    late_anchor(rng, case);
+}
+
+/// Anchors at or past maturity on a third of the default-anchor cases: an
+/// explicit anchor of a set cycle at `MD` plus 0 to 120 days, or (without
+/// `IPCED`) a five-year interest cycle whose default `IED + IPCL` falls
+/// past `MD`. Both read as the single schedule element `MD` (SI-038).
+fn late_anchor(rng: &mut SplitMix64, case: &mut CorpusCase) {
+    let (ied, maturity) = dates_of(case);
+    let terms = &mut case.terms;
+    match rng.below(6) {
+        0 if terms.capitalization_end_date.is_none() => {
+            terms.cycle_of_interest_payment = Some(cycle_of(5, CyclePeriod::Year, 1));
+            terms.cycle_anchor_date_of_interest_payment = None;
+            debug_assert!(add_months(ied, 60) > maturity);
+        }
+        1 => {
+            let late = add_days(maturity, rng.range(0, 120) as i64);
+            let mut candidates: Vec<&mut Option<NaiveDateTime>> = Vec::new();
+            if terms.capitalization_end_date.is_none() && terms.cycle_of_interest_payment.is_some()
+            {
+                candidates.push(&mut terms.cycle_anchor_date_of_interest_payment);
+            }
+            if terms.cycle_of_principal_redemption.is_some() {
+                candidates.push(&mut terms.cycle_anchor_date_of_principal_redemption);
+            }
+            if terms.cycle_of_rate_reset.is_some() {
+                candidates.push(&mut terms.cycle_anchor_date_of_rate_reset);
+            }
+            if terms.cycle_of_scaling_index.is_some() {
+                candidates.push(&mut terms.cycle_anchor_date_of_scaling_index);
+            }
+            if terms.cycle_of_interest_calculation_base.is_some() {
+                candidates.push(&mut terms.cycle_anchor_date_of_interest_calculation_base);
+            }
+            if !candidates.is_empty() {
+                let index = rng.below(candidates.len() as u64) as usize;
+                *candidates[index] = Some(late);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Interest calculation base: `NT`, `NTIED` or `NTL`, the base amount
+/// `IPCBA` on most non-`NT` cases (80 to 100 percent of the notional), and
+/// for `NTL` the re-fixing cycle anchored one to six months after the
+/// initial exchange.
+fn calculation_base_block(rng: &mut SplitMix64, case: &mut CorpusCase) {
+    let (ied, maturity) = dates_of(case);
+    let notional = case.terms.notional_principal.expect("notional set");
+    let terms = &mut case.terms;
+    let base = *rng.pick(&[
+        InterestCalculationBase::Nt,
+        InterestCalculationBase::Ntied,
+        InterestCalculationBase::Ntl,
+        InterestCalculationBase::Ntl,
+    ]);
+    terms.interest_calculation_base = Some(base);
+    if base != InterestCalculationBase::Nt && rng.below(100) < 75 {
+        terms.interest_calculation_base_amount =
+            Some((notional * rng.decimal(8_000, 10_000, 4)).round_dp(2));
+    }
+    if base == InterestCalculationBase::Ntl {
+        let (length, period) = *rng.pick(&[
+            (3u32, CyclePeriod::Month),
+            (6u32, CyclePeriod::Month),
+            (1u32, CyclePeriod::Year),
+        ]);
+        let stub = rng.below(2) as u8;
+        let mut anchor = add_months(ied, rng.range(1, 6) as u32);
+        if anchor >= maturity {
+            anchor = ied;
+        }
+        terms.cycle_anchor_date_of_interest_calculation_base = Some(anchor);
+        terms.cycle_of_interest_calculation_base = Some(cycle_of(length, period, stub));
+    }
 }
 
 /// `fmt::Display` adapter for contract type names inside case identifiers.
@@ -726,6 +1262,108 @@ mod tests {
             shifted_calendar > 300,
             "business day shift coverage: {shifted_calendar}"
         );
+    }
+
+    #[test]
+    fn feature_slices_are_deterministic_and_carry_their_feature() {
+        for feature in Feature::ALL {
+            let cases = generate_feature(feature, CORPUS_SEED, FEATURE_CASES);
+            assert_eq!(
+                corpus_hash(&cases),
+                corpus_hash(&generate_feature(feature, CORPUS_SEED, FEATURE_CASES)),
+                "{feature:?} is a pure function of the seed"
+            );
+            let mut ids = BTreeSet::new();
+            let mut types = BTreeSet::new();
+            let mut omitting = 0usize;
+            for case in &cases {
+                assert!(ids.insert(case.id.clone()), "duplicate id {}", case.id);
+                types.insert(case.terms.contract_type);
+                let terms = &case.terms;
+                let ied = terms.initial_exchange_date.expect("ied set");
+                let maturity = terms.maturity_date.expect("maturity set");
+                match feature {
+                    Feature::Scaling => {
+                        assert!(terms.scaling_effect.is_some());
+                        assert!(!case.scaling_index.is_empty());
+                    }
+                    Feature::Prepayment => {
+                        assert!(!case.prepayments.is_empty());
+                        assert!(case
+                            .prepayments
+                            .iter()
+                            .all(|(time, _)| *time > ied && *time < maturity));
+                    }
+                    Feature::PurchaseTermination => {
+                        assert!(terms.purchase_date.is_some() || terms.termination_date.is_some());
+                        if let (Some(prd), Some(td)) = (terms.purchase_date, terms.termination_date)
+                        {
+                            assert!(prd <= td, "{}", case.id);
+                        }
+                    }
+                    Feature::Progressed => {
+                        let status_date = terms.status_date.expect("status date set");
+                        assert!(ied < status_date && status_date < maturity, "{}", case.id);
+                    }
+                    Feature::DayCount => assert!(matches!(
+                        terms.day_count_convention,
+                        Some(
+                            DayCountConvention::Aa
+                                | DayCountConvention::ThirtyE360Isda
+                                | DayCountConvention::TwentyEightE336
+                        )
+                    )),
+                    Feature::InterestCalculationBase => {
+                        assert!(terms.interest_calculation_base.is_some());
+                    }
+                    Feature::Fees => assert!(terms.fee_rate.is_some()),
+                    Feature::DefaultAnchors => {
+                        let omits = [
+                            (
+                                terms.cycle_of_interest_payment,
+                                terms.cycle_anchor_date_of_interest_payment,
+                            ),
+                            (
+                                terms.cycle_of_principal_redemption,
+                                terms.cycle_anchor_date_of_principal_redemption,
+                            ),
+                            (
+                                terms.cycle_of_rate_reset,
+                                terms.cycle_anchor_date_of_rate_reset,
+                            ),
+                            (
+                                terms.cycle_of_scaling_index,
+                                terms.cycle_anchor_date_of_scaling_index,
+                            ),
+                            (
+                                terms.cycle_of_interest_calculation_base,
+                                terms.cycle_anchor_date_of_interest_calculation_base,
+                            ),
+                        ]
+                        .iter()
+                        .any(|(cycle, anchor)| cycle.is_some() && anchor.is_none());
+                        omitting += usize::from(omits);
+                    }
+                }
+            }
+            assert_eq!(
+                types,
+                feature.contract_types().iter().copied().collect(),
+                "{feature:?} cycles its contract types"
+            );
+            if feature == Feature::DefaultAnchors {
+                // Every case whose default precedes maturity omits an anchor.
+                assert!(
+                    omitting >= FEATURE_CASES * 9 / 10,
+                    "{omitting} cases omit an anchor"
+                );
+            }
+        }
+        // The slices leave the 2048-case corpus untouched: no observation
+        // series of the slices appears there.
+        assert!(pinned_corpus()
+            .iter()
+            .all(|case| case.scaling_index.is_empty() && case.prepayments.is_empty()));
     }
 
     #[test]

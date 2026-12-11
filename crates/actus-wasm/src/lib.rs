@@ -3,81 +3,18 @@
 //!
 //! Architecture: a pure-Rust core in [`dto`] (natively testable) plus the
 //! thin `#[wasm_bindgen]` functions below, which exchange **JSON strings**
-//! (never `JsValue` structs). All wire objects use camelCase keys; decimal
-//! values are strings (`"12.34"`); timestamps are `YYYY-MM-DDTHH:MM:SS`
-//! strings.
+//! (never `JsValue` structs). JavaScript sees them under their Rust names
+//! (`evaluate_with_risk`, ...).
 //!
-//! # JSON contract
+//! Wire conventions, shared by every function:
 //!
-//! `contractTypes() -> string` — array of
-//! [`ContractTypeInfo`](actus_model::ContractTypeInfo):
+//! - all wire objects use camelCase keys;
+//! - decimal values are strings (`"12.34"`), exact `Decimal` renderings;
+//! - timestamps are `YYYY-MM-DDTHH:MM:SS` strings;
+//! - errors reject the promise / throw with a plain message string.
 //!
-//! ```json
-//! [{"acronym": "PAM", "identifier": "principalAtMaturity",
-//!   "name": "Principal at Maturity (Released)", "category": "Basic"}]
-//! ```
-//!
-//! `applicability(contractType: string) -> string` — tables of one type;
-//! unknown acronyms reject the call:
-//!
-//! ```json
-//! {"required": ["contractRole", "statusDate", "..."],
-//!  "baseRequired": ["contractRole", "..."],
-//!  "applicable": ["accruedInterest", "..."]}
-//! ```
-//!
-//! `applicabilityMatrix() -> string` — one entry per contract type:
-//!
-//! ```json
-//! [{"acronym": "PAM", "required": ["..."], "baseRequired": ["..."],
-//!   "applicable": ["..."]}]
-//! ```
-//!
-//! `attributeMeta() -> string` — the labelled attribute dictionary:
-//!
-//! ```json
-//! [{"acronym": "NT", "name": "Notional Principal",
-//!   "description": "Current nominal value ...", "dataType": "Real"}]
-//! ```
-//!
-//! `validate(termsJson: string) -> string` — applicability validation with
-//! builder-aligned semantics. Errors: `AttributeNotApplicable`,
-//! `MissingAttribute` (base-required and absent), `UnknownAttribute`.
-//! Per-attribute status: `required-set`, `required-missing`, `optional-set`,
-//! `optional-unset`. `contractType` itself is always allowed.
-//!
-//! ```json
-//! {"valid": false,
-//!  "errors": [{"code": "MissingAttribute", "attribute": "notionalPrincipal"}],
-//!  "termStatus": {"notionalPrincipal": "required-missing",
-//!                 "accruedInterest": "optional-unset"}}
-//! ```
-//!
-//! `evaluate(termsJson: string) -> string` — full event schedule with an
-//! empty risk factor environment (scheduled events only). Errors reject the
-//! promise / throw with a plain message string.
-//!
-//! ```json
-//! {"events": [{"eventDate": "2026-01-01T00:00:00", "eventType": "IED",
-//!              "payoff": "-1000", "currency": "USD",
-//!              "notionalPrincipal": "1000", "nominalInterestRate": "0.05",
-//!              "accruedInterest": "0"}],
-//!  "contractStatus": "active|matured|terminated"}
-//! ```
-//!
-//! `evaluateWithRisk(termsJson: string, scenarioJson: string) -> string` —
-//! the same evaluation under a risk factor scenario (camelCase keys):
-//!
-//! ```json
-//! {"rates": {"<marketObjectCode>": {"<timestamp>": 0.02}},
-//!  "fxRates": {"<CUR2/CUR>": {"<timestamp>": 1.1}},
-//!  "unitPrices": {"<marketObjectCode>": {"<timestamp>": 105}},
-//!  "observedEvents": [{"eventType": "PP", "time": "...", "payoff": "1000"}],
-//!  "creditEvents": [{"time": "...", "performance": "DF"}]}
-//! ```
-//!
-//! Series lookups are step functions: the latest observation at or before
-//! the requested time applies.
+//! Each function documents its JSON shape. The same calls are available
+//! natively through [`dto`], for example [`dto::evaluate_json`].
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -86,7 +23,13 @@ pub mod specs;
 
 use wasm_bindgen::prelude::*;
 
-/// Metadata of every released/implemented contract type as a JSON array.
+/// Metadata of every released/implemented contract type as a JSON array
+/// of [`ContractTypeInfo`](actus_model::ContractTypeInfo):
+///
+/// ```json
+/// [{"acronym": "PAM", "identifier": "principalAtMaturity",
+///   "name": "Principal at Maturity (Released)", "category": "Basic"}]
+/// ```
 #[must_use]
 #[wasm_bindgen]
 pub fn contract_types() -> String {
@@ -97,6 +40,12 @@ pub fn contract_types() -> String {
 /// Applicability tables of one contract type (case-insensitive acronym) as a
 /// JSON object; unknown acronyms throw.
 ///
+/// ```json
+/// {"required": ["contractRole", "statusDate", "..."],
+///  "baseRequired": ["contractRole", "..."],
+///  "applicable": ["accruedInterest", "..."]}
+/// ```
+///
 /// # Errors
 /// The acronym is not a known contract type.
 #[wasm_bindgen]
@@ -106,6 +55,11 @@ pub fn applicability(contract_type: String) -> Result<String, JsValue> {
 
 /// The full applicability matrix (one entry per contract type) as a JSON
 /// array.
+///
+/// ```json
+/// [{"acronym": "PAM", "required": ["..."], "baseRequired": ["..."],
+///   "applicable": ["..."]}]
+/// ```
 #[must_use]
 #[wasm_bindgen]
 pub fn applicability_matrix() -> String {
@@ -113,6 +67,11 @@ pub fn applicability_matrix() -> String {
 }
 
 /// The labelled attribute dictionary as a JSON array.
+///
+/// ```json
+/// [{"acronym": "NT", "name": "Notional Principal",
+///   "description": "Current nominal value ...", "dataType": "Real"}]
+/// ```
 #[must_use]
 #[wasm_bindgen]
 pub fn attribute_meta() -> String {
@@ -123,6 +82,19 @@ pub fn attribute_meta() -> String {
 /// Validates a terms object (JSON string) against the applicability tables
 /// of its contract type; returns the report as a JSON string.
 ///
+/// The semantics are the builders': errors are `AttributeNotApplicable`,
+/// `MissingAttribute` (base-required and absent) and `UnknownAttribute`;
+/// each attribute's status is `required-set`, `required-missing`,
+/// `optional-set` or `optional-unset`. `contractType` itself is always
+/// allowed.
+///
+/// ```json
+/// {"valid": false,
+///  "errors": [{"code": "MissingAttribute", "attribute": "notionalPrincipal"}],
+///  "termStatus": {"notionalPrincipal": "required-missing",
+///                 "accruedInterest": "optional-unset"}}
+/// ```
+///
 /// # Errors
 /// `termsJson` is not a JSON object or does not carry a parseable
 /// `contractType`.
@@ -132,7 +104,16 @@ pub fn validate(terms_json: String) -> Result<String, JsValue> {
 }
 
 /// Evaluates the full event schedule of a terms object (JSON string) and
-/// returns the events plus final contract status as a JSON string.
+/// returns the events plus final contract status as a JSON string. The risk
+/// factor environment is empty, so only scheduled events are produced.
+///
+/// ```json
+/// {"events": [{"eventDate": "2026-01-01T00:00:00", "eventType": "IED",
+///              "payoff": "-1000", "currency": "USD",
+///              "notionalPrincipal": "1000", "nominalInterestRate": "0.05",
+///              "accruedInterest": "0"}],
+///  "contractStatus": "active|matured|terminated"}
+/// ```
 ///
 /// # Errors
 /// `termsJson` does not parse into contract terms, or the engine rejects the
@@ -143,8 +124,16 @@ pub fn evaluate(terms_json: String) -> Result<String, JsValue> {
 }
 
 /// Evaluates the full event schedule of a terms object (JSON string) under a
-/// risk factor scenario (JSON string; see the crate documentation for the
-/// wire shape) and returns the events plus final contract status.
+/// risk factor scenario (JSON string) and returns the events plus final
+/// contract status, shaped as for [`evaluate`]. The scenario:
+///
+/// ```json
+/// {"rates": {"<marketObjectCode>": {"<timestamp>": 0.02}},
+///  "fxRates": {"<CUR2/CUR>": {"<timestamp>": 1.1}},
+///  "unitPrices": {"<marketObjectCode>": {"<timestamp>": 105}},
+///  "observedEvents": [{"eventType": "PP", "time": "...", "payoff": "1000"}],
+///  "creditEvents": [{"time": "...", "performance": "DF"}]}
+/// ```
 ///
 /// Series lookups are step functions: the latest observation at or before
 /// the requested time applies.

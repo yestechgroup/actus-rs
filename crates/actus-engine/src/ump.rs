@@ -3,51 +3,29 @@
 //!
 //! A contract without a scheduled maturity, driven by unscheduled events
 //! observed through [`RiskFactorProvider::observed_events`] (paper section 5,
-//! the `'ev'` observer `O_ev(CID, k, t)`): every observed principal
-//! redemption (`PR`) repays part of the outstanding notional and every
-//! observed principal increase (`PI`) draws more of it (techspec UMP
-//! schedule `t^PR = O^ev(CID, i, t0)`, `i ∈ {PR, PI}`). The initial exchange at `IED` moves the notional (`-sgn x NT` payoff, no
-//! premium — `premiumDiscountAtIED` is not applicable to UMP).
+//! the `'ev'` observer `O_ev(CID, k, t)`, techspec UMP schedule
+//! `t^PR = O^ev(CID, i, t0)`, `i ∈ {PR, PI}`):
 //!
-//! Conventions implemented here, resolved against the paper and the sibling
-//! engines:
+//! - `IED` moves the notional (`-sgn x NT`, no premium);
+//! - an observed `PR` redeems the constant `PRNXT`, capped at the outstanding
+//!   notional, and an observed `PI` draws more principal;
+//! - an observed `IP` pays out the accrual; observed `AD` and `PP` follow the
+//!   PAM rows;
+//! - scheduled interest is capitalised (`IPCI` on `S(IPANX, IPCL, Md)`), and
+//!   rate resets follow the PAM `RR` row on the same window;
+//! - the window ends strictly before `terminationDate`, else before the open
+//!   schedule end (`common::open_schedule_end`);
+//! - `TD` pays the PAM `TD` row and reports [`ContractStatus::Terminated`];
+//!   without it the stream ends after the last event with
+//!   [`ContractStatus::Active`], since no maturity exists.
 //!
-//! - An observed `PI` ([`EventType::PrincipalIncrease`]) is a principal
-//!   increase, the token the LAX `INC` segments use (SI-005, SI-012): the
-//!   period accrual folds into `IPAC`, the notional grows by the role-signed
-//!   observed payoff and the payoff is its negation (a lender pays out the
-//!   drawdown). Older releases read `PI` as an interest payment (#51).
-//! - Observed analysis dates (`AD`) and principal prepayments (`PP`, unless
-//!   `prepaymentEffect = N`) follow the PAM rows, through the same helpers as
-//!   the fixed-income family (SI-012).
-//! - An observed `PR` redeems the state `PRNXT` amount (the terms
-//!   `nextPrincipalRedemptionPayment`, held constant across redemptions so a
-//!   facility with recurring fixed repayments redeems at every observed
-//!   event), capped at the outstanding notional magnitude like the shared
-//!   `apply_principal_redemption` helper of the amortizer family; the period
-//!   accrual folds into `IPAC` before the redemption. The `PR` payoff is
-//!   role-signed (`sgn x NSC x PRNXT`): a lender (`RPA`) receives redemptions.
-//! - An observed `IP` pays `ISC x (IPAC + Y x IPNR x NT)` (the PAM `IP` row)
-//!   and resets `IPAC`, so interest leaves as cash instead of capitalizing.
-//! - Scheduled interest (`IPANX`/`IPCL`) is capitalised: the techspec UMP
-//!   interest schedule is `IPCI = S(IPANX, IPCL, Md)`, adding the accrual
-//!   to the notional at a zero payoff (all eight UMP testbed cases with an
-//!   interest cycle; SI-010). Rate resets (`RRANX`/`RRCL` observing `MOCRR`
-//!   with multiplier and spread, PAM `RR` row) roll on the same window.
-//! - The window ends strictly before the termination date, or without one
-//!   strictly before the open schedule end
-//!   ([`crate::common::open_schedule_end`]: the analysis horizon, the
-//!   techspec's `Md = tmax`, else ten years past the status date). ump04
-//!   reports `to` = 2018-01-01 and its last `IPCI` on 2017-01-01.
-//! - Termination: when `terminationDate` is set, a terminal `TD` event pays
-//!   `sgn x (PTD + IPAC + Y x IPNR x NT)` (the PAM `TD` row), zeroes the
-//!   notional states and reports [`ContractStatus::Terminated`]. Without
-//!   `TD` the stream ends after the last observed event with status
-//!   [`ContractStatus::Active`] — a synthetic maturity would contradict the
-//!   undefined-maturity semantics, so no terminal event exists in that case.
-//! - Events at or before the status date `t0`, observed events at or before
-//!   `IED` (nothing can accrue or redeem before the contract exists) and
-//!   events after `TD` are not observed (the CLM analysis-window idiom).
+//! Events at or before the status date, observed events at or before `IED`
+//! and events after `TD` are not observed.
+//!
+//! Spec readings (docs/spec-interpretations.md): capitalisation, the window
+//! and the observed `PR`, `IP` and `TD` rows SI-010; observed `AD`, `PP` and
+//! `PI` SI-012; credit events SI-015; carried `IPAC` SI-004; rate caps
+//! SI-011; default anchors SI-037.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
@@ -57,7 +35,7 @@ use actus_model::{
     EventType,
 };
 
-use crate::common::{open_schedule_end, reset_rate, role_sign, rolls_before};
+use crate::common::{anchor_or_default, open_schedule_end, reset_rate, role_sign, rolls_before};
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::engine::ContractEngine;
 use crate::event::{sequence_rank, ContractEvent};
@@ -257,7 +235,8 @@ struct Context {
 
 impl Context {
     /// The scheduled `IPCI` and `RR` series (techspec UMP schedule):
-    /// unrolled from `IPANX`/`RRANX ?? IED` by `IPCL`/`RRCL` while the rolled
+    /// unrolled from `IPANX`/`RRANX`, else `IED + IPCL`/`IED + RRCL`
+    /// (SI-037), by `IPCL`/`RRCL` while the rolled
     /// date stays strictly before the window end, observing `MOCRR` at the
     /// roll date. A schedule point shared with an observed event of the same
     /// type is dropped in favor of the observed one.
@@ -270,29 +249,29 @@ impl Context {
         let series = [
             (
                 terms.cycle_of_interest_payment.as_ref(),
-                terms
-                    .cycle_anchor_date_of_interest_payment
-                    .map(normalize_timestamp)
-                    .unwrap_or(self.ied),
+                terms.cycle_anchor_date_of_interest_payment,
                 EventType::InterestCapitalization,
                 Kind::InterestCapitalization,
             ),
             (
                 terms.cycle_of_rate_reset.as_ref(),
-                terms
-                    .cycle_anchor_date_of_rate_reset
-                    .map(normalize_timestamp)
-                    .unwrap_or(self.ied),
+                terms.cycle_anchor_date_of_rate_reset,
                 EventType::RateResetVariable,
                 Kind::RateReset,
             ),
         ];
         for (cycle, anchor, event_type, kind) in series {
+            let eomc = EndOfMonthConvention::Sd;
+            let Some(anchor) =
+                anchor_or_default(anchor.map(normalize_timestamp), cycle, self.ied, eomc)?
+            else {
+                continue;
+            };
             let Some(cycle) = cycle else {
                 continue;
             };
             let end = self.window_end;
-            for time in rolls_before(anchor, cycle, EndOfMonthConvention::Sd, end)? {
+            for time in rolls_before(anchor, cycle, eomc, end)? {
                 if time <= self.ied || time <= self.t0 || time >= end {
                     continue;
                 }
@@ -460,12 +439,45 @@ mod tests {
         assert_eq!(last_ip.time, t("2076-01-14T00:00:00"));
     }
 
+    /// Techspec UMP `IPCI` row: `s = IED + IPCL` when `IPANX` is unset
+    /// (SI-037); from a month-end `IED` the series keeps the rolled day.
+    #[test]
+    fn interest_anchor_defaults_to_ied_plus_cycle() {
+        let mut raw = base_terms();
+        raw["initialExchangeDate"] = json!("2016-01-31T00:00:00");
+        raw["cycleOfInterestPayment"] = json!("P1ML1");
+        raw["terminationDate"] = json!("2016-05-15T00:00:00");
+        raw["priceAtTerminationDate"] = json!("1000");
+        let capitalizations = |raw: &serde_json::Value| -> Vec<NaiveDateTime> {
+            UmpEngine
+                .evaluate(&terms(raw.clone()), &StateProvider::new())
+                .expect("events")
+                .iter()
+                .filter(|e| e.event_type == EventType::InterestCapitalization)
+                .map(|e| e.time)
+                .collect()
+        };
+        let defaulted = capitalizations(&raw);
+        assert_eq!(
+            defaulted,
+            [
+                t("2016-02-29T00:00:00"),
+                t("2016-03-29T00:00:00"),
+                t("2016-04-29T00:00:00"),
+            ]
+        );
+        raw["cycleAnchorDateOfInterestPayment"] = json!("2016-02-29T00:00:00");
+        assert_eq!(capitalizations(&raw), defaulted);
+        // An anchor without a cycle schedules nothing.
+        raw["cycleOfInterestPayment"] = serde_json::Value::Null;
+        assert!(capitalizations(&raw).is_empty());
+    }
+
     /// A carried `accruedInterest` (`IPAC`) is an unsigned attribute; the
     /// state is role-signed like the notional (actus-core
     /// `UndefinedMaturityProfile` initial states: `roleSign x IPAC`, kept by
     /// `STF_IED_PAM`; the same rule as PAM/LAM/NAM, #27). The `RPL` mirror
     /// then negates every payoff and signed state of the `RPA` contract.
-
     #[test]
     fn carried_accrued_interest_is_role_signed() {
         let mut raw = base_terms();

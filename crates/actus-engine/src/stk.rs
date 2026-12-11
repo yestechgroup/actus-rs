@@ -2,38 +2,26 @@
 //! functions; dictionary applicability `STK_*`). COM shares this
 //! implementation without the dividend schedule.
 //!
-//! An equity position. The techspec STK states are only `Prf` and `Sd`: a
-//! position carries no notional state, so every event reports
-//! `notionalPrincipal = 0` (all ten STK and four COM testbed cases). The
-//! payoffs are per unit times the quantity `QT`, which defaults to 1: STK
-//! testbed cases carry no quantity and pay the per-unit price (stk01:
-//! `PRD = -1100` for `PPRD = 1100`), COM cases carry one and multiply
-//! (com03: `PRD = -3 x 700`). See SI-007.
+//! An equity position. It carries no notional state (`notionalPrincipal = 0`
+//! on every event), and every payoff is `sgn x QT x` a per-unit amount, with
+//! the quantity `QT` defaulting to 1:
 //!
-//! - Entry: the purchase cash flow `-sgn x QT x PPRD` settles at
-//!   `purchaseDate` (`PRD`) or, when `initialExchangeDate` is set and
-//!   coincides, at the exchange date. When `IED` and `PRD` differ, `IED`
-//!   emits as a zero-payoff agreement event and the price settles at
-//!   `PRD`. A position without either date was entered before the status
-//!   date and emits no entry event (stk08 to stk10, com02).
-//! - Dividends (`DV`, STK only): the `DVANX`/`DVCL` schedule, each date
-//!   shifted by the business day convention (stk09: 2017-01-01 under `SCF`
-//!   and `MF` pays on 2017-01-02). Each pays `sgn x QT x` the dividend
-//!   observed for `marketObjectCodeOfDividends` at the (shifted) date,
-//!   falling back to the techspec's `CID-DV` series, then to the fixed
-//!   `nextDividendPaymentAmount`, then to zero (SI-007). The series runs
-//!   strictly before `terminationDate`; an open position rolls up to and
-//!   including the analysis horizon ([`crate::common::open_schedule_end`]).
-//!   Without `DVCL` only the anchor pays.
-//! - Sale: the terminal `TD` at `terminationDate` sells the position at
-//!   `sgn x QT x PTD` and reports [`ContractStatus::Terminated`]. The
-//!   per-unit sale price resolves as the market observation of
-//!   `marketObjectCode` at `TD` (rate view, then index view), then
-//!   `priceAtTerminationDate`, then `marketValueObserved`; with none present
-//!   the evaluation reports [`EngineError::MissingAttribute`].
-//! - The ex-dividend date `DVEX` is out of scope: dividends are attributed
-//!   to their schedule dates.
-//! - Events at or before the status date `t0` are not observed.
+//! - **Entry.** `PRD` (or a coinciding `IED`) pays `-sgn x QT x PPRD`; a
+//!   position without either date was entered before the status date and
+//!   emits no entry event.
+//! - **Dividends** (`DV`, STK only). The `DVANX`/`DVCL` schedule, business-day
+//!   shifted, each paying the observed dividend for
+//!   `marketObjectCodeOfDividends` (else the `CID-DV` series, else
+//!   `nextDividendPaymentAmount`). It runs strictly before `terminationDate`,
+//!   or up to the analysis horizon (`common::open_schedule_end`).
+//! - **Sale.** `TD` pays `sgn x QT x` the sale price (the observed
+//!   `marketObjectCode`, else `priceAtTerminationDate`, else
+//!   `marketValueObserved`; none is [`EngineError::MissingAttribute`]) and
+//!   reports [`ContractStatus::Terminated`].
+//!
+//! Events at or before the status date are not observed.
+//!
+//! Spec readings (docs/spec-interpretations.md): SI-007; role sign SI-003.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
