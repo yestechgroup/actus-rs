@@ -28,7 +28,8 @@ which CI holds against the testbeds (`tests/verification.rs`):
 
 - **A**: official testbed, plus an independent oracle and its differential
   corpus (for PAM, LAM, NAM and ANN 2048 cases plus one pinned slice per
-  feature; for CSH, STK, SWPPV and SWAPS one pinned 384-case slice each);
+  feature; for CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS and FUTUR
+  one pinned 384-case slice each);
 - **B**: official testbed, passing except documented testbed defects;
 - **C**: no official testbed: a documented reading with hand-computed unit
   tests.
@@ -49,13 +50,13 @@ and put/call parity) and never-panic fuzzing.
 | UMP | B | `ump` 9/9 | — |  |
 | CSH | A | `csh` 4/4 | yes |  |
 | STK | A | `stk` 10/10 | yes |  |
-| COM | B | `com` 4/4 | — |  |
-| FXOUT | B | `fxout` 12/12 | — |  |
+| COM | A | `com` 4/4 | yes |  |
+| FXOUT | A | `fxout` 12/12 | yes |  |
 | SWPPV | A | `swppv` 14/14 | yes |  |
 | SWAPS | A | `swaps` 11/11 | yes |  |
-| CAPFL | B | `capfl` 4/4 | — | cap − floor = swap leg parity property |
-| OPTNS | B | `optns` 23/23 | — | call − put = forward parity property |
-| FUTUR | B | `futur` 14/14 | — |  |
+| CAPFL | A | `capfl` 4/4 | yes | cap − floor = swap leg parity property |
+| OPTNS | A | `optns` 23/23 | yes | call − put = forward parity property |
+| FUTUR | A | `futur` 14/14 | yes |  |
 | CEG | B | `ceg` 13/14 | — | testbed defect: ceg/guarantee14 (SI-010) |
 | CEC | B | `cec` 15/15 | — |  |
 | BCS | none | — | — | no engine |

@@ -116,11 +116,17 @@ Everything since the crates were imported from `onboarding-os`.
   using `amortizationDate`). `sibling_corpus::generate` draws one pinned
   384-case slice per type, gated against the engine under the oracle's
   derived bound (`tests/differential_siblings.rs`).
+- Sibling oracles for COM, FXOUT, CAPFL, OPTNS and FUTUR (#11), each
+  reproducing its official testbed and gated against the engine on its own
+  pinned 384-case slice. CAPFL evaluates its underlying with the
+  fixed-income oracle.
 - `actus_conformance::oracle_covered_types()`: the types any oracle covers.
-  CSH, STK, SWPPV and SWAPS move to verification tier A.
-- `docs/spec-interpretations.md`: SI-040 to SI-043 (CSH analysis dates
+  CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS and FUTUR move to
+  verification tier A.
+- `docs/spec-interpretations.md`: SI-040 to SI-045 (CSH analysis dates
   before the status date, the SWPPV and SWAPS purchase window, SWAPS single
-  settlement merging, SWPPV interest elements at the initial exchange).
+  settlement merging, SWPPV interest elements at the initial exchange,
+  OPTNS and FUTUR terminations, CAPFL strikes).
 
 ### Changed
 
@@ -275,3 +281,11 @@ Everything since the crates were imported from `onboarding-os`.
   - SWAPS under `deliverySettlement = S` merged congruent `RR`, `RRF`,
     `IPCI` and `PRF` leg events; it now nets `IED`, `IP`, `PR` and `MD`
     only (SI-042).
+  - OPTNS and FUTUR ignored `terminationDate`; `TD` now pays `sgn x PTD`
+    and ends the stream (SI-044).
+  - An OPTNS collar (`CP`) struck its put leg at `optionStrike1`; it now
+    uses `optionStrike2`.
+  - A zero settlement period in months or years (`P0M`, `P0Y`) added one
+    period in OPTNS, FUTUR, FXOUT, CEG and CEC.
+  - CAPFL completed a one-sided cap or floor with the underlying's own
+    strike; the capped run now takes the CAPFL strikes only (SI-045).

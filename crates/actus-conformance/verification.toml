@@ -20,7 +20,8 @@
 # type and has exactly `passing` of `cases` passing; the failing cases are
 # exactly `known_defects`; an `oracle` claim names a type an independent
 # oracle covers (`oracle_covered_types()`: the fixed-income oracle for PAM,
-# LAM, NAM and ANN, the sibling oracles for CSH, STK, SWPPV and SWAPS);
+# LAM, NAM and ANN, the sibling oracles for CSH, STK, COM, FXOUT, SWPPV,
+# SWAPS, CAPFL, OPTNS and FUTUR);
 # tier C names its issue. The `report` binary and the README render
 # it (`cargo run -p actus-conformance --bin report -- --tiers`).
 
@@ -68,12 +69,14 @@ testbeds = "stk:10/10"
 oracle = true
 
 [COM]
-tier = "B"
+tier = "A"
 testbeds = "com:4/4"
+oracle = true
 
 [FXOUT]
-tier = "B"
+tier = "A"
 testbeds = "fxout:12/12"
+oracle = true
 
 [SWPPV]
 tier = "A"
@@ -86,18 +89,21 @@ testbeds = "swaps:11/11"
 oracle = true
 
 [CAPFL]
-tier = "B"
+tier = "A"
 testbeds = "capfl:4/4"
+oracle = true
 note = "cap − floor = swap leg parity property"
 
 [OPTNS]
-tier = "B"
+tier = "A"
 testbeds = "optns:23/23"
+oracle = true
 note = "call − put = forward parity property"
 
 [FUTUR]
-tier = "B"
+tier = "A"
 testbeds = "futur:14/14"
+oracle = true
 
 [CEG]
 tier = "B"

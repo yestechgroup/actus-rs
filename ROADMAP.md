@@ -43,7 +43,7 @@ issues (it needs `gh` with write access).
 
 | Area | Finding |
 |------|---------|
-| Verification breadth | All 18 engines now run against official testbeds: 275/277 contracts pass, and the two failures are documented testbed quirks (vendor README 10 and 11). The 4 fixed-income types have the oracle and CSH, STK, SWPPV and SWAPS have sibling oracles (`actus-conformance::sibling_oracle`, one pinned 384-case slice each); the other 10 have no independent implementation to compare against. |
+| Verification breadth | All 18 engines now run against official testbeds: 275/277 contracts pass, and the two failures are documented testbed quirks (vendor README 10 and 11). The 4 fixed-income types have the oracle and CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS and FUTUR have sibling oracles (`actus-conformance::sibling_oracle`, one pinned 384-case slice each); LAX, CLM, UMP, CEG and CEC have no independent implementation to compare against. |
 | Known defects | Issues #2–#8 are spec-behaviour gaps in the loan family: PP/PY events, contract performance, scaling re-fixing, post-t0 status date crash, LAM over-redemption. PP/PY (SI-012, SI-013) and contract performance (SI-015, #4) are now addressed. |
 | Corpus exclusions | Closed in v0.3 except fees: scaling (`SC`), prepayment/penalty (`PP`/`PY`), purchase/termination, progressed contracts (`IED < SD`), the `Aa`/`30E360ISDA`/`28E336` day counts and the `NTIED`/`NTL` interest calculation bases each have a pinned 384-case differential slice (`tests/differential_features.rs`). Fees (`FP`) remain excluded because the fixed-income engines do not implement the `FP` event or the `Feac` accrual yet; zero-coupon terms and `fixingDays` are also outside the corpus (`corpus.rs` docs). |
 | Missing types | BCS, CDSWP and MAR are in the dictionary as "Implemented" but have no engine. |
@@ -107,9 +107,9 @@ Tracking: [#11](https://github.com/yestechgroup/actus-rs/issues/11)
 
 Every contract type gets a second, independent opinion.
 
-- Extend the oracle (or add sibling oracles) to UMP, CLM, COM, FXOUT, CAPFL,
-  OPTNS, FUTUR, CEG and CEC, and extend the corpus generator to match. CSH,
-  STK, SWPPV and SWAPS have sibling oracles (`sibling_oracle`,
+- Extend the oracle (or add sibling oracles) to UMP, CLM, CEG and CEC, and
+  extend the corpus generator to match. CSH, STK, COM, FXOUT, SWPPV, SWAPS,
+  CAPFL, OPTNS and FUTUR have sibling oracles (`sibling_oracle`,
   `tests/differential_siblings.rs`).
 - Cross-implementation differential against the reference Java `actus-core`:
   a one-off recorder produces JSON vectors, which are vendored so the tests
