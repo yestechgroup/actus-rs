@@ -198,6 +198,8 @@ Everything since the crates were imported from `onboarding-os`.
   points (`evaluate_json`, `evaluate_json_with_risk`, `validate_json`,
   `applicability_json`, `evaluate_terms`) and `ContractTerms` parsing carry
   runnable doctests on a minimal PAM.
+- `crates/actus-engine/tests/module_doc_length.rs` fails when a module doc
+  under any crate's `src/` (outside `generated/`) exceeds 40 lines.
 
 ### Fixed
 
