@@ -315,6 +315,48 @@ actus_enum! {
 }
 
 actus_enum! {
+    /// ACTUS attribute `BDR` — Boundary Direction (dictionary
+    /// `boundaryDirection`): which observed value of the underlying counts
+    /// as a crossing of the `BCS` boundary at a monitoring time.
+    pub enum BoundaryDirection {
+        /// `INCR` — from below: the observed value is greater than or equal
+        /// to the boundary value.
+        FromBelow => "INCR",
+        /// `DECR` — from above: the observed value is less than or equal to
+        /// the boundary value.
+        FromAbove => "DECR",
+    }
+}
+
+actus_enum! {
+    /// ACTUS attribute `BEF` — Boundary Effect (dictionary
+    /// `boundaryEffect`): which leg, if any, is active after a `BCS`
+    /// boundary crossing. Monitoring stops at the crossing.
+    pub enum BoundaryEffect {
+        /// `INFIL` — knock in the first leg.
+        KnockInFirstLeg => "INFIL",
+        /// `INSEL` — knock in the second leg.
+        KnockInSecondLeg => "INSEL",
+        /// `OUT` — knock out the active leg: no leg is active afterwards.
+        KnockOut => "OUT",
+    }
+}
+
+actus_enum! {
+    /// ACTUS attribute `BLIA` — Boundary Leg Initially Active (dictionary
+    /// `boundaryLegInitiallyActive`, default: no active leg): the leg of a
+    /// `BCS` that is active when the contract starts.
+    pub enum BoundaryLeg {
+        /// `FIL` — the first leg.
+        FirstLeg => "FIL",
+        /// `SEL` — the second leg.
+        SecondLeg => "SEL",
+        /// `Null` — no leg.
+        Null => "Null",
+    }
+}
+
+actus_enum! {
     /// ACTUS attribute `OPTP` — Option Type (dictionary `optionType`): the
     /// direction of the option right. Combined with `CNTRL`, which defines
     /// whether the creator is the buyer or the seller of the right.
@@ -502,6 +544,30 @@ mod tests {
             serde_json::json!("INC")
         );
         assert!(ArrayIncDec::from_str("INCDEC").is_err());
+    }
+
+    /// The boundary vocabularies use the dictionary acronyms, including the
+    /// mixed-case `Null` of `boundaryLegInitiallyActive`.
+    #[test]
+    fn boundary_tokens_round_trip() {
+        for token in ["INCR", "DECR"] {
+            let value = BoundaryDirection::from_str(token).expect(token);
+            assert_eq!(value.to_string(), token);
+        }
+        for token in ["INFIL", "INSEL", "OUT"] {
+            let value = BoundaryEffect::from_str(token).expect(token);
+            assert_eq!(value.to_string(), token);
+        }
+        for token in ["FIL", "SEL", "Null"] {
+            let value: BoundaryLeg = serde_json::from_value(serde_json::json!(token)).expect(token);
+            assert_eq!(
+                serde_json::to_value(value).unwrap(),
+                serde_json::json!(token)
+            );
+        }
+        assert!(BoundaryLeg::from_str("NULL").is_err());
+        assert!(BoundaryDirection::from_str("UP").is_err());
+        assert_eq!(BoundaryEffect::all().len(), 3);
     }
 
     #[test]
