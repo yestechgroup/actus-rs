@@ -1083,3 +1083,84 @@ Open points:
 - *Differential gate.* The interest calculation base slice of the corpus
   (#10) compares 384 LAM, NAM and ANN cases, including the `IPCB` state,
   against the oracle's independent reading of the rows above.
+
+---
+
+## SI-021: Fees (`FP`, `Feac`) in PAM, LAM, NAM, ANN and LAX
+
+**Section.**
+- PAM schedule `FP` row (techspec l. 796–800):
+  `t^FP = S(s, FECL, T^MD)` with `s = FEANX`, else `IED + FECL`; undefined
+  when `FER` is undefined or 0. LAM, NAM, ANN and LAX repeat it ("Same as
+  PAM").
+- PAM states table `Feac` row (l. 858–861): 0 without `FER`, else `FEAC`,
+  else `Y(t^FP−, t0) Nt FER` (`FEB = 'N'`), else
+  `Y(t^FP−, t0) / Y(t^FP−, t^FP+) FER`.
+- The `Feac` line of every state transition (for example `PP`,
+  l. 903–913): `Feac⁺ = Feac⁻ + Y(Sd⁻, t) Nt⁻ FER` if `FEB = 'N'`, else
+  `Y(t^FP−, t) / Y(t^FP−, t^FP+) sgn FER`, with
+  `t^FP− = sup t ∈ t^FP | t < t0` and `t^FP+ = inf t ∈ t^FP | t > t0`.
+- PAM `FP` row (l. 931–940): the payoff is `sgn FER` (`'A'`) or
+  `FER Y(Sd⁻, t) Nt⁻ + Feac⁻` (`'N'`); `Ipac` accrues and `Feac⁺ = 0`.
+- `MD` pays `Nsc Nt + Isc Ipac + Feac` and zeroes `Feac`; `TD` zeroes it
+  (l. 896–902, 953–961).
+- The schedule function (l. 396–400): `S(s, ∅, T) = (s, T)`.
+- Dictionary `feeBasis` has no default.
+
+**Question.** The fixed-income engines read no fee term: they scheduled no
+`FP` and never accrued `Feac` (only CEG charged fees, SI-010). Implementing
+the rows leaves these points open:
+- the `t^FP−`/`t^FP+` lines are written relative to `t0`, not to the event
+  time `t`;
+- what `t^FP−` is before the first `FP`, and what `Feac` becomes after the
+  last one (no `t^FP+`);
+- whether `t^FP−` includes an `FP` at the event time itself (an `IP` or
+  `PR` on the same date follows the `FP`, sequence 2);
+- the sign of a carried `FEAC` (an unsigned attribute) and of the `t0`
+  formula for `FEB = A`, which omits `sgn`;
+- the meaning of an absent `FEB`;
+- the accrual base of the amortizers, whose interest accrues on `Ipcb`;
+- whether anything accrues before `IED`, and whether the maturity element
+  belongs to the `FP` series.
+
+**Chosen.**
+- **Schedule.** `FP` is `S(FEANX, FECL, MD)`, anchored at `IED + FECL`
+  without `FEANX`, `(FEANX, MD)` without `FECL`, and undefined without
+  either or when `FER` is absent or 0. The maturity element is kept: it
+  pays before `MD` (sequence 2 < 19), so `MD` adds a `Feac` of zero unless
+  the series is undefined. Elements before `IED` or after `MD` are dropped.
+- **`t0` is `t`.** The accrual lines are read with the event time `t` in
+  place of `t0`: anchored at `t0` the `FEB = A` share would freeze at its
+  status-date value.
+- **Fee period.** `t^FP−` is the last `FP` applied (else `IED`), so an event
+  on an `FP` date after the `FP` sees a zero share; `t^FP+` is the first
+  `FP` strictly after `t`. Without a next `FP`, or on a zero-length period,
+  `Feac` keeps its value.
+- **Signs.** `Feac` is role-signed throughout: a carried `FEAC` enters as
+  `sgn FEAC`, as the engines carry `IPAC` (nam04), and the `FEB = A` share
+  carries `sgn` at `t0` as in the transitions. `FEB = N` is signed through
+  `Nt`.
+- **Basis.** An absent `FEB` reads as `N`, the rate reading CEG already
+  uses. Under `A` the first transition after `IED` replaces a carried
+  `FEAC` with the share.
+- **Accrual base.** `Nt`, for every type, as every row states, also when
+  `Ipcb` accrues the interest.
+- **Before `IED`.** Nothing accrues at or before `IED` (the `IED` row has
+  no `Feac` line); `Feac` keeps its initial value until then.
+- **Progressed contracts.** Without `FEAC`, `Feac(t0)` is the accrual
+  since the last `FP` before `t0`, else since `IED`.
+- **One place.** The shared fixed-income loop initialises and accrues
+  `Feac` before every transition (`fixed_income::Fees`); each engine's `FP`
+  arm only pays and resets it. `PRD` leaves the fee out of the price, as
+  its row does.
+
+**Evidence.**
+- *Testbeds.* No PAM, LAM, NAM, ANN or LAX case sets a fee term (only CEG
+  does), so every testbed is unaffected; the report stays at 276/277.
+- *Snapshot.* Unchanged: no snapshot case of these types carries fees.
+- *Tests.* `crates/actus-engine/tests/fees.rs` hand-computes the series,
+  both bases, the role signs, a carried `FEAC`, the `MD` and `TD` rows and
+  progressed contracts across all five types.
+- *Differential gate.* The fee slice of the corpus (#10) compares 384 PAM,
+  LAM, NAM and ANN cases, `Feac` included, against the oracle's independent
+  reading of the rows above.

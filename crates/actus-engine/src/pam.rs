@@ -6,7 +6,8 @@
 //! `IPCI` capitalization series while `IPCED` is in the future, the `IP`
 //! interest series anchored at `IPANX`, the `RR` rate reset series anchored
 //! at `RRANX`, the `SC` scaling index series anchored at `SCANX` (SI-016),
-//! the purchase/termination pair `PRD`/`TD` and `MD`.
+//! the `FP` fee series anchored at `FEANX` (SI-021), the
+//! purchase/termination pair `PRD`/`TD` and `MD`.
 //!
 //! Conventions implemented here, resolved against the official testbed:
 //!
@@ -108,6 +109,7 @@ impl Slot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     InitialExchange,
+    FeePayment,
     InterestPayment,
     InterestCapitalization,
     RateReset,
@@ -137,6 +139,7 @@ impl Kind {
     fn event_type(self) -> EventType {
         match self {
             Kind::InitialExchange => EventType::InitialExchange,
+            Kind::FeePayment => EventType::FeePayment,
             Kind::InterestPayment => EventType::InterestPayment,
             Kind::InterestCapitalization => EventType::InterestCapitalization,
             Kind::RateReset => EventType::RateResetVariable,
@@ -183,6 +186,7 @@ impl ContractEngine for PamEngine {
             ctx.schedule(terms)?,
             risk,
             terms,
+            fixed_income::Fees::new(&ctx.conventions(), ctx.ied, ctx.sgn, terms)?,
             || progressed_initial(&ctx, terms),
             || Ok(initial_state(terms)),
             |state, slot| ctx.apply(state, slot, terms, risk),
@@ -279,6 +283,10 @@ impl Context {
         // The `SC` series (techspec PAM schedule row SC, SI-016).
         for timing in scaling_index_schedule(&self.conventions(), terms)? {
             slots.push(Slot::timed(Kind::ScalingIndexFixing, timing));
+        }
+        // The `FP` series (techspec PAM schedule row FP, SI-021).
+        for timing in fixed_income::fee_schedule(&self.conventions(), self.ied, terms)? {
+            slots.push(Slot::timed(Kind::FeePayment, timing));
         }
         slots.sort_by_key(|slot| (slot.calc, slot.kind.priority()));
         Ok(slots)
@@ -394,6 +402,7 @@ impl Context {
                     .ok_or(EngineError::MissingAttribute("nextResetRate"))?;
                 Decimal::ZERO
             }
+            Kind::FeePayment => fixed_income::apply_fee_payment(state, accrual, self.sgn, terms)?,
             Kind::ScalingIndexFixing => {
                 fixed_income::apply_scaling_index_fixing(state, accrual, slot.calc, terms, risk)?
             }
