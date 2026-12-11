@@ -255,8 +255,8 @@ fn leg_registry() -> EngineRegistry {
     registry
 }
 
-/// Evaluates one leg under its own terms.
-fn evaluate_leg(
+/// Evaluates one leg under its own terms (also the BNDCP bond).
+pub(crate) fn evaluate_leg(
     reference: &ContractReference,
     risk: &dyn RiskFactorProvider,
 ) -> Result<Vec<ContractEvent>, EngineError> {

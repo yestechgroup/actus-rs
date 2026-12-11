@@ -467,6 +467,15 @@ pub const COM_APPLICABLE: &[&str] = &[
     "unit",
 ];
 
+/// `BNDCP` applicability: required of contract type `BNDCP`.
+pub const BNDCP_REQUIRED: &[&str] = &[];
+
+/// `BNDCP` applicability: base required of contract type `BNDCP`.
+pub const BNDCP_BASE_REQUIRED: &[&str] = &[];
+
+/// `BNDCP` applicability: applicable of contract type `BNDCP`.
+pub const BNDCP_APPLICABLE: &[&str] = &[];
+
 /// `CDSWP` applicability: required of contract type `CDSWP`.
 pub const CDSWP_REQUIRED: &[&str] = &[];
 
@@ -1542,6 +1551,11 @@ pub fn tables(t: ContractType) -> Applicability {
             required: COM_REQUIRED,
             base_required: COM_BASE_REQUIRED,
             applicable: COM_APPLICABLE,
+        },
+        ContractType::Bndcp => Applicability {
+            required: BNDCP_REQUIRED,
+            base_required: BNDCP_BASE_REQUIRED,
+            applicable: BNDCP_APPLICABLE,
         },
         ContractType::Cdswp => Applicability {
             required: CDSWP_REQUIRED,

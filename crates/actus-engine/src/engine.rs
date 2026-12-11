@@ -78,8 +78,9 @@ impl EngineRegistry {
     }
 
     /// A registry with every contract type engine of this crate: all 21
-    /// dictionary types. BCS, CDSWP and MAR are preview (tier C) readings
-    /// without a techspec section or testbed (SI-030 to SI-033).
+    /// dictionary types and BNDCP. BCS, CDSWP, MAR and BNDCP are preview
+    /// (tier C) readings without a techspec section or testbed (SI-030 to
+    /// SI-033, SI-051).
     ///
     /// This is the registry [`evaluate`] uses, and the one the conformance
     /// harness and the WASM bindings use.
@@ -107,6 +108,7 @@ impl EngineRegistry {
         registry.register(Box::new(crate::bcs::BcsEngine));
         registry.register(Box::new(crate::cdswp::CdswpEngine));
         registry.register(Box::new(crate::mar::MarEngine));
+        registry.register(Box::new(crate::bndcp::BndcpEngine));
         registry
     }
 
@@ -227,11 +229,16 @@ mod tests {
         }
     }
 
-    /// BCS, CDSWP and MAR were the last types without an engine; with
-    /// empty terms their preview engines report the missing structure.
+    /// BCS, CDSWP, MAR and BNDCP have preview engines; with empty terms
+    /// they report the missing structure.
     #[test]
     fn preview_types_reach_their_engines() {
-        for contract_type in [ContractType::Bcs, ContractType::Cdswp, ContractType::Mar] {
+        for contract_type in [
+            ContractType::Bcs,
+            ContractType::Cdswp,
+            ContractType::Mar,
+            ContractType::Bndcp,
+        ] {
             let err = evaluate(&terms_of(contract_type), &StateProviderStub).unwrap_err();
             assert!(
                 matches!(err, EngineError::MissingAttribute("contractStructure")),
@@ -259,7 +266,10 @@ mod tests {
             assert_eq!(unsupported, !registered, "{contract_type:?}");
             reached += usize::from(registered);
         }
-        assert_eq!(reached, 21, "one engine per dictionary type");
+        assert_eq!(
+            reached, 22,
+            "one engine per dictionary type, plus the BNDCP preview"
+        );
         assert_eq!(reached, ContractType::ALL.len());
     }
 

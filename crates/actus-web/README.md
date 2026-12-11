@@ -9,13 +9,15 @@ SVG/div charts; no CSS frameworks or JS chart libraries.
 
 ## Features
 
-- **Contract explorer**: all 21 dictionary contract types in a searchable
-  sidebar, each with an engine that evaluates its schedule. BCS, CDSWP and
-  MAR are preview (tier C) readings without a techspec section or testbed
-  (`docs/spec-interpretations.md` SI-030 to SI-033); their descriptions say
-  so, and the CDSWP and MAR forms follow the preview applicability tables
-  (`actus_model::interpreted`), since the dictionary has none.
-- **Applicability matrix**: 21 × 124 heatmap (`required` / base-required /
+- **Contract explorer**: all 21 dictionary contract types, plus BNDCP (bond
+  with a call or put option), in a searchable sidebar, each with an engine
+  that evaluates its schedule. BCS, CDSWP, MAR and BNDCP are preview (tier
+  C) readings without a techspec section or testbed
+  (`docs/spec-interpretations.md` SI-030 to SI-033, SI-051); their
+  descriptions say so, and the CDSWP, MAR and BNDCP forms follow the
+  preview applicability tables (`actus_model::interpreted`), since the
+  dictionary has none.
+- **Applicability matrix**: 22 × 124 heatmap (`required` / base-required /
   applicable / not-applicable) with dictionary tooltips on the column
   headers; click a row to open that contract type.
 - **Live validation**: every edit runs the WASM `validate()` — inline

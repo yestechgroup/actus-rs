@@ -7,6 +7,20 @@ minor versions may break the API).
 
 ## [Unreleased]
 
+### Added
+
+- BNDCP, bond with a call or put option, as a preview engine (tier C,
+  SI-051). The dictionary v1.4 taxonomy lists `convertibleNote` (`BNDCP`)
+  without a status, terms, matrix, techspec section or testbed; the
+  generator now admits it as a `Preview` contract type
+  (`ContractType::Bndcp`) with preview applicability tables in
+  `actus_model::interpreted`. The engine wraps a PAM, LAM, LAX, NAM or ANN
+  bond (`contractStructure`, role `UDL`): an exercise (`exerciseDate`, or
+  an observed `XD`) inside the European, Bermudan or American window ends
+  the bond with `XD` and an `STD` redemption of `OPS1 x Nt` plus accrued
+  interest after `settlementPeriod`; without one the stream is the bond's.
+  The WASM forms and the Explorer offer it.
+
 ## [0.4.0] - 2026-12-11
 
 Milestone v0.4, Verification depth (#11). Every type with an official

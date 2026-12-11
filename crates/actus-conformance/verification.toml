@@ -136,3 +136,8 @@ note = "preview reading SI-031"
 tier = "C"
 issue = 11
 note = "preview reading SI-032"
+
+[BNDCP]
+tier = "C"
+issue = 11
+note = "preview reading SI-051"

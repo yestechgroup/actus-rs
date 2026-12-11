@@ -1,0 +1,234 @@
+[
+ {
+  "name": "callable-not-called",
+  "terms": {
+   "contractType": "BNDCP",
+   "contractID": "callable01",
+   "contractRole": "RPA",
+   "statusDate": "2025-12-31T00:00:00",
+   "currency": "USD",
+   "optionType": "C",
+   "optionExerciseType": "B",
+   "optionStrike1": "1",
+   "optionExerciseEndDate": "2030-01-01T00:00:00",
+   "contractStructure": [
+    {
+     "object": {
+      "contractType": "PAM",
+      "contractID": "bond01",
+      "contractRole": "RPA",
+      "statusDate": "2025-12-31T00:00:00",
+      "contractDealDate": "2025-12-31T00:00:00",
+      "currency": "USD",
+      "notionalPrincipal": "1000000",
+      "initialExchangeDate": "2026-01-01T00:00:00",
+      "maturityDate": "2031-01-01T00:00:00",
+      "nominalInterestRate": "0.05",
+      "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+      "cycleOfInterestPayment": "P6ML0",
+      "dayCountConvention": "30E360"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "UDL"
+    }
+   ]
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {},
+   "observedEvents": [],
+   "creditEvents": []
+  }
+ },
+ {
+  "name": "bermudan-call-at-par",
+  "terms": {
+   "contractType": "BNDCP",
+   "contractID": "callable01",
+   "contractRole": "RPA",
+   "statusDate": "2025-12-31T00:00:00",
+   "currency": "USD",
+   "optionType": "C",
+   "optionExerciseType": "B",
+   "optionStrike1": "1",
+   "optionExerciseEndDate": "2030-01-01T00:00:00",
+   "contractStructure": [
+    {
+     "object": {
+      "contractType": "PAM",
+      "contractID": "bond01",
+      "contractRole": "RPA",
+      "statusDate": "2025-12-31T00:00:00",
+      "contractDealDate": "2025-12-31T00:00:00",
+      "currency": "USD",
+      "notionalPrincipal": "1000000",
+      "initialExchangeDate": "2026-01-01T00:00:00",
+      "maturityDate": "2031-01-01T00:00:00",
+      "nominalInterestRate": "0.05",
+      "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+      "cycleOfInterestPayment": "P6ML0",
+      "dayCountConvention": "30E360"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "UDL"
+    }
+   ]
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {},
+   "observedEvents": [
+    {
+     "eventType": "XD",
+     "time": "2028-01-01T00:00:00"
+    }
+   ],
+   "creditEvents": []
+  }
+ },
+ {
+  "name": "american-put-above-par",
+  "terms": {
+   "contractType": "BNDCP",
+   "contractID": "callable01",
+   "contractRole": "RPA",
+   "statusDate": "2025-12-31T00:00:00",
+   "currency": "USD",
+   "optionType": "P",
+   "optionExerciseType": "A",
+   "optionStrike1": "1.02",
+   "optionExerciseEndDate": "2030-01-01T00:00:00",
+   "contractStructure": [
+    {
+     "object": {
+      "contractType": "PAM",
+      "contractID": "bond01",
+      "contractRole": "RPA",
+      "statusDate": "2025-12-31T00:00:00",
+      "contractDealDate": "2025-12-31T00:00:00",
+      "currency": "USD",
+      "notionalPrincipal": "1000000",
+      "initialExchangeDate": "2026-01-01T00:00:00",
+      "maturityDate": "2031-01-01T00:00:00",
+      "nominalInterestRate": "0.05",
+      "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+      "cycleOfInterestPayment": "P6ML0",
+      "dayCountConvention": "30E360"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "UDL"
+    }
+   ],
+   "settlementPeriod": "P5D"
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {},
+   "observedEvents": [
+    {
+     "eventType": "XD",
+     "time": "2027-03-01T00:00:00"
+    }
+   ],
+   "creditEvents": []
+  }
+ },
+ {
+  "name": "european-call-exercise-date",
+  "terms": {
+   "contractType": "BNDCP",
+   "contractID": "callable01",
+   "contractRole": "RPA",
+   "statusDate": "2025-12-31T00:00:00",
+   "currency": "USD",
+   "optionType": "C",
+   "optionExerciseType": "E",
+   "optionStrike1": "1.01",
+   "optionExerciseEndDate": "2030-01-01T00:00:00",
+   "contractStructure": [
+    {
+     "object": {
+      "contractType": "PAM",
+      "contractID": "bond01",
+      "contractRole": "RPA",
+      "statusDate": "2025-12-31T00:00:00",
+      "contractDealDate": "2025-12-31T00:00:00",
+      "currency": "USD",
+      "notionalPrincipal": "1000000",
+      "initialExchangeDate": "2026-01-01T00:00:00",
+      "maturityDate": "2031-01-01T00:00:00",
+      "nominalInterestRate": "0.05",
+      "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+      "cycleOfInterestPayment": "P6ML0",
+      "dayCountConvention": "30E360"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "UDL"
+    }
+   ],
+   "exerciseDate": "2030-01-01T00:00:00"
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {},
+   "observedEvents": [],
+   "creditEvents": []
+  }
+ },
+ {
+  "name": "issuer-callable-amortizer",
+  "terms": {
+   "contractType": "BNDCP",
+   "contractID": "callable01",
+   "contractRole": "RPL",
+   "statusDate": "2025-12-31T00:00:00",
+   "currency": "USD",
+   "optionType": "C",
+   "optionExerciseType": "B",
+   "optionStrike1": "1",
+   "optionExerciseEndDate": "2030-01-01T00:00:00",
+   "contractStructure": [
+    {
+     "object": {
+      "contractType": "LAM",
+      "contractID": "loan01",
+      "contractRole": "RPA",
+      "statusDate": "2025-12-31T00:00:00",
+      "contractDealDate": "2025-12-31T00:00:00",
+      "currency": "USD",
+      "notionalPrincipal": "1000000",
+      "initialExchangeDate": "2026-01-01T00:00:00",
+      "maturityDate": "2031-01-01T00:00:00",
+      "nominalInterestRate": "0.05",
+      "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+      "cycleOfInterestPayment": "P6ML0",
+      "dayCountConvention": "30E360",
+      "nextPrincipalRedemptionPayment": "100000",
+      "cycleAnchorDateOfPrincipalRedemption": "2026-07-01T00:00:00",
+      "cycleOfPrincipalRedemption": "P6ML0"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "UDL"
+    }
+   ],
+   "purchaseDate": "2026-03-01T00:00:00",
+   "priceAtPurchaseDate": "990000"
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {},
+   "observedEvents": [
+    {
+     "eventType": "XD",
+     "time": "2027-07-01T00:00:00"
+    }
+   ],
+   "creditEvents": []
+  }
+ }
+]

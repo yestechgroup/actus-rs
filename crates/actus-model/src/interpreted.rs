@@ -1,12 +1,13 @@
 //! Applicability tables the engines read, for every contract type.
 //!
-//! The dictionary v1.4 applicability matrix has no column for `CDSWP`
-//! (Credit Default Swap) and `MAR` (Margining): their generated tables
+//! The dictionary v1.4 applicability matrix has no column for `BNDCP`
+//! (bond with a call or put option), `CDSWP` (Credit Default Swap) and
+//! `MAR` (Margining): their generated tables
 //! ([`crate::applicability::tables`]) are empty, so no attribute would be
-//! applicable. The engines implement a preview reading of both types
-//! (docs/spec-interpretations.md SI-031 and SI-032), and this module
-//! supplies the attributes those readings consume (SI-033). Every other
-//! type returns its generated dictionary table unchanged.
+//! applicable. The engines implement a preview reading of these types
+//! (docs/spec-interpretations.md SI-031, SI-032 and SI-051), and this
+//! module supplies the attributes those readings consume (SI-033). Every
+//! other type returns its generated dictionary table unchanged.
 //!
 //! Use [`tables`] wherever terms are validated against what an engine
 //! evaluates (the WASM validator, the Explorer forms); use the generated
@@ -14,6 +15,55 @@
 
 use crate::generated::applicability::{self, Applicability};
 use crate::generated::contract_type::ContractType;
+
+/// `BNDCP` (preview reading, SI-051): the attributes the engine requires.
+pub const BNDCP_REQUIRED: &[&str] = &[
+    "contractID",
+    "contractRole",
+    "contractStructure",
+    "contractType",
+    "optionExerciseType",
+    "optionStrike1",
+    "optionType",
+    "statusDate",
+];
+
+/// `BNDCP` (preview reading, SI-051): the base-required attributes.
+pub const BNDCP_BASE_REQUIRED: &[&str] = &[
+    "contractRole",
+    "contractStructure",
+    "optionExerciseType",
+    "optionStrike1",
+    "optionType",
+    "statusDate",
+];
+
+/// `BNDCP` (preview reading, SI-051): the attributes the engine reads, plus
+/// the administrative identifiers.
+pub const BNDCP_APPLICABLE: &[&str] = &[
+    "businessDayConvention",
+    "calendar",
+    "contractDealDate",
+    "contractID",
+    "contractRole",
+    "contractStructure",
+    "contractType",
+    "counterpartyID",
+    "creatorID",
+    "currency",
+    "endOfMonthConvention",
+    "exerciseDate",
+    "optionExerciseEndDate",
+    "optionExerciseType",
+    "optionStrike1",
+    "optionType",
+    "priceAtPurchaseDate",
+    "priceAtTerminationDate",
+    "purchaseDate",
+    "settlementPeriod",
+    "statusDate",
+    "terminationDate",
+];
 
 /// `CDSWP` (preview reading, SI-031): the attributes the engine requires.
 pub const CDSWP_REQUIRED: &[&str] = &[
@@ -104,17 +154,26 @@ pub const MAR_APPLICABLE: &[&str] = &[
 ];
 
 /// Whether the type's tables come from a preview reading rather than the
-/// dictionary matrix (`CDSWP`, `MAR`).
+/// dictionary matrix (`BNDCP`, `CDSWP`, `MAR`).
 #[must_use]
 pub fn is_interpreted(t: ContractType) -> bool {
-    matches!(t, ContractType::Cdswp | ContractType::Mar)
+    matches!(
+        t,
+        ContractType::Bndcp | ContractType::Cdswp | ContractType::Mar
+    )
 }
 
 /// The applicability tables of a contract type as the engines read them:
-/// the preview readings for `CDSWP` and `MAR`, the dictionary otherwise.
+/// the preview readings for `BNDCP`, `CDSWP` and `MAR`, the dictionary
+/// otherwise.
 #[must_use]
 pub fn tables(t: ContractType) -> Applicability {
     match t {
+        ContractType::Bndcp => Applicability {
+            required: BNDCP_REQUIRED,
+            base_required: BNDCP_BASE_REQUIRED,
+            applicable: BNDCP_APPLICABLE,
+        },
         ContractType::Cdswp => Applicability {
             required: CDSWP_REQUIRED,
             base_required: CDSWP_BASE_REQUIRED,
@@ -149,7 +208,7 @@ mod tests {
     /// lists are sorted, and every required attribute is applicable.
     #[test]
     fn preview_tables_are_consistent_dictionary_terms() {
-        for t in [ContractType::Cdswp, ContractType::Mar] {
+        for t in [ContractType::Bndcp, ContractType::Cdswp, ContractType::Mar] {
             assert!(is_interpreted(t));
             assert!(applicability::tables(t).applicable.is_empty(), "{t}");
             let table = tables(t);

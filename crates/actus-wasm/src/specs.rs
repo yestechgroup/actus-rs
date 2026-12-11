@@ -657,6 +657,20 @@ fn authored_order(acronym: ContractType) -> Vec<&'static str> {
             "statusDate",
         ]
         .to_vec(),
+        Bndcp => [
+            "contractRole",
+            "optionType",
+            "optionExerciseType",
+            "optionStrike1",
+            "optionExerciseEndDate",
+            "exerciseDate",
+            "covered.notionalPrincipal",
+            "covered.nominalInterestRate",
+            "currency",
+            "contractDealDate",
+            "statusDate",
+        ]
+        .to_vec(),
     }
 }
 
@@ -674,6 +688,7 @@ fn is_composed(contract_type: ContractType) -> bool {
             | ContractType::Bcs
             | ContractType::Cdswp
             | ContractType::Mar
+            | ContractType::Bndcp
     )
 }
 
@@ -729,6 +744,13 @@ fn type_overrides(contract_type: ContractType) -> &'static [(&'static str, &'sta
             ("boundaryMonitoringEndDate", "2026-12-31"),
             ("maturityDate", "2026-12-31"),
         ],
+        // A par call on the 2028-01-01 coupon date of the five-year bond.
+        Bndcp => &[
+            ("optionExerciseType", "B"),
+            ("optionStrike1", "1"),
+            ("optionExerciseEndDate", "2030-01-01"),
+            ("exerciseDate", "2028-01-01"),
+        ],
         _ => &[],
     }
 }
@@ -753,6 +775,32 @@ fn type_labels(contract_type: ContractType) -> &'static [(&'static str, &'static
             ("boundaryMonitoringCycle", "Margining Cycle (BMCL)"),
             ("boundaryMonitoringEndDate", "Margining End (BMED)"),
         ],
+        Bndcp => &[
+            ("optionType", "Call (issuer) / Put (holder) (OPTP)"),
+            ("optionStrike1", "Redemption Price per Notional (OPS1)"),
+            ("exerciseDate", "Exercised On (XD)"),
+            ("covered.notionalPrincipal", "Bond Notional"),
+            ("covered.nominalInterestRate", "Bond Coupon Rate"),
+        ],
+        _ => &[],
+    }
+}
+
+/// Per-type select options that differ from the shared [`field_default`]
+/// ones: BNDCP exercises European, Bermudan (on coupon dates) or American
+/// (SI-051), where OPTNS supports European exercise only.
+fn type_options(
+    contract_type: ContractType,
+) -> &'static [(&'static str, &'static [(&'static str, &'static str)])] {
+    match contract_type {
+        ContractType::Bndcp => &[(
+            "optionExerciseType",
+            &[
+                ("E", "European"),
+                ("B", "Bermudan (coupon dates)"),
+                ("A", "American"),
+            ],
+        )],
         _ => &[],
     }
 }
@@ -796,6 +844,21 @@ pub fn param_specs(contract_type: ContractType) -> Vec<ParamSpec> {
             }
         }
     }
+    for (key, options) in type_options(contract_type) {
+        for s in &mut specs {
+            if s.key == *key {
+                s.options = Some(
+                    options
+                        .iter()
+                        .map(|(value, label)| OptionChoice {
+                            value: (*value).to_string(),
+                            label: (*label).to_string(),
+                        })
+                        .collect(),
+                );
+            }
+        }
+    }
     specs
 }
 
@@ -835,7 +898,7 @@ fn virtual_leg_label(key: &str) -> Option<String> {
 /// arrays of their comma-separated values. Virtual composed-contract keys
 /// (`leg1.*`/`leg2.*` for `SWAPS` and `BCS`, `covered.*`/`collateral.*` for
 /// `CEC`, `underlying.*` for `CAPFL`, `OPTNS` and `FUTUR`, `covered.*` for
-/// `CEG`, `CDSWP` and `MAR`) are expanded into the `contractStructure` references.
+/// `CEG`, `CDSWP`, `MAR` and `BNDCP`) are expanded into the `contractStructure` references.
 ///
 /// # Errors
 /// The contract type acronym is unknown.
@@ -879,6 +942,7 @@ pub fn terms_json(
         ContractType::Bcs => apply_bcs_structure(&mut terms, values),
         ContractType::Cdswp => apply_cdswp_structure(&mut terms, values),
         ContractType::Mar => apply_mar_structure(&mut terms, values),
+        ContractType::Bndcp => apply_bndcp_structure(&mut terms, values),
         _ => {}
     }
     serde_json::Value::Object(terms)
@@ -1221,6 +1285,35 @@ fn apply_cdswp_structure(
     );
 }
 
+/// `BNDCP`: the bond (`UDL`), the covered PAM of the CEC form, a five-year
+/// monthly coupon loan from the composed start.
+fn apply_bndcp_structure(
+    terms: &mut serde_json::Map<String, serde_json::Value>,
+    values: &BTreeMap<String, String>,
+) {
+    let ied = composed_start(terms);
+    let maturity = ied
+        .date()
+        .checked_add_months(chrono::Months::new(60))
+        .unwrap_or(ied.date())
+        .and_time(chrono::NaiveTime::MIN);
+    let mut bond = covered_pam(
+        terms,
+        values,
+        &ied.format("%Y-%m-%dT%H:%M:%S").to_string(),
+        &maturity.format("%Y-%m-%dT%H:%M:%S").to_string(),
+    );
+    bond.insert(
+        "contractID".to_string(),
+        serde_json::Value::String("bond01".to_string()),
+    );
+    leg_insert(&mut bond, "currency", terms.get("currency").cloned());
+    terms.insert(
+        "contractStructure".to_string(),
+        serde_json::Value::Array(vec![structure_reference(bond, "UDL")]),
+    );
+}
+
 /// `MAR`: one covered position valued by its market object (a `COM`
 /// holding of the `covered.marketObjectCode` series, `PORT` when unset).
 fn apply_mar_structure(
@@ -1352,7 +1445,52 @@ mod tests {
             );
             checked += 1;
         }
-        assert_eq!(checked, 21, "every engine type is covered");
+        assert_eq!(checked, 22, "every engine type is covered");
+    }
+
+    /// The default BNDCP form is a par call of a five-year monthly coupon
+    /// bond on 2028-01-01: the coupon, then `XD` and the `STD` redemption,
+    /// and nothing after.
+    #[test]
+    fn bndcp_terms_build_the_called_bond() {
+        let terms = terms_for("BNDCP");
+        let structure = terms["contractStructure"].as_array().expect("bond");
+        assert_eq!(structure.len(), 1);
+        assert_eq!(structure[0]["referenceRole"], "UDL");
+        assert_eq!(structure[0]["object"]["contractType"], "PAM");
+        assert_eq!(structure[0]["object"]["contractID"], "bond01");
+        assert_eq!(
+            structure[0]["object"]["maturityDate"],
+            "2031-01-01T00:00:00"
+        );
+        assert_eq!(terms["optionExerciseType"], "B");
+
+        let raw = serde_json::to_string(&terms).unwrap();
+        let result = dto::evaluate_json(&raw).expect("evaluates");
+        let value: serde_json::Value = serde_json::from_str(&result).unwrap();
+        let events = value["events"].as_array().expect("events");
+        let last: Vec<&str> = events[events.len() - 3..]
+            .iter()
+            .map(|e| e["eventType"].as_str().expect("event type"))
+            .collect();
+        assert_eq!(last, ["IP", "XD", "STD"]);
+        let settlement = &events[events.len() - 1];
+        assert_eq!(settlement["eventDate"], "2028-01-01T00:00:00");
+        assert_eq!(settlement["payoff"], "1000000");
+
+        let specs = param_specs(ContractType::Bndcp);
+        let style = specs
+            .iter()
+            .find(|s| s.key == "optionExerciseType")
+            .expect("exercise style field");
+        let values: Vec<&str> = style
+            .options
+            .as_ref()
+            .expect("options")
+            .iter()
+            .map(|o| o.value.as_str())
+            .collect();
+        assert_eq!(values, ["E", "B", "A"]);
     }
 
     #[test]

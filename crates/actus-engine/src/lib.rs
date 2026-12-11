@@ -26,8 +26,8 @@
 //! [`clm`], [`ump`], [`csh`], [`stk`], [`com`], [`fxout`], [`swppv`],
 //! [`swaps`], [`capfl`], [`optns`], [`futur`], [`ceg`], [`cec`], and the
 //! preview (tier C) readings of the types neither the techspec nor the
-//! testbeds define: [`bcs`], [`cdswp`], [`mar`]
-//! (docs/spec-interpretations.md SI-030 to SI-033).
+//! testbeds define: [`bcs`], [`cdswp`], [`mar`], [`bndcp`]
+//! (docs/spec-interpretations.md SI-030 to SI-033, SI-051).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -37,6 +37,7 @@
 pub(crate) mod amortizer;
 pub mod ann;
 pub mod bcs;
+pub mod bndcp;
 pub mod capfl;
 pub mod cdswp;
 pub mod cec;

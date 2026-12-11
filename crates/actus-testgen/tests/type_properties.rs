@@ -20,6 +20,9 @@
 //!   same contract fixed at `K`.
 //! - **Call − put = forward:** an OPTNS call minus a put at strike `K` pays
 //!   what a FUTUR at futures price `K` on the same underlying pays.
+//! - **Exercised bond (BNDCP):** an American BNDCP exercised on any day of
+//!   its window is its bond up to `XD`, then one `STD` paying
+//!   `OPS1 · Nt + Ipac` of the `XD` state; unexercised it is its bond.
 
 use std::collections::BTreeMap;
 
@@ -354,5 +357,107 @@ proptest! {
         // spot equals strike.
         prop_assert_eq!(call.is_zero() && put.is_zero(), spot == strike);
         prop_assert_eq!(call - put, fwd, "call {} put {} forward {}", call, put, fwd);
+    }
+}
+
+/// A BNDCP holding (or, with `RPL`, issuing) an American callable over a
+/// 1M two-year 4% A365 bullet bond with quarterly coupons.
+fn bndcp_terms(role: &str, strike: Decimal) -> Value {
+    json!({
+        "contractType": "BNDCP",
+        "contractID": "callable",
+        "contractRole": role,
+        "statusDate": "2025-01-01T00:00:00",
+        "currency": "USD",
+        "optionType": "C",
+        "optionExerciseType": "A",
+        "optionStrike1": strike.to_string(),
+        "contractStructure": [{
+            "object": {
+                "contractType": "PAM",
+                "contractID": "bond",
+                "contractRole": "RPA",
+                "statusDate": "2025-01-01T00:00:00",
+                "contractDealDate": "2025-01-01T00:00:00",
+                "currency": "USD",
+                "notionalPrincipal": "1000000",
+                "initialExchangeDate": "2025-01-02T00:00:00",
+                "maturityDate": "2027-01-02T00:00:00",
+                "nominalInterestRate": "0.04",
+                "cycleAnchorDateOfInterestPayment": "2025-04-02T00:00:00",
+                "cycleOfInterestPayment": "P3ML0",
+                "dayCountConvention": "A365"
+            },
+            "referenceType": "CNT",
+            "referenceRole": "UDL"
+        }]
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 128, ..ProptestConfig::default() })]
+
+    #[test]
+    fn an_exercised_bond_is_the_bond_up_to_xd_then_redeemed(
+        month in 0i64..24,
+        day in 3i64..29,
+        strike_bp in 9000i64..11000,
+        issuer in any::<bool>(),
+    ) {
+        let role = if issuer { "RPL" } else { "RPA" };
+        let sign = if issuer { -Decimal::ONE } else { Decimal::ONE };
+        let strike = Decimal::new(strike_bp, 4);
+        let terms = bndcp_terms(role, strike);
+        let xd = format!(
+            "{}-{:02}-{:02}T00:00:00",
+            2025 + month / 12,
+            month % 12 + 1,
+            day
+        );
+        let scenario = |observed: Value| {
+            json!({
+                "rates": {},
+                "fxRates": {},
+                "unitPrices": {},
+                "observedEvents": observed,
+                "creditEvents": []
+            })
+            .to_string()
+        };
+        let bond = evaluate(&terms["contractStructure"][0]["object"].to_string(), &scenario(json!([])))
+            .expect("bond evaluates");
+        let unexercised = evaluate(&terms.to_string(), &scenario(json!([])))
+            .expect("unexercised evaluates");
+        prop_assert_eq!(unexercised.len(), bond.len());
+        for (wrapped, own) in unexercised.iter().zip(&bond) {
+            prop_assert_eq!(decimal(&wrapped["payoff"]), sign * decimal(&own["payoff"]));
+        }
+
+        let events = evaluate(
+            &terms.to_string(),
+            &scenario(json!([{ "eventType": "XD", "time": xd }])),
+        )
+        .expect("exercised evaluates");
+        let at = events
+            .iter()
+            .position(|e| e["eventType"] == "XD")
+            .expect("one XD");
+        prop_assert_eq!(events[at]["eventDate"].as_str(), Some(xd.as_str()));
+        prop_assert_eq!(at + 2, events.len(), "XD, STD end the stream");
+        let kept: Vec<&Value> = bond
+            .iter()
+            .filter(|e| sortable_date(e["eventDate"].as_str().unwrap_or_default()) <= sortable_date(&xd))
+            .collect();
+        prop_assert_eq!(kept.len(), at);
+        for (wrapped, own) in events[..at].iter().zip(kept) {
+            prop_assert_eq!(&wrapped["eventType"], &own["eventType"]);
+            prop_assert_eq!(decimal(&wrapped["payoff"]), sign * decimal(&own["payoff"]));
+        }
+        let state = &events[at];
+        let redemption = strike * decimal(&state["notionalPrincipal"]) + decimal(&state["accruedInterest"]);
+        let std = &events[at + 1];
+        prop_assert_eq!(&std["eventType"], "STD");
+        prop_assert_eq!(decimal(&std["payoff"]), redemption);
+        prop_assert!(sign * redemption >= strike * Decimal::new(1_000_000, 0));
     }
 }

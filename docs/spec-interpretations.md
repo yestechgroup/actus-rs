@@ -2348,3 +2348,78 @@ and the oracle slice never places a fee anchor before the purchase.
 disagreed before each fix
 (`ceg::tests::a_nominal_fee_accrues_on_the_notional_of_its_period`,
 `a_shifted_fee_anchor_pays_nothing`).
+
+## SI-051: BNDCP, a preview reading of the bond with a call or put option
+
+**Status.** Preview, tier C (see SI-030).
+
+**Missing spec.** The dictionary v1.4 taxonomy lists `convertibleNote`
+(acronym `BNDCP`, family Combined, class Asymmetric): "Bonds with a call or
+put option. If option is exercised, underlying bond ceases to exist."
+Coverage: "Callable and puttable bonds or loans." The entry has no
+`status` (every other usable type is `Released` or `Implemented`), its name
+("Convertible Note") does not match its description, and there is no
+applicability matrix, no BNDCP term, no techspec section and no testbed.
+Until this entry the generator skipped it, so `ContractType` had no variant.
+
+**Readings considered.**
+1. *Admit the type.* (a) Leave BNDCP out until the standard releases it.
+   (b) Admit it as a `Preview` type through an explicit allow-list in the
+   generator (`PREVIEW_IDENTIFIERS`). (b) is chosen: callable and puttable
+   bonds are common, the description is precise enough to read, and the
+   allow-list keeps every other status-less entry out.
+2. *Shape.* (a) A flat PAM-like type with its own option terms. (b) A
+   wrapper over a bond in `contractStructure`, as BCS, CEG and CDSWP wrap
+   theirs. (b) is chosen: "the underlying bond ceases to exist" names a
+   separate bond, any fixed-income type can be callable, and no new term is
+   needed.
+3. *Exercise decision.* (a) Model it: call when the market value exceeds
+   the strike (issuer) or put when it falls below (holder). (b) Take it as
+   input. (b) is chosen: the decision is a party's choice, the engine is
+   pure and has no valuation model, and CLM already takes its call notice
+   as an observed `XD`.
+4. *Call versus put.* Who exercises does not change the cash flows of the
+   holder or the issuer, only who decides. `optionType` is required and
+   documents the right; `CP` is rejected because an observed `XD` does not
+   say which right was used, and the two may have different strikes.
+
+**Chosen.** `crates/actus-engine/src/bndcp.rs`:
+- **Bond.** The `UDL` reference of `contractStructure`, else the first
+  entry: a PAM, LAM, LAX, NAM or ANN evaluated by its own engine under its
+  own role. Payoff, notional and accrued interest are multiplied by the
+  parent role sign (SI-030 reading 4).
+- **Terms.** `optionType` (`C`, `P`), `optionExerciseType`, `optionStrike1`
+  (the redemption price per unit of outstanding notional, `1` = par, as a
+  bond call price of 102 is `1.02`), `optionExerciseEndDate`,
+  `exerciseDate`, `settlementPeriod`, and the `PRD`/`TD` window terms
+  (`interpreted::BNDCP_*`).
+- **Exercise.** The `exerciseDate` term, else the earliest observed `XD`.
+  The window is after the bond's `IED`, before its `MD` and not after
+  `optionExerciseEndDate`. `E` exercises exactly at `optionExerciseEndDate`
+  (then required), `B` on the bond's interest payment dates, `A` at any
+  time. An exercise outside the window is an invalid transition.
+- **Effect.** The bond's events after `XD` are dropped. `XD` pays nothing
+  and carries the bond state with the interest accrued from the bond's last
+  event to `XD` (`credit_enhancement::projected_accrued`, the CEG reading of
+  the covered accrual). `STD` at `XD` plus `settlementPeriod`, business-day
+  shifted (`credit_enhancement::settlement_date`), pays
+  `sgn · (OPS1 · Nt + Ipac)` and terminates. Accrued fees are not settled.
+- **No exercise.** The stream is exactly the bond's (pinned by
+  `bndcp::tests::unexercised_stream_is_the_bond`).
+- **Past exercise.** An exercise at or before the status date is a recorded
+  fact: the bond's later events are dropped and nothing is reported, and
+  the window is not checked (the bond no longer reports its coupon dates).
+- **Window.** `PRD` pays `-sgn · PPRD` and hides earlier events; `TD` pays
+  `sgn · PTD` and hides later ones (SI-030).
+- **Order.** BNDCP keeps the dictionary rank of `XD` (20) in
+  `event::sequence_rank_for`, so a call on a coupon date pays the coupon
+  first: `IP, XD, STD`.
+
+**Evidence.**
+- Dictionary taxonomy entry as cited above.
+- *Tests.* Hand-computed unit tests in `bndcp.rs`: the unexercised bond,
+  a par call on a coupon date, an American put at 102 mid-period
+  (1M x 5% x 60/360 = 8,333.33 accrued, 1,028,333.33 settled five days
+  later), the `exerciseDate` term, the issuer side, the window errors, the
+  term errors, the purchase and termination window and a past exercise.
+  Seeds: `crates/actus-testgen/seeds/bndcp.json`.

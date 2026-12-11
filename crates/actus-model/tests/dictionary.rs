@@ -8,6 +8,9 @@ use actus_model::generated::event_type::EventType;
 use actus_model::source::read_dictionary;
 use std::collections::BTreeSet;
 
+/// The released and implemented taxonomy entries, plus `convertibleNote`
+/// (`BNDCP`): it has no status in dictionary v1.4, and the generator admits
+/// it as a preview type (SI-051).
 fn released_or_implemented_acronyms() -> BTreeSet<String> {
     let doc = read_dictionary("actus-dictionary-taxonomy.json").expect("taxonomy parses");
     let mut out = BTreeSet::new();
@@ -16,7 +19,8 @@ fn released_or_implemented_acronyms() -> BTreeSet<String> {
             .get("status")
             .and_then(|s| s.as_str())
             .unwrap_or_default();
-        if status == "Released" || status == "Implemented" {
+        let preview = identifier == "convertibleNote" && entry.get("status").is_none();
+        if status == "Released" || status == "Implemented" || preview {
             out.insert(format!(
                 "{}\u{1}{identifier}",
                 entry["acronym"].as_str().expect("acronym")
@@ -29,8 +33,12 @@ fn released_or_implemented_acronyms() -> BTreeSet<String> {
 #[test]
 fn contract_type_has_exactly_the_taxonomy_entries() {
     let expected = released_or_implemented_acronyms();
-    assert_eq!(expected.len(), 21, "dictionary v1.4 ships 21 usable types");
-    assert_eq!(ContractType::ALL.len(), 21);
+    assert_eq!(
+        expected.len(),
+        22,
+        "dictionary v1.4 ships 21 usable types, plus the BNDCP preview"
+    );
+    assert_eq!(ContractType::ALL.len(), 22);
 
     let actual: BTreeSet<String> = ContractType::ALL
         .iter()
@@ -332,7 +340,7 @@ fn applicability_base_required_sets_for_the_fixed_income_family() {
 
 #[test]
 fn applicability_of_types_without_a_matrix_is_empty() {
-    for t in [ContractType::Cdswp, ContractType::Mar] {
+    for t in [ContractType::Bndcp, ContractType::Cdswp, ContractType::Mar] {
         let tables = applicability::tables(t);
         assert!(tables.required.is_empty(), "{}", t);
         assert!(tables.base_required.is_empty(), "{}", t);
