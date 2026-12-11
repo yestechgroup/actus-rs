@@ -1,0 +1,33 @@
+{
+  "name": "actus-explorer",
+  "private": true,
+  "version": "0.5.0",
+  "type": "module",
+  "description": "ACTUS Explorer: a static Svelte single-page app over the actus-wasm engine",
+  "license": "MIT",
+  "scripts": {
+    "wasm": "wasm-pack build ../crates/actus-wasm --target web --out-dir pkg",
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview --port 4173 --strictPort",
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "test": "TZ=UTC vitest run && TZ=America/New_York vitest run && TZ=Asia/Tokyo vitest run",
+    "e2e": "playwright test --trace off",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@sveltejs/vite-plugin-svelte": "7.3.2",
+    "@tsconfig/svelte": "5.0.9",
+    "svelte": "5.59.2",
+    "svelte-check": "4.7.8",
+    "typescript": "5.9.3",
+    "vite": "8.3.8",
+    "vitest": "5.1.2",
+    "wrangler": "4.168.0"
+  },
+  "dependencies": {
+    "@fontsource/barlow": "5.3.0",
+    "@fontsource/barlow-condensed": "5.3.0"
+  }
+}

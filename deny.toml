@@ -33,7 +33,7 @@ confidence-threshold = 0.9
 
 [bans]
 # Duplicate versions are reported, not fatal: they come from the
-# microsoft-webui / axum / wasm-bindgen trees we don't control.
+# wasm-bindgen and other trees we don't control.
 multiple-versions = "warn"
 wildcards = "deny"
 # Workspace crates depend on each other by path without a version.

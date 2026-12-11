@@ -7,6 +7,38 @@ minor versions may break the API).
 
 ## [Unreleased]
 
+Milestone v0.8, ACTUS Explorer (#14), first part.
+
+### Added
+
+- `explorer/`: the new ACTUS Explorer, a static Svelte single-page app over
+  `actus-wasm`. It ports the v3 design prototype: a product gallery and the
+  ACTUS taxonomy map; loans (mortgage, bullet, equal principal) with a
+  timeline, chart and story view, terms you can change, fixed or variable
+  rates and a rate-shock comparison; and engine-backed savings (UMP), shares
+  (STK), interest rate swap (SWAPS), currency forward (FXOUT), share option
+  (OPTNS) and loan guarantee (CEG) products. Each event shows its cashflow,
+  state before and after, and the payoff and state transition functions
+  with the engine's numbers. Every screen, terms included, is a shareable
+  URL. Unit tests run the adapters against the engine in three timezones;
+  Playwright covers every screen.
+- The Advanced page keeps the previous Explorer's features: every engine
+  type's parameter form with validation, a risk-factor scenario editor,
+  timeline, calendar, cashflow and table views, the engine JSON, and the
+  applicability matrix.
+- CI builds, tests and end-to-end tests the Explorer, and deploys it from
+  `main` to Cloudflare Workers static assets.
+- `actus-wasm`: evaluated events also carry `feeAccrued`,
+  `nextPrincipalRedemptionPayment`, `interestCalculationBaseAmount`,
+  `notionalScalingMultiplier` and `interestScalingMultiplier`.
+- `actus-model`: `AttributeInfo` carries the attribute's JSON `identifier`.
+
+### Removed
+
+- `actus-web` (the `microsoft-webui` and axum Explorer), replaced by
+  `explorer/` (#24). The workspace no longer depends on `microsoft-webui`,
+  axum or tokio.
+
 ## [0.4.0] - 2026-12-11
 
 Milestone v0.4, Verification depth (#11). Every type with an official

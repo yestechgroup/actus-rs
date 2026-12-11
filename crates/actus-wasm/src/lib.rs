@@ -111,7 +111,12 @@ pub fn validate(terms_json: String) -> Result<String, JsValue> {
 /// {"events": [{"eventDate": "2026-01-01T00:00:00", "eventType": "IED",
 ///              "payoff": "-1000", "currency": "USD",
 ///              "notionalPrincipal": "1000", "nominalInterestRate": "0.05",
-///              "accruedInterest": "0"}],
+///              "accruedInterest": "0", "contractPerformance": "PF",
+///              "nonPerformingDate": null, "feeAccrued": "0",
+///              "nextPrincipalRedemptionPayment": "0",
+///              "interestCalculationBaseAmount": "0",
+///              "notionalScalingMultiplier": "1",
+///              "interestScalingMultiplier": "1"}],
 ///  "contractStatus": "active|matured|terminated"}
 /// ```
 ///

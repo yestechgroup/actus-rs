@@ -14,8 +14,7 @@ FLOOR_LINES=95
 # Excluded from the floor, on purpose:
 # - src/bin/*: the dictionary code generator and the report/site binaries.
 #   The generator is guarded by the codegen drift check instead (#9).
-# - actus-web/src/main.rs: the server entry point (bind + serve).
-IGNORE='(/src/bin/|actus-web/src/main\.rs)'
+IGNORE='/src/bin/'
 
 cargo llvm-cov --workspace --ignore-filename-regex "$IGNORE" \
   --fail-under-lines "$FLOOR_LINES" --summary-only

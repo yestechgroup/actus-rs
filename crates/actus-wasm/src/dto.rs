@@ -53,6 +53,21 @@ pub struct EventDto {
     pub contract_performance: String,
     /// Post-event non-performing date `NPD`, `null` while performing.
     pub non_performing_date: Option<String>,
+    /// Post-event accrued fee `FEAC`.
+    #[serde(default)]
+    pub fee_accrued: String,
+    /// Post-event next principal redemption payment `PRNXT`.
+    #[serde(default)]
+    pub next_principal_redemption_payment: String,
+    /// Post-event interest calculation base amount `IPCB`.
+    #[serde(default)]
+    pub interest_calculation_base_amount: String,
+    /// Post-event notional scaling multiplier `NSC`.
+    #[serde(default)]
+    pub notional_scaling_multiplier: String,
+    /// Post-event interest scaling multiplier `ISC`.
+    #[serde(default)]
+    pub interest_scaling_multiplier: String,
 }
 
 /// Result of evaluating one contract: the full event sequence plus the
@@ -435,6 +450,11 @@ pub fn event_dto(e: &ContractEvent) -> EventDto {
             .state
             .non_performing_date
             .map(|date| date.format(TIMESTAMP_FORMAT).to_string()),
+        fee_accrued: e.state.fee_accrued.to_string(),
+        next_principal_redemption_payment: e.state.next_principal_redemption_payment.to_string(),
+        interest_calculation_base_amount: e.state.interest_calculation_base_amount.to_string(),
+        notional_scaling_multiplier: e.state.notional_scaling_multiplier.to_string(),
+        interest_scaling_multiplier: e.state.interest_scaling_multiplier.to_string(),
     }
 }
 
