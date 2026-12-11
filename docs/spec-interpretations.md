@@ -1083,3 +1083,121 @@ Open points:
 - *Differential gate.* The interest calculation base slice of the corpus
   (#10) compares 384 LAM, NAM and ANN cases, including the `IPCB` state,
   against the oracle's independent reading of the rows above.
+
+---
+
+## SI-040: CSH reports no analysis date before the status date
+
+**Section.** CSH schedule (`AD` "Same as PAM", a custom input) and
+functions table; "t0-Time" (techspec l. 302–305: events are derived for
+`t > t0`, not for `s < t0`).
+
+**Question.** The CSH engine replayed every observed `AD`, also those
+before the status date. The loan family drops replayed events before
+`t0` and keeps one at `t0` (SI-012: "replayed events pass the same status
+date … filters as scheduled slots").
+
+**Readings.**
+1. Report every observed analysis date.
+2. Drop those before `t0`; keep one at `t0`, as the loan family does.
+3. Drop those at or before `t0` (the strict `t > t0` of the techspec).
+
+**Chosen.** Reading 2. An analysis at the status date values the contract
+as at its own terms, which is what the loan family reports there; one
+before it describes a state the terms cannot derive.
+
+**Evidence.** No testbed observes an `AD` before the status date (csh01 to
+csh04 stay 4/4). The CSH sibling oracle
+(`actus_conformance::sibling_oracle::csh`) implements reading 2 and its
+corpus slice draws analysis dates before, at and after `t0`; 101 of its
+384 cases disagreed with the engine before the fix
+(`csh::tests::analysis_dates_before_the_status_date_are_not_reported`).
+
+---
+
+## SI-041: The purchase window of SWPPV and SWAPS
+
+**Section.** SWPPV and SWAPS `PRD` rows (techspec l. 2186, l. 2283); event
+sequence (l. 373; `PRD` is sequence 14, after `IP` 8 and `RR` 12).
+
+**Question.** SWPPV and SWAPS report nothing before a purchase. At the
+purchase timestamp itself, SWPPV reported every event and SWAPS every leg
+event, so an interest payment due on the purchase date reached the buyer.
+The loan family reports at the purchase date only `PRD` and the events that
+follow it in the sequence (#28; the fixed-income oracle's `reported`).
+
+**Readings.**
+1. Report every event at the purchase time.
+2. Report only `PRD` and the events ranked after it, as the loan family
+   does: an `IP` (sequence 8) or `RR` (12) at the purchase time happens
+   before the purchase and settles with the seller.
+
+**Chosen.** Reading 2, for both types. The events before `PRD` still
+apply to the states (SWPPV accrues through them).
+
+**Evidence.** No testbed places a purchase on an interest date (swppv12 to
+swppv14 and swaps09 purchase at `23:59:59`, between interest dates; all
+stay green). The SWPPV and SWAPS sibling oracle slices draw a third of
+their purchases on interest dates; the engine tests
+`swppv::tests::events_at_the_purchase_time_before_prd_are_not_reported`
+and `swaps::tests::leg_events_at_the_purchase_time_before_prd_are_not_observed`
+pin the reading.
+
+---
+
+## SI-042: SWAPS single settlement merges `IED`, `IP`, `PR` and `MD` only
+
+**Section.** SWAPS schedule, `k` row (techspec l. 2240–2262): congruent
+events `x_t^k`, `y_s^l` merge into `z_tau^m` for `m = k = l ∈ {IED, IP,
+PR}`; SWAPS functions table, `z_tau^m` row.
+
+**Question.** Under `DS = S` the engine merged every pair of congruent leg
+events: also same-day rate resets (`RR`, `RRF`), capitalizations (`IPCI`)
+and annuity fixings (`PRF`), reporting the merged reset with the parent's
+zero rate instead of either leg's new rate.
+
+**Readings.**
+1. Merge every congruent pair.
+2. Merge only the techspec's `IED`, `IP` and `PR`.
+3. Reading 2 plus the maturity `MD`.
+
+**Chosen.** Reading 3. The fixed-income legs report their final principal
+redemption as `MD` (the techspec's `PR` at maturity in older releases), and
+swaps11 expects the two legs' `MD` merged (`-200` with a zero notional).
+Every other congruent event stays a leg event with its leg's state. SWPPV's
+composed mode shares the merge.
+
+**Evidence.** swaps11 (the only `DS = S` case, fixed legs) stays green. The
+SWAPS sibling oracle slice draws floating, capitalizing and annuity legs
+under `DS = S` and exposed the merged resets, `RRF` and `IPCI` events
+(`swaps::tests::single_settlement_keeps_congruent_resets_apart`).
+
+---
+
+## SI-043: The SWPPV interest element at `IED` is no event, shifted or not
+
+**Section.** SWPPV schedule, `IP`, `IP(fix)` and `IP(var)` rows (techspec
+l. 2121–2135): `S(s, IPCL, Md)` with `s = IPANX`; section 3.4 business day
+shift.
+
+**Question.** With `IPANX = IED` the first schedule element is the initial
+exchange itself. SI-009 drops it (no interest has accrued; swppv12 expects
+no `IP` at `IED`). When `IED` falls on a non-business day, an `SC*`
+convention shifts the element and calculates it after the shift. The engine
+then saw a calculation time after `IED` and emitted an interest payment for
+the days between the exchange and the next business day.
+
+**Readings.**
+1. Keep the shifted element as an interest event when its calculation time
+   follows `IED`.
+2. Identify schedule elements by their unshifted dates (as the engine's
+   `stub_series_unshifted` does for the `IP`/`IPCI` deduplication): the
+   element at `IED` opens the first period and is never an event.
+
+**Chosen.** Reading 2, also for the reset series (an element is in the
+contract life by its unshifted date). The first interest period then
+accrues from `IED` to the next element without a split.
+
+**Evidence.** No testbed has a non-business-day `IED` with a shift
+convention. The SWPPV sibling oracle slice has 12 such cases
+(`swppv::tests::the_shifted_initial_exchange_element_is_no_interest_event`).

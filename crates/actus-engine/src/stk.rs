@@ -21,7 +21,9 @@
 //!   and `MF` pays on 2017-01-02). Each pays `sgn x QT x` the dividend
 //!   observed for `marketObjectCodeOfDividends` at the (shifted) date,
 //!   falling back to the techspec's `CID-DV` series, then to the fixed
-//!   `nextDividendPaymentAmount`, then to zero (SI-007). The series runs
+//!   `nextDividendPaymentAmount`, then to zero (SI-007), observed at the
+//!   calculation time of section 3.4 (the unshifted date under `CS*`
+//!   conventions, the shifted one otherwise). The series runs
 //!   strictly before `terminationDate`; an open position rolls up to and
 //!   including the analysis horizon ([`crate::common::open_schedule_end`]).
 //!   Without `DVCL` only the anchor pays.
@@ -42,7 +44,7 @@ use actus_model::{
     BusinessDayConvention, Calendar, ContractTerms, ContractType, EndOfMonthConvention, EventType,
 };
 
-use crate::common::{open_schedule_end, role_sign, rolls_before};
+use crate::common::{calculation_time, open_schedule_end, role_sign, rolls_before};
 use crate::daycount::normalize_timestamp;
 use crate::engine::ContractEngine;
 use crate::event::{sequence_rank, ContractEvent};
@@ -264,7 +266,8 @@ fn dividend_slots(
         if window.termination.is_some_and(|td| time >= td) {
             continue;
         }
-        let amount = dividend_per_unit(terms, risk, time);
+        // Section 3.4: `CS*` calculates (observes) before the shift.
+        let amount = dividend_per_unit(terms, risk, calculation_time(bdc, unshifted, time));
         slots.push(Slot {
             kind: Kind::Dividend,
             time,
@@ -570,6 +573,36 @@ mod tests {
             .evaluate(&sunday, &StateProvider::new())
             .expect("events");
         assert_eq!(events[0].time, t("2017-01-02T00:00:00"));
+    }
+
+    /// Section 3.4: a `CS*` convention calculates the dividend before the
+    /// shift, so it observes the per-unit amount on the unshifted date and
+    /// pays it on the shifted one; `SC*` observes on the shifted date.
+    #[test]
+    fn calculate_shift_conventions_observe_the_unshifted_date() {
+        let mut raw = base_terms();
+        raw.as_object_mut().unwrap().remove("terminationDate");
+        raw["calendar"] = json!("MF");
+        raw["businessDayConvention"] = json!("CSP");
+        // 2016-01-30 is a Saturday, shifted to Friday 2016-01-29.
+        raw["cycleAnchorDateOfDividend"] = json!("2016-01-30T00:00:00");
+        raw.as_object_mut().unwrap().remove("cycleOfDividend");
+        raw["marketObjectCodeOfDividends"] = json!("DIV");
+        let risk = StateProvider::new()
+            .with_rate("DIV", t("2016-01-29T00:00:00"), dec!(1))
+            .with_rate("DIV", t("2016-01-30T00:00:00"), dec!(2));
+        let dividend = |bdc: &str| {
+            let mut raw = raw.clone();
+            raw["businessDayConvention"] = json!(bdc);
+            let events = StkEngine.evaluate(&terms(raw), &risk).expect("events");
+            let dv = events
+                .iter()
+                .find(|e| e.event_type == EventType::DividendPayment)
+                .expect("dividend");
+            (dv.time, dv.payoff)
+        };
+        assert_eq!(dividend("CSP"), (t("2016-01-29T00:00:00"), dec!(200)));
+        assert_eq!(dividend("SCP"), (t("2016-01-29T00:00:00"), dec!(100)));
     }
 
     /// Without a horizon an open dividend schedule rolls ten years past the
