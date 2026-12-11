@@ -3,7 +3,8 @@
 //! #11). [`crate::oracle`] covers PAM, LAM, NAM and ANN; this module covers
 //! CSH ([`csh`]), STK ([`stk`]), COM ([`com`]), SWPPV ([`swppv`]), SWAPS
 //! ([`swaps`]), OPTNS and FUTUR ([`optns`]), FXOUT ([`fxout`]), CAPFL
-//! ([`capfl`]), LAX ([`lax`]), CLM ([`clm`]) and UMP ([`ump`]).
+//! ([`capfl`]), LAX ([`lax`]), CLM ([`clm`]), UMP ([`ump`]), CEG ([`ceg`])
+//! and CEC ([`cec`]), the last two over the shared `enhancement` module.
 //!
 //! Invariants:
 //!
@@ -24,9 +25,12 @@
 //! type and lists the corpus coverage and scope.
 
 pub mod capfl;
+pub mod cec;
+pub mod ceg;
 pub mod clm;
 pub mod com;
 pub mod csh;
+mod enhancement;
 pub mod fxout;
 pub mod lax;
 pub mod optns;
@@ -40,11 +44,11 @@ use std::collections::BTreeMap;
 use chrono::{Duration, NaiveDateTime, Timelike};
 use rust_decimal::Decimal;
 
-use actus_model::{ContractRole, ContractTerms, ContractType, EventType};
+use actus_model::{ContractPerformance, ContractRole, ContractTerms, ContractType, EventType};
 
 /// The contract types the sibling oracles evaluate, for the verification
 /// tier table (`verification.toml`).
-pub const COVERED_TYPES: [ContractType; 12] = [
+pub const COVERED_TYPES: [ContractType; 14] = [
     ContractType::Csh,
     ContractType::Stk,
     ContractType::Com,
@@ -57,6 +61,8 @@ pub const COVERED_TYPES: [ContractType; 12] = [
     ContractType::Lax,
     ContractType::Clm,
     ContractType::Ump,
+    ContractType::Ceg,
+    ContractType::Cec,
 ];
 
 /// One externally observed event `O^ev`: time, event type and the observed
@@ -83,6 +89,20 @@ pub struct Observations {
     pub events: Vec<ObservedEvent>,
     /// The analysis horizon `tmax` (a testbed case's `to`).
     pub horizon: Option<NaiveDateTime>,
+    /// Observed credit events `O^ev(i, CE)`, in any order.
+    pub credit_events: Vec<CreditEventObservation>,
+}
+
+/// One observed credit event: the time, the affected contract and the
+/// performance state it entered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreditEventObservation {
+    /// Observation time.
+    pub time: NaiveDateTime,
+    /// Identifier of the affected contract.
+    pub contract_id: String,
+    /// The contract performance entered.
+    pub performance: ContractPerformance,
 }
 
 impl Observations {
@@ -140,6 +160,8 @@ pub fn evaluate(
         ContractType::Lax => lax::evaluate(terms, observations),
         ContractType::Clm => clm::evaluate(terms, observations),
         ContractType::Ump => ump::evaluate(terms, observations),
+        ContractType::Ceg => ceg::evaluate(terms, observations),
+        ContractType::Cec => cec::evaluate(terms, observations),
         other => Err(format!("sibling oracle scope excludes {other}")),
     }
 }

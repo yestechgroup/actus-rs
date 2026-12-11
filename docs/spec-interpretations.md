@@ -559,7 +559,8 @@ because `Nt` already includes it. The testbed applies it once (guarantee06:
   `sgn · FER · NT · Y` over the period since the previous fee date (the
   anchor itself accrues zero); `FEB = A` pays `sgn · FER`. `NT` is
   re-aggregated from the covered contracts at every fee date, so an
-  amortizing exposure pays declining fees.
+  amortizing exposure pays declining fees; each period accrues on the
+  notional of its previous fee date (SI-050).
 - **After a trigger.** `XD` (zero payoff, the guaranteed notional as state)
   at the credit event and `STD` at the event plus `settlementPeriod`
   (default `P0D`), business-day shifted. Fees at or before the credit event
@@ -2308,3 +2309,42 @@ excludes conventions other than `NOS`.
 disagreed before each fix
 (`ump::tests::a_month_end_series_follows_the_end_of_month_convention`,
 `the_first_reset_takes_the_next_reset_rate`).
+
+---
+
+## SI-050: CEG: the fee accrual of a nominal fee
+
+**Section.** CEG schedule `FP` row and functions `FP`, `XD` and `STD`
+(techspec section "CEG: Credit Enhancement Guarantee": the `FP` payoff
+`Feac(t-) + Nt(t-) x Y(t-, t) x FER` for `FEB = N`, the `FP` transition
+re-aggregating `Nt(t+)`); SI-010 (anchor accrues zero).
+
+**Question.** SI-010 settled the fee series. The sibling oracle slice found
+two places where the engine's `FEB = N` fee did not follow it:
+- the fee accrued on the notional re-aggregated at the fee date, `Nt(t+)`,
+  while the payoff row reads the notional of the period, `Nt(t-)`, and the
+  engine's own settlement accrual already used the previous fee date's
+  notional; a fee after a covered maturity paid nothing for its period;
+- the first element accrued from the unshifted anchor to its shifted
+  calculation date, so an anchor on a holiday paid a few days of fee.
+
+**Readings.**
+1. Charge each period on the notional at its end (`Nt(t+)`).
+2. Charge it on the notional before the fee event (`Nt(t-)`, the notional
+   aggregated at the previous fee date), and accrue nothing at the first
+   element, shifted or not.
+
+**Chosen.** Reading 2: the techspec payoff reads the pre-event state, the
+settlement accrual and the fee agree, and SI-010 makes the anchor accrue
+zero. CDSWP premiums, which reuse the CEG fee series (SI-031), follow. No
+testbed case is affected (the only CEG fee case, guarantee14, is
+`FEB = A`).
+
+**Not settled.** A purchase between two fee dates would re-aggregate
+`Nt` under the techspec; the fee keeps the previous fee date's notional,
+and the oracle slice never places a fee anchor before the purchase.
+
+**Evidence.** The CEG sibling oracle slice: 50 and 13 of 384 cases
+disagreed before each fix
+(`ceg::tests::a_nominal_fee_accrues_on_the_notional_of_its_period`,
+`a_shifted_fee_anchor_pays_nothing`).

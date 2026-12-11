@@ -151,8 +151,8 @@ anchors; the `DefaultAnchors` slice omits them, so both sides read
 ## Sibling oracles
 
 `actus_conformance::sibling_oracle` extends the scheme to CSH, STK, COM,
-FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, LAX, CLM and UMP (v0.4, #11)
-under the same independence rules, reading the techspec section of each type and the
+FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, LAX, CLM, UMP, CEG and CEC (v0.4,
+#11) under the same independence rules, reading the techspec section of each type and the
 SI entries it cites. Each oracle first reproduces its official testbed
 (`tests/differential_siblings.rs`), then is gated against the engine on its
 own pinned slice of 384 cases (`actus_conformance::sibling_corpus`).
@@ -188,6 +188,10 @@ own pinned slice of 384 cases (`actus_conformance::sibling_corpus`).
   steps over 1530 days, with a carried-error factor below `2`, so the
   error stays within `2e-6`; observed redemptions and increases move the
   notional by exact two-decimal amounts.
+- CEG and CEC read the covered streams of the fixed-income oracle, whose
+  states carry its own bound; on top, coverage and a nominal fee add a
+  few truncations each (an `NI` projection one accrual), so a reported
+  notional or settlement stays within the fixed-income bound plus `1e-8`.
 
 Every sibling error therefore stays far below the `1e-5` absolute floor,
 and the gates keep the fixed-income bound unchanged.
@@ -262,6 +266,18 @@ and the gates keep the fixed-income bound unchanged.
   first reset (`RRNXT`); zero to five observed `PR`, `PI`, `IP` and `AD`
   events, a constant `PRNXT` or none; progressed contracts with a carried
   `IPAC`.
+- CEG and CEC: `BUY` and `SEL`; one or two covered PAM, LAM, NAM or ANN
+  contracts from the fixed-income builders (each with its own rate series
+  and a market value series), or for CEG identifier references with a
+  notional; `NO`, `NI` and `MV` exposures, coverage or none, a maturity or
+  the covered one, every covered credit event type; up to three credit
+  events on a covered or another contract, in the covered performance or
+  another, some after the maturity, a non-covered default stopping its
+  covered contract (SI-015); settlement periods of days, weeks and months;
+  every calendar and business day convention. CEG adds a purchase and `A`
+  or `N` fees on monthly to semi-annual or two-week cycles with both
+  stubs, anchored at `FEANX` or `PRD + FECL`; CEC one or two collateral
+  positions with value series.
 
 **Exclusions.**
 
@@ -281,4 +297,7 @@ scalar interest or reset schedules, or base other than `NT`; its anchors
 fall on days 1 to 28 of a month. CLM carries no fees, `PRD` or `TD`,
 and always has a maturity or an observed notice. UMP carries no fees,
 business day convention (the engine shifts no UMP date, SI-049),
-prepayments or credit events.
+prepayments or credit events. CEG and CEC carry no observed analysis
+dates, `FEAC` or `TD`, no credit event at or before the status date, and
+no fee anchor before the purchase (SI-050); `NI` covered contracts are
+never shifted, and CEC covered contracts are `RPA`.

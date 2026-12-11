@@ -1,6 +1,6 @@
 //! Differential gates for the sibling oracles (v0.4, #11): CSH, STK, COM,
-//! FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, LAX, CLM and UMP, each a pinned,
-//! hash-locked corpus slice of [`sibling_corpus::SIBLING_CASES`] cases
+//! FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, LAX, CLM, UMP, CEG and CEC, each
+//! a pinned, hash-locked corpus slice of [`sibling_corpus::SIBLING_CASES`] cases
 //! evaluated by the engine and by its independent oracle
 //! (`actus_conformance::sibling_oracle`) and compared event by event.
 //!
@@ -18,6 +18,8 @@
 //! | lax | LAX | 384 | array `PR`/`PI` segments, cycle arrays of any length, inferred `MD`, array `IP`, `RR`/`RRF`, `TD` |
 //! | clm | CLM | 384 | roles, `MD` or an observed call with `XDN`, `IPCI` stubs, resets, `RRNXT`, progressed, `AD` |
 //! | ump | UMP | 384 | roles, observed `PR`/`PI`/`IP`/`AD`, `IPCI`, `RR`/`RRF` with caps, `EOM`, `TD` or a horizon |
+//! | ceg | CEG | 384 | identifier or embedded covered contracts, `NO`/`NI`/`MV`, coverage, `PRD`, `A`/`N` fees, credit events, settlement periods |
+//! | cec | CEC | 384 | embedded covered contracts, `NO`/`NI`/`MV`, coverage, collateral series, credit events, settlement periods |
 //!
 //! Event types and times must match exactly; payoffs and the `NT`/`IPNR`/
 //! `IPAC` states must agree within the bound derived in the
@@ -35,7 +37,9 @@ use rust_decimal::Decimal;
 
 use actus_conformance::cases::{self, ActusTestCase};
 use actus_conformance::sibling_corpus::{self, SiblingCase};
-use actus_conformance::sibling_oracle::{self, Observations, ObservedEvent, SiblingEvent};
+use actus_conformance::sibling_oracle::{
+    self, CreditEventObservation, Observations, ObservedEvent, SiblingEvent,
+};
 use actus_conformance::{corpus, engine_registry, oracle};
 use actus_engine::StateProvider;
 use actus_model::{ContractType, EventType};
@@ -58,6 +62,8 @@ fn pinned_hash(contract_type: ContractType) -> u64 {
         ContractType::Lax => 0x6236_8260_7136_1402,
         ContractType::Clm => 0xA3A9_55FA_81DA_AD82,
         ContractType::Ump => 0xD948_024B_969E_DB34,
+        ContractType::Ceg => 0x1246_26B4_C37E_1689,
+        ContractType::Cec => 0xE930_AFE8_B46D_B9D3,
         _ => 0x809C_150D_386E_DB78,
     }
 }
@@ -67,7 +73,9 @@ fn provider_for(observations: &Observations) -> StateProvider {
     let mut provider = StateProvider::new();
     for (code, series) in &observations.series {
         for (time, value) in series {
-            provider = provider.with_rate(code, *time, *value);
+            provider = provider
+                .with_rate(code, *time, *value)
+                .with_index(code, *time, *value);
         }
     }
     for event in &observations.events {
@@ -77,6 +85,13 @@ fn provider_for(observations: &Observations) -> StateProvider {
     }
     if let Some(horizon) = observations.horizon {
         provider = provider.with_analysis_horizon(horizon);
+    }
+    for event in &observations.credit_events {
+        provider = provider.with_observed_credit_event(actus_engine::ObservedCreditEvent {
+            time: event.time,
+            contract_id: Some(event.contract_id.clone()),
+            performance: Some(event.performance),
+        });
     }
     provider
 }
@@ -226,6 +241,18 @@ fn observations_of(case: &ActusTestCase) -> Observations {
             })
             .collect(),
         horizon: case.horizon(),
+        credit_events: case
+            .events_observed
+            .iter()
+            .filter(|event| event.event_type == EventType::CreditEvent)
+            .filter_map(|event| {
+                Some(CreditEventObservation {
+                    time: event.time,
+                    contract_id: event.contract_id.clone()?,
+                    performance: event.states.as_ref()?.contract_performance?,
+                })
+            })
+            .collect(),
     }
 }
 
@@ -240,6 +267,11 @@ fn testbed_check(name: &str) -> usize {
     let mut checked = 0;
     let mut failures = Vec::new();
     for case in testbed.load().expect("testbed loads") {
+        // guarantee14 expects a truncated amount (vendor README known quirk
+        // 11, SI-010).
+        if case.identifier == "guarantee14" {
+            continue;
+        }
         checked += 1;
         let observations = observations_of(&case);
         let mut events = match sibling_oracle::evaluate(&case.terms, &observations) {
@@ -453,6 +485,48 @@ fn clm_corpus_agrees_with_the_sibling_oracle() {
         (EventType::Exercise, 150),
         (EventType::Settlement, 150),
         (EventType::Monitoring, 60),
+    ] {
+        assert!(
+            counts.get(&event_type).copied().unwrap_or(0) > floor,
+            "{event_type}: {counts:?}"
+        );
+    }
+}
+
+#[test]
+fn ceg_oracle_reproduces_the_official_testbed() {
+    assert_eq!(testbed_check("ceg"), 13);
+}
+
+#[test]
+fn cec_oracle_reproduces_the_official_testbed() {
+    assert_eq!(testbed_check("cec"), 15);
+}
+
+#[test]
+fn ceg_corpus_agrees_with_the_sibling_oracle() {
+    let counts = gate(ContractType::Ceg);
+    for (event_type, floor) in [
+        (EventType::Purchase, 200),
+        (EventType::FeePayment, 3000),
+        (EventType::Exercise, 200),
+        (EventType::Settlement, 200),
+        (EventType::Maturity, 100),
+    ] {
+        assert!(
+            counts.get(&event_type).copied().unwrap_or(0) > floor,
+            "{event_type}: {counts:?}"
+        );
+    }
+}
+
+#[test]
+fn cec_corpus_agrees_with_the_sibling_oracle() {
+    let counts = gate(ContractType::Cec);
+    for (event_type, floor) in [
+        (EventType::Exercise, 200),
+        (EventType::Settlement, 200),
+        (EventType::Maturity, 120),
     ] {
         assert!(
             counts.get(&event_type).copied().unwrap_or(0) > floor,
