@@ -93,6 +93,23 @@ both.
 
 `vendor/actus/` is normative upstream data. Never edit it.
 
+## Module docs
+
+Module and item docs are for someone using the code. Keep a module doc to
+about 30 lines:
+
+- what the module does and the techspec section it implements;
+- its invariants;
+- a short example where one helps (public entry points carry a runnable
+  doctest);
+- links to the `SI-xxx` entries that record its spec readings.
+
+Do not put change history in docs: which discrepancy was found, how it was
+fixed or why a corpus was reshaped belongs in `CHANGELOG.md`, the commit
+message or the pull request. Put the reasoning behind a spec reading in
+`docs/spec-interpretations.md`, once, and link to it rather than repeat it
+in each module that follows it.
+
 ## Pull requests
 
 Keep PRs focused. A PR description lists:

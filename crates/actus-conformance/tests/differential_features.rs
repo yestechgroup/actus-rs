@@ -10,12 +10,13 @@
 //! | progressed | `IED` < `SD` | PAM, LAM, NAM, ANN | 384 |
 //! | day counts | `AA`, `30E360ISDA`, `28E336` | PAM, LAM, NAM, ANN | 384 |
 //! | interest calculation base | `NT`, `NTIED`, `NTL` (`IPCBA`, `IPCBANX`/`IPCBCL`) | LAM, NAM, ANN | 384 |
+//! | fees | `FP`, `Feac` (`FER`, `FEB`, `FEANX`/`FECL`, `FEAC`) | PAM, LAM, NAM, ANN | 384 |
 //!
 //! The comparison is the one of `tests/differential.rs` (event types and
 //! times exactly; payoffs and states within `1e-5 + 1e-8 x magnitude`, see
 //! the `actus_conformance::oracle` numerical regime), extended to the
-//! scaling multipliers `NSC`/`ISC` and, for the amortizers, the interest
-//! calculation base `IPCB`. Each gate also proves that its feature is
+//! scaling multipliers `NSC`/`ISC`, the accrued fee `FEAC` and, for the
+//! amortizers, the interest calculation base `IPCB`. Each gate also proves that its feature is
 //! exercised: the slice must report the feature's events (or, for the day
 //! counts and progressed contracts, carry the feature on every case).
 
@@ -42,6 +43,7 @@ fn pinned_hash(feature: Feature) -> u64 {
         Feature::Progressed => 0x3C65_D4B0_922E_00E3,
         Feature::DayCount => 0x8800_D776_37D8_DDFE,
         Feature::InterestCalculationBase => 0x2E4D_E869_7578_45C9,
+        Feature::Fees => 0xD08D_997A_8D25_7459,
     }
 }
 
@@ -152,6 +154,11 @@ fn gate(feature: Feature) -> BTreeMap<EventType, usize> {
                 engine.state.interest_scaling_multiplier,
                 oracle::rate_to_decimal(expected.interest_scaling),
             );
+            check(
+                "feeAccrued",
+                engine.state.fee_accrued,
+                oracle::money_to_decimal(expected.fee_accrued),
+            );
             if case.terms.contract_type != ContractType::Pam {
                 check(
                     "interestCalculationBase",
@@ -229,4 +236,10 @@ fn day_count_slice_agrees_with_the_independent_oracle() {
 fn interest_calculation_base_slice_agrees_with_the_independent_oracle() {
     let counts = gate(Feature::InterestCalculationBase);
     at_least(&counts, EventType::InterestCalculationBaseFixing, 150);
+}
+
+#[test]
+fn fee_slice_agrees_with_the_independent_oracle() {
+    let counts = gate(Feature::Fees);
+    at_least(&counts, EventType::FeePayment, 1_000);
 }

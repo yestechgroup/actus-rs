@@ -100,16 +100,22 @@ Everything since the crates were imported from `onboarding-os`.
   draws one 384-case slice per feature (PAM, LAM, NAM and ANN; LAM, NAM and
   ANN for the base), each gated against the engine under its own pinned
   hash (`tests/differential_features.rs`), also comparing `NSC`, `ISC` and
-  `IPCB`. The 2048-case corpus and its hash are unchanged. Fees stay
-  excluded: the fixed-income engines have no `FP` event.
+  `IPCB`. The 2048-case corpus and its hash are unchanged. A seventh slice
+  gates fees (`FP`, `Feac`), also comparing `FEAC`.
 - PAM and ANN schedule the `SC` series and start their scaling multipliers
   from `SCNT`/`SCIP`; PAM used `SCCDD`, an index level, as the multiplier.
   NAM and ANN lower the notional by the unscaled net redemption (SI-016).
 - `30E360ISDA` counts a month-end start date as day 30 in every month, not
   only in February (SI-019).
-- `docs/spec-interpretations.md`: SI-016 to SI-020 (scaling, elements
+- PAM, LAM, NAM, ANN and LAX charge fees (SI-021). They schedule the
+  `FP` series `S(FEANX, FECL, MD)`, accrue `Feac` in every transition on
+  `FEB = N` (`Y × Nt × FER`) or `FEB = A` (the elapsed share of `FER`),
+  pay `sgn × FER` or the accrued fee at `FP` and reset it there. A carried
+  `FEAC` starts the accrual. The shared fixed-income loop holds the
+  machinery (`fixed_income::Fees`); before, the fee terms were ignored.
+- `docs/spec-interpretations.md`: SI-016 to SI-021 (scaling, elements
   calculated at the maturity, progressed contracts, day counts, interest
-  calculation bases).
+  calculation bases, fees).
 - Preview (tier C) engines for the last three dictionary types, so every
   one of the 21 has an engine. None has a techspec section or testbed;
   each is a documented reading with hand-computed unit tests:
