@@ -92,6 +92,23 @@ Everything since the crates were imported from `onboarding-os`.
     default.
   - A contract whose terms are already `DF` reports no events (#4).
 - `ContractPerformance` implements `Default` (`PF`).
+- Differential feature slices (#10). The oracle models `SC` scaling,
+  observed `PP` with `PY` penalties, `PRD`/`TD`, progressed contracts
+  (`IED` < `SD`), the `AA`, `30E360ISDA` and `28E336` day counts and the
+  `NTIED`/`NTL` interest calculation bases. `corpus::generate_feature`
+  draws one 384-case slice per feature (PAM, LAM, NAM and ANN; LAM, NAM and
+  ANN for the base), each gated against the engine under its own pinned
+  hash (`tests/differential_features.rs`), also comparing `NSC`, `ISC` and
+  `IPCB`. The 2048-case corpus and its hash are unchanged. Fees stay
+  excluded: the fixed-income engines have no `FP` event.
+- PAM and ANN schedule the `SC` series and start their scaling multipliers
+  from `SCNT`/`SCIP`; PAM used `SCCDD`, an index level, as the multiplier.
+  NAM and ANN lower the notional by the unscaled net redemption (SI-016).
+- `30E360ISDA` counts a month-end start date as day 30 in every month, not
+  only in February (SI-019).
+- `docs/spec-interpretations.md`: SI-016 to SI-020 (scaling, elements
+  calculated at the maturity, progressed contracts, day counts, interest
+  calculation bases).
 
 ### Changed
 
