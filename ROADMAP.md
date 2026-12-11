@@ -16,7 +16,7 @@ issues (it needs `gh` with write access).
 
 ---
 
-## Where we are (v0.3.0, 2026-12-11)
+## Where we are (v0.4.0, 2026-12-11)
 
 ### Strengths
 
@@ -34,12 +34,19 @@ issues (it needs `gh` with write access).
   384-case slice per feature: scaling, fees, prepayment and penalties,
   purchase/termination, progressed contracts, the day counts, the interest
   calculation bases and the default cycle anchors.
+- **A second opinion for every testbed type.** Sibling oracles cover the
+  other 14 testbed types, each reproducing its official testbed and gated
+  against the engine on its own pinned slice, so 18 of 21 types are tier A
+  in the README's verification table. Property tests (conservation,
+  idempotence, monotone dates, cap/floor and put/call parity) and weekly
+  mutation testing of the core (no surviving non-equivalent mutants) back
+  them up.
 - **Spec readings are written down.** `docs/spec-interpretations.md`
-  (SI-001 to SI-038) records every ambiguity with its evidence.
+  (SI-001 to SI-050) records every ambiguity with its evidence.
 - **Error policy.** Library code does not panic on input that type-checks;
   every remaining invariant carries an `// INVARIANT:` comment, checked by
   a test. Fuzzing runs nightly.
-- **Tests:** about 610, with a 95 % line coverage floor in CI (97.7 %).
+- **Tests:** about 680, with a 95 % line coverage floor in CI (97.7 %).
 
 ### Gaps and risks
 
@@ -97,9 +104,14 @@ Close every known gap against the ACTUS techspec.
 - Write a spec-reading log (`docs/spec-interpretations.md`) that collects
   every ambiguity resolution currently scattered across module docs.
 
-### v0.4 — Verification depth
+### v0.4 — Verification depth (released as v0.4.0)
 
 Tracking: [#11](https://github.com/yestechgroup/actus-rs/issues/11)
+
+Status at v0.4.0: done except the Java `actus-core` differential (its
+artifact needs an actusfrf.org token) and an independent opinion for the
+preview types BCS, CDSWP and MAR, which have no techspec section to
+reimplement.
 
 Every contract type gets a second, independent opinion.
 

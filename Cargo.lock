@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "actus-conformance"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "actus-engine",
  "actus-model",
@@ -16,7 +16,7 @@ dependencies = [
 
 [[package]]
 name = "actus-engine"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "actus-model",
  "chrono",
@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "actus-model"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "rust_decimal",
@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "actus-testgen"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "actus-model",
  "actus-wasm",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "actus-wasm"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "actus-engine",
  "actus-model",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "actus-web"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "actus-engine",
  "actus-model",
