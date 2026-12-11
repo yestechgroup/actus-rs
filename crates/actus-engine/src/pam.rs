@@ -5,7 +5,8 @@
 //! interest on the constant notional. The event schedule covers `IED`, the
 //! `IPCI` capitalization series while `IPCED` is in the future, the `IP`
 //! interest series anchored at `IPANX`, the `RR` rate reset series anchored
-//! at `RRANX`, the purchase/termination pair `PRD`/`TD` and `MD`.
+//! at `RRANX`, the `SC` scaling index series anchored at `SCANX` (SI-016),
+//! the purchase/termination pair `PRD`/`TD` and `MD`.
 //!
 //! Conventions implemented here, resolved against the official testbed:
 //!
@@ -38,13 +39,13 @@ use actus_model::{
     EndOfMonthConvention, EventType,
 };
 
-use crate::common::{reset_rate, role_sign};
+use crate::common::{reset_rate, role_sign, term_scaling_multipliers};
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::engine::ContractEngine;
 use crate::event::ContractEvent;
 use crate::fixed_income::{
-    self, interest_schedule, rate_reset_schedule, Conventions, Observation, ObservedKind,
-    RateReset, ScheduledEvent, Timing,
+    self, interest_schedule, rate_reset_schedule, scaling_index_schedule, Conventions, Observation,
+    ObservedKind, RateReset, ScheduledEvent, Timing,
 };
 use crate::num::ck;
 use crate::risk::RiskFactorProvider;
@@ -111,6 +112,7 @@ enum Kind {
     InterestCapitalization,
     RateReset,
     RateResetFixed,
+    ScalingIndexFixing,
     Purchase,
     Termination,
     Monitoring,
@@ -139,6 +141,7 @@ impl Kind {
             Kind::InterestCapitalization => EventType::InterestCapitalization,
             Kind::RateReset => EventType::RateResetVariable,
             Kind::RateResetFixed => EventType::RateResetFixed,
+            Kind::ScalingIndexFixing => EventType::ScalingIndexFixing,
             Kind::Purchase => EventType::Purchase,
             Kind::Termination => EventType::Termination,
             Kind::Monitoring => EventType::Monitoring,
@@ -181,7 +184,7 @@ impl ContractEngine for PamEngine {
             risk,
             terms,
             || progressed_initial(&ctx, terms),
-            || Ok(ContractState::initial(terms)),
+            || Ok(initial_state(terms)),
             |state, slot| ctx.apply(state, slot, terms, risk),
         )
     }
@@ -272,6 +275,10 @@ impl Context {
         if terms.nominal_interest_rate.is_some() {
             self.interest_slots(terms, &mut slots)?;
             self.rate_reset_slots(terms, &mut slots)?;
+        }
+        // The `SC` series (techspec PAM schedule row SC, SI-016).
+        for timing in scaling_index_schedule(&self.conventions(), terms)? {
+            slots.push(Slot::timed(Kind::ScalingIndexFixing, timing));
         }
         slots.sort_by_key(|slot| (slot.calc, slot.kind.priority()));
         Ok(slots)
@@ -387,6 +394,9 @@ impl Context {
                     .ok_or(EngineError::MissingAttribute("nextResetRate"))?;
                 Decimal::ZERO
             }
+            Kind::ScalingIndexFixing => {
+                fixed_income::apply_scaling_index_fixing(state, accrual, slot.calc, terms, risk)?
+            }
             Kind::Purchase => {
                 let price = terms
                     .price_at_purchase_date
@@ -430,13 +440,24 @@ impl Context {
     }
 }
 
+/// The pre-initial-exchange state: zeroed monetary states and the scaling
+/// multipliers carried by the terms (`SCIP`/`SCNT`, default 1), as for the
+/// other fixed-income types (SI-016).
+fn initial_state(terms: &ContractTerms) -> ContractState {
+    let mut state = ContractState::initial(terms);
+    let (interest_scaling, notional_scaling) = term_scaling_multipliers(terms);
+    state.interest_scaling_multiplier = interest_scaling;
+    state.notional_scaling_multiplier = notional_scaling;
+    state
+}
+
 /// Builds the states-at-t0 of a progressed contract whose `IED` precedes the
 /// status date (techspec PAM states table): the notional and rate are live
-/// (`sgn x NT`, `IPNR`), and the accrued interest accrues from the last
-/// interest schedule point before the status date, or is taken from the
-/// terms when carried.
+/// (`sgn x NT`, `IPNR`), the scaling multipliers come from the terms, and
+/// the accrued interest accrues from the last interest schedule point
+/// before the status date, or is taken from the terms when carried.
 fn progressed_initial(ctx: &Context, terms: &ContractTerms) -> Result<ContractState, EngineError> {
-    let mut state = ContractState::initial(terms);
+    let mut state = initial_state(terms);
     let notional = terms
         .notional_principal
         .ok_or(EngineError::MissingAttribute("notionalPrincipal"))?;

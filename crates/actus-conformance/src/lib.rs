@@ -17,8 +17,11 @@
 //! The integration test `tests/conformance.rs` gates all registered
 //! types against their official testbeds; the integration test
 //! `tests/differential.rs` gates the randomized fixed-income corpus against
-//! the oracle (512 cases per type, 2048 in total). The `report` binary
-//! prints the per-case report for any registered type.
+//! the oracle (512 cases per type, 2048 in total), and
+//! `tests/differential_features.rs` gates one pinned 384-case slice per
+//! v0.3 feature (scaling, prepayment and penalty, purchase/termination,
+//! progressed contracts, day counts, interest calculation base). The
+//! `report` binary prints the per-case report for any registered type.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

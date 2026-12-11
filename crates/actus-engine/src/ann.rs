@@ -57,8 +57,9 @@
 //!   [`crate::event::sequence_rank`]), so the recalculated payment uses the
 //!   rate the reset has just set.
 //! - The `PR` payoff/state transition, `IED`, `IP`, `IPCI`, `IPCB`, `RR`,
-//!   `RRF`, `PRD`, `TD` and `MD` rows follow the NAM/LAM machinery; the `PR`
-//!   row is extracted to [`crate::common::apply_principal_redemption`].
+//!   `RRF`, `SC` (SI-016), `PRD`, `TD` and `MD` rows follow the NAM/LAM
+//!   machinery; the `PR` row is extracted to
+//!   [`crate::common::apply_principal_redemption`].
 //!   Schedule elements at maturity belong to `MD` and are not emitted
 //!   separately (`PR`, `RR`); the `IP` series keeps its maturity element
 //!   and pays the final accrual before `MD` (ann01, ann14).
@@ -80,7 +81,8 @@ use crate::engine::ContractEngine;
 use crate::event::{sequence_rank, ContractEvent};
 use crate::fixed_income::{
     self, interest_calculation_base_schedule, interest_schedule, principal_redemption_schedule,
-    rate_reset_schedule, Conventions, Observation, ObservedKind, RateReset, ScheduledEvent, Timing,
+    rate_reset_schedule, scaling_index_schedule, Conventions, Observation, ObservedKind, RateReset,
+    ScheduledEvent, Timing,
 };
 use crate::num::ck;
 use crate::risk::RiskFactorProvider;
@@ -150,6 +152,7 @@ enum Kind {
     InterestCalculationBaseFixing,
     RateReset,
     RateResetFixed,
+    ScalingIndexFixing,
     Purchase,
     Termination,
     Monitoring,
@@ -181,6 +184,7 @@ impl Kind {
             Kind::InterestCalculationBaseFixing => EventType::InterestCalculationBaseFixing,
             Kind::RateReset => EventType::RateResetVariable,
             Kind::RateResetFixed => EventType::RateResetFixed,
+            Kind::ScalingIndexFixing => EventType::ScalingIndexFixing,
             Kind::Purchase => EventType::Purchase,
             Kind::Termination => EventType::Termination,
             Kind::Monitoring => EventType::Monitoring,
@@ -368,6 +372,11 @@ impl Context {
         };
         self.principal_fixing_slots(terms, first_redemption, &rate_resets, &mut slots)?;
         self.interest_calculation_base_slots(terms, &mut slots)?;
+        // The `SC` series (techspec ANN schedule row SC, "Same as PAM";
+        // SI-016).
+        for timing in scaling_index_schedule(&self.conventions(), terms)? {
+            slots.push(Slot::timed(Kind::ScalingIndexFixing, timing));
+        }
         slots.sort_by_key(|slot| (slot.calc, slot.kind.rank()));
         Ok(slots)
     }
@@ -665,6 +674,9 @@ impl Context {
                     .next_reset_rate
                     .ok_or(EngineError::MissingAttribute("nextResetRate"))?;
                 Decimal::ZERO
+            }
+            Kind::ScalingIndexFixing => {
+                fixed_income::apply_scaling_index_fixing(state, accrual, slot.calc, terms, risk)?
             }
             Kind::Purchase => {
                 state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;

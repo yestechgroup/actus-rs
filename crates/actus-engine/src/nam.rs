@@ -926,10 +926,9 @@ mod tests {
             .expect("first PR");
         assert_eq!(pr.time, t("2013-06-01T00:00:00"));
         assert_close(pr.payoff, dec!(3) * (dec!(150) - ipac));
-        assert_close(
-            pr.state.notional_principal,
-            dec!(1000) - dec!(3) * (dec!(150) - ipac),
-        );
+        // The notional falls by the unscaled net redemption (techspec NAM
+        // `STF_PR`, SI-016); only the payoff carries `Nsc`.
+        assert_close(pr.state.notional_principal, dec!(1000) - (dec!(150) - ipac));
         let ip = events
             .iter()
             .find(|e| e.event_type == EventType::InterestPayment)
