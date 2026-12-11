@@ -91,8 +91,9 @@ function over the `PRF` fixing series.
 Not covered: observed analysis dates (`AD`) and credit events (`CE`); LAM and
 NAM maturity inference and the LAM `PRNXT` default (the maturity and
 redemption attributes are required); NAM without `PRNXT`; the ANN
-amortization date `AD` (the maturity attribute is required and dimensions
-the annuity); zero-coupon terms (`IPNR` absent); `fixingDays`; settlement
+amortization date `AMD` together with a maturity (an ANN without `MD`
+matures at `AMD`, the end of its lifetime `min(MD, AMD, ...)`, as the SWAPS
+testbed legs swaps04 to swaps08 do); zero-coupon terms (`IPNR` absent); `fixingDays`; settlement
 currency conversion.
 
 ## Corpus
@@ -146,3 +147,93 @@ anchors; the `DefaultAnchors` slice omits them, so both sides read
   and the ANN amortization date `AD`: the builders always carry the maturity
   and the redemption attributes, and the `AD` balloon stays covered by the
   official ann12 fixture (SI-026).
+
+## Sibling oracles
+
+`actus_conformance::sibling_oracle` extends the scheme to CSH, STK, COM,
+FXOUT, SWPPV, SWAPS, CAPFL, OPTNS and FUTUR (v0.4, #11) under the same
+independence rules, reading the techspec section of each type and the
+SI entries it cites. Each oracle first reproduces its official testbed
+(`tests/differential_siblings.rs`), then is gated against the engine on its
+own pinned slice of 384 cases (`actus_conformance::sibling_corpus`).
+
+**Error bound.** The siblings use the fixed point scales above.
+
+- CSH performs no arithmetic beyond the role sign: exact conversions of
+  the terms.
+- STK and COM multiply one per-unit amount by the quantity `QT`: one
+  truncating product per payoff, within `1e-9`.
+- SWPPV accrues each leg as `Y x r x NT` (three truncating operations), and
+  an interest payment sums at most three accrual pieces, so a payoff stays
+  within `9e-9`; the rates are affine maps of one observation. No state
+  compounds: a swap's notional is constant.
+- SWAPS re-uses the leg oracle and its bound; single settlement adds two
+  leg values (exact).
+- OPTNS and FUTUR subtract a strike or futures price from one observation
+  (exact at two decimals) and apply the role sign.
+- FXOUT multiplies the observed rate by `NT2`: one truncating product.
+- CAPFL subtracts two fixed-income oracle runs of its underlying, within
+  the sum of their errors.
+
+Every sibling error therefore stays far below the `1e-5` absolute floor,
+and the gates keep the fixed-income bound unchanged.
+
+**Coverage.**
+
+- CSH: every dictionary contract role and an unset one; zero to six
+  observed analysis dates around the status date — before it, on it,
+  after it, at `23:59:59`, repeated — and occasionally an observed event
+  of another type, which the CSH schedule ignores.
+- STK: every dictionary contract role and an unset one; the quantity
+  absent or up to 1000 units; a purchase (`PRD`/`PPRD`, sometimes at
+  `23:59:59`) and a termination (`TD`/`PTD`) alone, paired or absent;
+  the dividend schedule with month and year cycles (both stubs, `EOM`
+  and `SD` on month-end anchors) or the anchor alone, the `NC` and `MF`
+  calendars with every business day convention; the dividend per unit
+  from `marketObjectCodeOfDividends`, the techspec `CID-DV` series, the
+  fixed `DVNP`, or nothing; the analysis horizon on or off the cycle.
+- SWPPV: the roles `RF`, `PF`, `RFL`, `PFL` and unset; `DS` `D`, `S` and
+  unset; the six day counts, both end-of-month conventions, every
+  business day convention on the `MF` calendar; the interest schedule
+  anchored at `IED`, after it or absent (`IED + IPCL`), with month and
+  year cycles and both stubs; floating resets with and without a cycle,
+  with `RRMLT`/`RRSP`, or none; a purchase and a termination, a third of
+  them on an interest date.
+- SWAPS: PAM, LAM, NAM and ANN legs from the fixed-income builders on
+  shared dates, fixed or floating each (the second leg on its own rate
+  series), a third of the ANN legs maturing at `amortizationDate`
+  without `maturityDate`; the roles `RFL`, `PFL` and unset; `DS` `D`,
+  `S` and unset; a parent purchase or termination, a third of them on a
+  first-leg interest date.
+- COM: every role, the quantity absent or set, a purchase and a
+  termination before, at or after the status date (some at
+  `23:59:59`), and a unit, `marketValueObserved` and dividend terms the
+  COM schedule ignores.
+- OPTNS and FUTUR: every role; calls, puts and collars (`CP` with
+  `OPS2`) or a futures price; the underlying by `contractStructure` or
+  `marketObjectCode`; settlement periods of days (with a stub suffix),
+  weeks and months, zero included; every business day convention;
+  maturities at month ends and `23:59:59`; an exercise already recorded
+  at the status date (`exerciseDate`/`exerciseAmount`) or ahead of it;
+  a purchase and a termination before the maturity.
+- FXOUT: every role, four second currencies, `DS` `D`, `S` and unset,
+  settlement periods as for OPTNS, a purchase and a termination before
+  the maturity, the status date at the maturity, and the fx rate
+  observed at the maturity or earlier.
+- CAPFL: PAM, LAM, NAM and ANN underlyings from the fixed-income
+  builders (fixed or floating), a cap, a floor or both, a quarter of the
+  underlyings carrying strikes of their own (SI-045).
+
+**Exclusions.**
+
+The scope limits of each oracle: STK carries no `initialExchangeDate`
+and no observed termination price; SWPPV is never progressed, always
+carries `IPNR2`, `IPCL` and, when floating, `RRANX`, and an anchor-alone
+reset sits on a business day (a single schedule time is not shifted);
+the SWAPS legs stay inside the fixed-income corpus shapes (an ANN leg
+carries `amortizationDate` only without `maturityDate`). COM, OPTNS, FUTUR
+and FXOUT carry no `initialExchangeDate` (an engine extension); OPTNS and
+FUTUR are
+European and cash-settled; an exercise recorded before the status date
+always carries its amount; FXOUT terminates only before its maturity;
+CAPFL carries no `PRD`/`TD` and its underlying shares its status date.

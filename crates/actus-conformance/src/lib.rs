@@ -11,6 +11,11 @@
 //!   differential layer (D1).
 //! - [`oracle`]: the independent in-Rust fixed-income oracle (PAM, LAM,
 //!   NAM, ANN) with its own fixed point numerical regime (D3).
+//! - [`sibling_oracle`]: the independent sibling oracles for CSH, STK,
+//!   SWPPV and SWAPS, on the fixed-income oracle's numerical regime.
+//! - [`sibling_corpus`]: the pinned corpus slices of the sibling oracles.
+//! - [`verification`]: the per-type verification tier table
+//!   (`verification.toml`), checked against the testbeds.
 //! - `engine_registry`: the engine registry used by the conformance runs,
 //!   with one registered implementation per supported contract type.
 //!
@@ -29,8 +34,26 @@ pub mod cases;
 pub mod comparator;
 pub mod corpus;
 pub mod oracle;
+pub mod sibling_corpus;
+pub mod sibling_oracle;
+pub mod verification;
 
 use actus_engine::EngineRegistry;
+use actus_model::ContractType;
+
+/// Every contract type an independent oracle covers: the fixed-income
+/// oracle's ([`oracle::COVERED_TYPES`]) and the sibling oracles'
+/// ([`sibling_oracle::COVERED_TYPES`]), for the verification tier table.
+#[must_use]
+pub fn oracle_covered_types() -> Vec<ContractType> {
+    let mut types: Vec<ContractType> = oracle::COVERED_TYPES
+        .iter()
+        .chain(sibling_oracle::COVERED_TYPES.iter())
+        .copied()
+        .collect();
+    types.dedup();
+    types
+}
 
 /// The engine registry: every engine of `actus-engine`
 /// ([`EngineRegistry::with_all_engines`]).

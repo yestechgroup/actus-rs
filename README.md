@@ -20,19 +20,56 @@ the actusfrf dictionary/techspecs/tests are vendored under `vendor/actus/`).
 ## Status: pre-1.0, under active development
 
 Engines exist for all 21 dictionary contract types, and
-`actus_engine::evaluate` dispatches to all of them. How thoroughly each type
-is checked varies:
+`actus_engine::evaluate` dispatches to all of them.
+All 19 official actusfrf testbeds are vendored (277 cases). How thoroughly
+each type is checked is recorded in
+[`crates/actus-conformance/verification.toml`](crates/actus-conformance/verification.toml),
+which CI holds against the testbeds (`tests/verification.rs`):
 
-- PAM, LAM, NAM and ANN pass their official actusfrf testbeds and agree
-  with an independent oracle on a 2048-case differential corpus.
-- LAX is gated on the LAM testbed and corpus (a LAX without arrays is a LAM).
-- CSH, CLM, SWAPS and CEC pass their official testbeds.
-- The remaining types have hand-computed unit tests only.
-- BCS, CDSWP and MAR are **preview (tier C)** engines: the techspec has no
+- **A**: official testbed, plus an independent oracle and its differential
+  corpus (for PAM, LAM, NAM and ANN 2048 cases plus one pinned slice per
+  feature; for CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS and FUTUR
+  one pinned 384-case slice each);
+- **B**: official testbed, passing except documented testbed defects;
+- **C**: no official testbed: a documented reading with hand-computed unit
+  tests. BCS, CDSWP and MAR are **preview** engines: the techspec has no
   section for them, no testbed exists, and the dictionary defines terms for
   BCS only. Each implements a documented reading
   ([`docs/spec-interpretations.md`](docs/spec-interpretations.md) SI-030 to
   SI-033) that may change when the standard defines the type.
+
+Every type with an engine is also covered by property tests (idempotence,
+monotone schedules, role-sign symmetry, principal conservation, cap/floor
+and put/call parity) and never-panic fuzzing.
+
+<!-- verification-tiers:start -->
+| Type | Tier | Official testbed | Oracle | Notes |
+|---|---|---|---|---|
+| PAM | A | `pam` 25/25 | yes |  |
+| LAM | A | `lam` 31/31 | yes |  |
+| NAM | A | `nam` 22/22 | yes |  |
+| ANN | A | `ann` 31/31, `ad0` 1/1 | yes |  |
+| LAX | B | `lax` 18/18 | — | also replayed against the LAM testbed and the LAM oracle (tests/lax_parity.rs) |
+| CLM | B | `clm` 15/15 | — |  |
+| UMP | B | `ump` 9/9 | — |  |
+| CSH | A | `csh` 4/4 | yes |  |
+| STK | A | `stk` 10/10 | yes |  |
+| COM | A | `com` 4/4 | yes |  |
+| FXOUT | A | `fxout` 12/12 | yes |  |
+| SWPPV | A | `swppv` 14/14 | yes |  |
+| SWAPS | A | `swaps` 11/11 | yes |  |
+| CAPFL | A | `capfl` 4/4 | yes | cap − floor = swap leg parity property |
+| OPTNS | A | `optns` 23/23 | yes | call − put = forward parity property |
+| FUTUR | A | `futur` 14/14 | yes |  |
+| CEG | B | `ceg` 13/14 | — | testbed defect: ceg/guarantee14 (SI-010) |
+| CEC | B | `cec` 15/15 | — |  |
+| BCS | C | — | — | #11; preview reading SI-030 |
+| CDSWP | C | — | — | #11; preview reading SI-031 |
+| MAR | C | — | — | #11; preview reading SI-032 |
+<!-- verification-tiers:end -->
+
+The testbed defects and every other spec reading are recorded with their
+evidence in [`docs/spec-interpretations.md`](docs/spec-interpretations.md).
 
 CI runs all of it on every push, with a 95% line coverage floor. The plan
 to v1.0, including formal verification and the web explorer, is in

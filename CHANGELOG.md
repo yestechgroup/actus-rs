@@ -7,6 +7,59 @@ minor versions may break the API).
 
 ## [Unreleased]
 
+Milestone v0.4, Verification depth (#11).
+
+### Added
+
+- Sibling oracles (#11). `actus-conformance::sibling_oracle` reimplements
+  CSH, STK, SWPPV and SWAPS from the techspec on `i128` fixed point without
+  engine code (SWAPS legs run through the fixed-income oracle). Each
+  reproduces its official testbed. `sibling_corpus::generate` draws one pinned
+  384-case slice per type, gated against the engine under the oracle's
+  derived bound (`tests/differential_siblings.rs`).
+- Sibling oracles for COM, FXOUT, CAPFL, OPTNS and FUTUR (#11), each
+  reproducing its official testbed and gated against the engine on its own
+  pinned 384-case slice. CAPFL evaluates its underlying with the
+  fixed-income oracle.
+- The fixed-income oracle matures an ANN without `maturityDate` at its
+  `amortizationDate` (the lifetime `min(MD, AMD, ...)`), so the SWAPS
+  oracle reproduces all 11 SWAPS testbed cases; a third of the SWAPS slice's
+  ANN legs take that shape (slice re-pinned).
+- `actus_conformance::oracle_covered_types()`: the types any oracle covers.
+  CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS and FUTUR move to
+  verification tier A; BCS, CDSWP and MAR enter the tier table as tier C
+  (#11).
+- `docs/differential-testing.md`: a "Sibling oracles" section with the
+  per-type error bound, corpus coverage and exclusions.
+- `docs/spec-interpretations.md`: SI-040 to SI-045 (CSH analysis dates
+  before the status date, the SWPPV and SWAPS purchase window, SWAPS single
+  settlement merging, SWPPV interest elements at the initial exchange,
+  OPTNS and FUTUR terminations, CAPFL strikes).
+
+### Fixed
+
+- Found by the sibling oracles (#11):
+  - CSH reported `AD` events before its status date (SI-040).
+  - STK observed a dividend on the shifted date under a calculate-shift
+    convention (`CSF`, `CSMF`, `CSP`, `CSMP`); it now observes the unshifted
+    date (techspec section 3.4).
+  - SWPPV emitted interest and reset events on the unshifted date under a
+    calculate-shift convention, and emitted an interest event for a schedule
+    element at `IED` that the business day shift moved (SI-043).
+  - SWPPV and SWAPS reported events at the purchase date that precede `PRD`
+    in the sequence (SI-041).
+  - SWAPS under `deliverySettlement = S` merged congruent `RR`, `RRF`,
+    `IPCI` and `PRF` leg events; it now nets `IED`, `IP`, `PR` and `MD`
+    only (SI-042).
+  - OPTNS and FUTUR ignored `terminationDate`; `TD` now pays `sgn x PTD`
+    and ends the stream (SI-044).
+  - An OPTNS collar (`CP`) struck its put leg at `optionStrike1`; it now
+    uses `optionStrike2`.
+  - A zero settlement period in months or years (`P0M`, `P0Y`) added one
+    period in OPTNS, FUTUR, FXOUT, CEG and CEC.
+  - CAPFL completed a one-sided cap or floor with the underlying's own
+    strike; the capped run now takes the CAPFL strikes only (SI-045).
+
 ## [0.3.0] - 2026-12-11
 
 Milestone v0.3, Spec completeness (#10). The first tagged release: everything

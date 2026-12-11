@@ -1,0 +1,49 @@
+name: Mutants
+# Weekly and on demand, not on every push: mutation testing of the core
+# (day counts, schedules, state) and the fixed-income engines with
+# cargo-mutants. Scope and the documented equivalent mutants live in
+# .cargo/mutants.toml. Any missed mutant fails the job.
+on:
+  schedule:
+    - cron: "41 2 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: mutants
+  cancel-in-progress: false
+
+jobs:
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+      - name: Mutation test (shard ${{ matrix.shard }} of 4)
+        run: cargo mutants --no-shuffle --shard ${{ matrix.shard }}/4 -j 2
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Mutants, shard ${{ matrix.shard }}"
+            echo '```'
+            for f in caught missed timeout unviable; do
+              printf '%-9s %s\n' "$f" "$(wc -l < mutants.out/$f.txt 2>/dev/null || echo 0)"
+            done
+            cat mutants.out/missed.txt 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutants-${{ matrix.shard }}
+          path: mutants.out
+          if-no-files-found: ignore

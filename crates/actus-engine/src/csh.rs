@@ -21,6 +21,8 @@
 //!   `-NT` for the mirror side (testbed csh01, csh02).
 //! - The event time is the normalised observation time: `23:59:59` denotes
 //!   midnight of the following day (testbed csh04).
+//! - An analysis date before the status date is not reported (techspec
+//!   "t0-Time"); one at the status date is, as in the loan family (SI-040).
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
@@ -55,11 +57,14 @@ impl ContractEngine for CshEngine {
             .ok_or(EngineError::MissingAttribute("notionalPrincipal"))?;
         let mut state = ContractState::initial(terms);
         state.notional_principal = (ck(role_sign(terms)) * notional).get()?;
+        let t0 = state.status_date;
         let mut analyses: Vec<NaiveDateTime> = risk
             .observed_events()
             .into_iter()
             .filter(|event| event.event_type == EventType::Monitoring)
             .map(|event| normalize_timestamp(event.time))
+            // Nothing is derived before `t0` (SI-040).
+            .filter(|time| *time >= t0)
             .collect();
         analyses.sort();
         analyses.dedup();
@@ -147,6 +152,24 @@ mod tests {
         assert_eq!(events[0].time, t("2015-08-21T00:00:00"));
         assert_eq!(events[0].payoff, Decimal::ZERO);
         assert_eq!(events[0].state.notional_principal, Decimal::from(-2500));
+    }
+
+    /// An analysis date before the status date is not reported (techspec
+    /// "t0-Time"; SI-040); one at the status date is, as in the loan
+    /// family (SI-012).
+    #[test]
+    fn analysis_dates_before_the_status_date_are_not_reported() {
+        let terms = terms("RPA", "CHF", "1000");
+        let risk = StateProvider::new()
+            .with_observed_event(observed("2015-07-01T00:00:00"))
+            .with_observed_event(observed("2015-07-14T23:59:59"))
+            .with_observed_event(observed("2015-07-20T00:00:00"));
+        let events = CshEngine.evaluate(&terms, &risk).expect("events");
+        let times: Vec<NaiveDateTime> = events.iter().map(|e| e.time).collect();
+        assert_eq!(
+            times,
+            vec![t("2015-07-15T00:00:00"), t("2015-07-20T00:00:00")]
+        );
     }
 
     #[test]

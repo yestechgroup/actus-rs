@@ -7,6 +7,8 @@
 //! `Xa = S - PFUT`, with `S` the underlying (the `UDL`/`MOC`
 //! `contractStructure` entry) observed at maturity and `PFUT` the
 //! `futuresPrice`; unlike an option it can be negative (future01: `-16.3`).
+//! A `TD` at `terminationDate` pays `sgn x PTD` and ends the stream
+//! (SI-044).
 //! Payoffs are per unit and every event reports `notionalPrincipal = 0`
 //! (SI-008).
 //!
