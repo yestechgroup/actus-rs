@@ -1943,8 +1943,8 @@ section or the fixtures win where they differ.
   testbed.
 - **Not applied.** `OPANX`: the engines schedule no optionality, so
   prepayments enter only as observed events (SI-012). A default that
-  falls at or after maturity keeps the schedule function's degenerate
-  single element, as an explicit anchor there does.
+  falls at or after maturity reads like an explicit anchor there
+  (SI-038).
 - **Validation.** The dictionary marks none of these anchors as required
   for the types that default them, so the applicability tables
   (`actus_model::interpreted`) and the WASM validator need no change.
@@ -1956,3 +1956,49 @@ of every testbed case is byte-identical before and after. The engine tests
 in `tests/default_anchors.rs` and the eighth differential slice
 (`Feature::DefaultAnchors`) pin the defaults against the independent
 oracle.
+
+---
+
+## SI-038: An anchor at or past the schedule end
+
+**Section.** Schedule (techspec section 3.1, l. 392–436):
+`S(s, c, T) = (s = t_1, ..., t_n = T)` for `s < T`, with `T` part of the
+schedule (`B = T`, the default); `S(s, ∅, T) = (s, T)`. The rows
+`S(s, XXCL, T^MD)` of PAM, LAM, NAM and ANN (and the rows that repeat them)
+take `T` as the maturity, so their last element is the maturity.
+
+**Question.** The definition leaves `s ≥ T` open. The engines returned the
+single element `s`, so an anchor past maturity (explicit, or the default
+`IED + cycle` of SI-037 with a cycle longer than the contract) reported an
+`IP`, `PR`, `RR`, `SC`, `IPCB` or `FP` after `MD`. A PAM with a yearly
+interest cycle and eight months to maturity paid its interest nowhere:
+`IP` came after `MD` with payoff 0. CLM, STK and UMP series rolled the same
+way, and CEG accrued a fee backwards from an anchor past maturity.
+
+**Readings.**
+1. `S(s, c, T) = ()` when `s > T`: no element, and the period interest
+   folds into the `MD` payoff (`Isc · Ipac`).
+2. `S(s, c, T) = (T)` when `s ≥ T`: the schedule end alone. `T` stays the
+   last element of every schedule, so a row that keeps its maturity
+   element (`IP`, `FP`) still pays at `MD`, and a row that drops it (`PR`,
+   `RR`, `SC`, `IPCB`) schedules nothing.
+
+**Chosen.** Reading 2, in `schedule::generate_schedule`, so every caller
+inherits it. It already holds for `s = T`, and for the `IPCI` series the
+fixtures pin it (an `IPCED` at or before `IPANX` leaves `IPCED` alone:
+lam22, nam19, ann14, SI-022). The cash flows of both readings are equal.
+- **Array schedules (LAX).** A segment shorter than its cycle is its
+  anchor alone, as before; an anchor past the schedule end contributes
+  nothing.
+- **Open series** (`rolls_before`: CLM, UMP, STK): an anchor past the end
+  yields no element.
+- **CEG fees.** The single `MD` element accrues nothing (zero-length
+  period).
+
+**Evidence.** No official case places an anchor past its schedule end: the
+snapshot of every testbed case is byte-identical, and the report stays at
+276/277 contracts and 4267/4267 events. The engine tests in
+`tests/default_anchors.rs` cover PAM, LAM, NAM, ANN, LAX (scalar and array),
+CLM and the degenerate SWPPV; `ceg.rs` covers the fee. The default-anchor
+differential slice places anchors at or past maturity on a third of its
+cases, and the oracle implements reading 2 on its own.

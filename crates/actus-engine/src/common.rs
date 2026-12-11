@@ -394,7 +394,7 @@ pub(crate) fn open_schedule_end(
 
 /// The anchor followed by every cycle roll strictly before `end`, without
 /// stub correction and without business day shifting (the CLM, UMP and STK
-/// series idiom).
+/// series idiom). An anchor after `end` yields no element (SI-038).
 ///
 /// # Errors
 /// [`EngineError::InvalidSchedule`] past [`MAX_SCHEDULE_ROLLS`] elements,
@@ -405,6 +405,9 @@ pub(crate) fn rolls_before(
     eomc: EndOfMonthConvention,
     end: NaiveDateTime,
 ) -> Result<Vec<NaiveDateTime>, EngineError> {
+    if anchor > end {
+        return Ok(Vec::new());
+    }
     let mut rolls = vec![anchor];
     let mut index: u64 = 0;
     loop {

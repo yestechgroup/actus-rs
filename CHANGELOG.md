@@ -316,3 +316,11 @@ Everything since the crates were imported from `onboarding-os`.
   without `RRANX`. CEG and CDSWP default `FEANX` to `PRD + FECL`. A
   differential slice of 384 cases that omit anchors pins the defaults
   against the oracle.
+- A cycle anchor at or past its schedule end (explicit, or a default
+  `IED + cycle` beyond maturity) no longer reports events after `MD`.
+  `S(s, c, T)` with `s >= T` is now the schedule end `T` alone (SI-038):
+  a PAM whose interest cycle outlasts the contract pays its interest at
+  `MD` instead of a zero `IP` after it, and `PR`, `RR`, `SC`, `IPCB`, CLM
+  `IPCI`, STK dividends and CEG fees past maturity are no longer
+  scheduled. The default-anchor differential slice now covers such
+  anchors.

@@ -295,7 +295,9 @@ pub(crate) fn fee_schedule(
     let basis = terms.fee_basis;
 
     let mut schedule = Vec::new();
-    let mut previous = anchor;
+    // An anchor past maturity leaves the single element `MD` (SI-038),
+    // which accrues nothing.
+    let mut previous = anchor.min(maturity);
     for (calc, emit) in stub_series(anchor, cycle, maturity, eomc, bdc, cal)? {
         let notional = (ck(coverage) * exposure(terms, covered, emit, risk)?).get()?;
         let year_fraction = day_count_fraction(previous, calc, dcc)?;
@@ -478,6 +480,22 @@ mod tests {
         );
         purchased.purchase_date = None;
         assert!(fee_times(&purchased).is_empty());
+    }
+
+    #[test]
+    fn fee_anchor_past_maturity_pays_nothing_after_it() {
+        // `S(FEANX, FECL, MD)` with `FEANX > MD` is the single element `MD`
+        // (SI-038), a zero-length fee period.
+        let mut late = golden();
+        late.cycle_anchor_date_of_fee = Some(t("2026-06-01T00:00:00"));
+        let fees: Vec<(NaiveDateTime, Decimal)> = CegEngine
+            .evaluate(&late, &risk_with(&[]))
+            .expect("events")
+            .iter()
+            .filter(|e| e.event_type == EventType::FeePayment)
+            .map(|e| (e.time, e.payoff))
+            .collect();
+        assert_eq!(fees, [(t("2026-01-01T00:00:00"), Decimal::ZERO)]);
     }
 
     #[test]

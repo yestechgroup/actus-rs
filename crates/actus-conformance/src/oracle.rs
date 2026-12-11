@@ -27,7 +27,7 @@
 //!
 //! Spec readings (docs/spec-interpretations.md), implemented independently
 //! of the engine: SI-001, SI-011 to SI-014, SI-016 to SI-025, SI-027 to
-//! SI-029 and SI-037.
+//! SI-029, SI-037 and SI-038.
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Weekday};
 use rust_decimal::Decimal;
@@ -1444,7 +1444,9 @@ fn schedule_series(
     calendar: Calendar,
 ) -> Vec<(NaiveDateTime, NaiveDateTime)> {
     if termination <= anchor {
-        return vec![(anchor, anchor)];
+        // `S(s, c, T)` is defined for `s < T`, with `T` its last element:
+        // an anchor at or past `T` leaves `T` alone (SI-038).
+        return vec![(termination, termination)];
     }
     let mut rolled = vec![anchor];
     let mut index: u64 = 0;

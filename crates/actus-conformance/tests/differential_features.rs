@@ -11,7 +11,7 @@
 //! | day counts | `AA`, `30E360ISDA`, `28E336` | PAM, LAM, NAM, ANN | 384 |
 //! | interest calculation base | `NT`, `NTIED`, `NTL` (`IPCBA`, `IPCBANX`/`IPCBCL`) | LAM, NAM, ANN | 384 |
 //! | fees | `FP`, `Feac` (`FER`, `FEB`, `FEANX`/`FECL`, `FEAC`) | PAM, LAM, NAM, ANN | 384 |
-//! | default anchors | `IPANX`, `PRANX`, `RRANX`, `SCANX`, `IPCBANX` omitted | PAM, LAM, NAM, ANN | 384 |
+//! | default anchors | `IPANX`, `PRANX`, `RRANX`, `SCANX`, `IPCBANX` omitted or past `MD` | PAM, LAM, NAM, ANN | 384 |
 //!
 //! The comparison is the one of `tests/differential.rs` (event types and
 //! times exactly; payoffs and states within `1e-5 + 1e-8 x magnitude`, see
@@ -46,7 +46,7 @@ fn pinned_hash(feature: Feature) -> u64 {
         Feature::DayCount => 0x8800_D776_37D8_DDFE,
         Feature::InterestCalculationBase => 0x2E4D_E869_7578_45C9,
         Feature::Fees => 0xD08D_997A_8D25_7459,
-        Feature::DefaultAnchors => 0xF1B3_8CE6_CB0D_4CC4,
+        Feature::DefaultAnchors => 0x1B99_975D_C40B_24D8,
     }
 }
 
@@ -250,7 +250,7 @@ fn fee_slice_agrees_with_the_independent_oracle() {
 #[test]
 fn default_anchor_slice_agrees_with_the_independent_oracle() {
     let counts = gate(Feature::DefaultAnchors);
-    at_least(&counts, EventType::InterestPayment, 4_000);
+    at_least(&counts, EventType::InterestPayment, 3_500);
     at_least(&counts, EventType::PrincipalRedemption, 3_000);
     at_least(&counts, EventType::RateResetVariable, 300);
     let cases = corpus::generate_feature(
@@ -293,14 +293,33 @@ fn default_anchor_slice_agrees_with_the_independent_oracle() {
                             < c.terms.status_date.expect("status date")
                 })
     });
-    let found = [interest, redemption, reset, scaling, base, progressed];
+    // An anchor (explicit or defaulted) at or past maturity (SI-038).
+    let late = omitted(|c| {
+        let maturity = c.terms.maturity_date.expect("maturity");
+        let five_years = c.terms.cycle_of_interest_payment.is_some_and(|cycle| {
+            cycle.period() == actus_model::CyclePeriod::Year && cycle.length() == 5
+        });
+        five_years && c.terms.cycle_anchor_date_of_interest_payment.is_none()
+            || [
+                c.terms.cycle_anchor_date_of_interest_payment,
+                c.terms.cycle_anchor_date_of_principal_redemption,
+                c.terms.cycle_anchor_date_of_rate_reset,
+                c.terms.cycle_anchor_date_of_scaling_index,
+                c.terms.cycle_anchor_date_of_interest_calculation_base,
+            ]
+            .iter()
+            .flatten()
+            .any(|anchor| *anchor >= maturity)
+    });
+    let found = [interest, redemption, reset, scaling, base, progressed, late];
     for (name, count, minimum) in [
         ("IPANX", interest, 180),
         ("PRANX", redemption, 180),
         ("RRANX", reset, 100),
         ("SCANX", scaling, 50),
         ("IPCBANX", base, 15),
-        ("progressed", progressed, 40),
+        ("progressed", progressed, 25),
+        ("past maturity", late, 90),
     ] {
         assert!(
             count >= minimum,

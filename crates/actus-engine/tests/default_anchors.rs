@@ -379,3 +379,155 @@ fn explicit_anchors_and_absent_cycles_are_untouched() {
     let events = run(&bullet, &StateProvider::new());
     assert!(events.iter().all(|e| e.event_type != Ip));
 }
+
+/// Every event of `events` falls at or before `end`.
+fn assert_nothing_after(events: &[ContractEvent], end: &str, label: &str) {
+    let end = t(end);
+    let late: Vec<_> = flows(events)
+        .into_iter()
+        .zip(events)
+        .filter(|(_, e)| e.time > end)
+        .map(|(flow, _)| flow)
+        .collect();
+    assert!(late.is_empty(), "{label}: events after {end}: {late:?}");
+}
+
+/// A cycle anchor at or after the schedule end `T` yields the single
+/// element `T` (SI-038): no cyclic event is reported after maturity, and
+/// the period interest is paid at `MD`.
+#[test]
+fn anchors_past_maturity_schedule_nothing_after_it() {
+    let short = json!({
+        "maturityDate": "2026-09-01T00:00:00",
+        "cycleOfInterestPayment": "P1YL0"
+    });
+    let risk = rate_provider();
+    // 1000 x 5 % x 240/360 for the eight months to maturity.
+    let interest = dec!(1000) * dec!(0.05) * dec!(240) / dec!(360);
+    for anchor in [
+        None,
+        Some("2027-01-01T00:00:00"),
+        Some("2026-09-01T00:00:00"),
+    ] {
+        let mut extra = short.clone();
+        if let Some(anchor) = anchor {
+            extra["cycleAnchorDateOfInterestPayment"] = json!(anchor);
+        }
+        let pam = contract("PAM", extra);
+        assert_flows(
+            &run(&pam, &risk),
+            &[
+                (Ied, "2026-01-01", dec!(-1000)),
+                (Ip, "2026-09-01", interest),
+                (Md, "2026-09-01", dec!(1000)),
+            ],
+        );
+    }
+    // Reset, scaling and fee anchors past maturity schedule nothing.
+    let mut extra = short.clone();
+    extra["cycleOfRateReset"] = json!("P1YL1");
+    extra["marketObjectCodeOfRateReset"] = json!("RATE");
+    extra["scalingEffect"] = json!("I00");
+    extra["cycleAnchorDateOfScalingIndex"] = json!("2026-12-01T00:00:00");
+    extra["cycleOfScalingIndex"] = json!("P1ML1");
+    extra["marketObjectCodeOfScalingIndex"] = json!("IDX");
+    extra["scalingIndexAtContractDealDate"] = json!("100");
+    extra["feeRate"] = json!("0.01");
+    extra["cycleAnchorDateOfFee"] = json!("2026-12-01T00:00:00");
+    extra["cycleOfFee"] = json!("P1ML1");
+    let pam = contract("PAM", extra);
+    let events = run(
+        &pam,
+        &risk
+            .clone()
+            .with_index("IDX", t("2025-01-01T00:00:00"), dec!(100)),
+    );
+    assert_nothing_after(&events, "2026-09-01T00:00:00", "PAM");
+    assert!(events
+        .iter()
+        .all(|e| !matches!(e.event_type, Rr | Sc) || e.time <= t("2026-09-01T00:00:00")));
+}
+
+#[test]
+fn redemption_anchors_past_maturity_redeem_at_maturity() {
+    for contract_type in ["LAM", "NAM", "ANN", "LAX"] {
+        let lam = contract(
+            contract_type,
+            json!({
+                "maturityDate": "2026-09-01T00:00:00",
+                "cycleAnchorDateOfPrincipalRedemption": "2027-01-01T00:00:00",
+                "cycleOfInterestPayment": "P1YL0",
+                "nextPrincipalRedemptionPayment": "100"
+            }),
+        );
+        let events = run(&lam, &StateProvider::new());
+        assert_nothing_after(&events, "2026-09-01T00:00:00", contract_type);
+        assert!(
+            events.iter().all(|e| e.event_type != Pr),
+            "{contract_type}: {:?}",
+            flows(&events)
+        );
+        let md = events.iter().find(|e| e.event_type == Md).expect("MD");
+        assert_close(md.payoff, dec!(1000), contract_type);
+    }
+}
+
+#[test]
+fn clm_and_swppv_anchors_past_maturity_schedule_nothing_after_it() {
+    let base = json!({
+        "contractID": "x",
+        "contractRole": "RPA",
+        "currency": "USD",
+        "statusDate": "2025-12-31T00:00:00",
+        "initialExchangeDate": "2026-01-01T00:00:00",
+        "maturityDate": "2026-09-01T00:00:00",
+        "notionalPrincipal": "1000",
+        "nominalInterestRate": "0.05",
+        "dayCountConvention": "30E360",
+        "cycleAnchorDateOfInterestPayment": "2027-01-01T00:00:00",
+        "cycleOfInterestPayment": "P1ML1",
+        "cycleAnchorDateOfRateReset": "2027-01-01T00:00:00",
+        "cycleOfRateReset": "P1ML1",
+        "marketObjectCodeOfRateReset": "RATE"
+    });
+    for (contract_type, role) in [("CLM", "RPA"), ("SWPPV", "RFL")] {
+        let mut raw = base.clone();
+        raw["contractType"] = json!(contract_type);
+        raw["contractRole"] = json!(role);
+        let terms: ContractTerms = serde_json::from_value(raw).expect("terms");
+        let events = run(&terms, &rate_provider());
+        assert_nothing_after(&events, "2026-09-01T00:00:00", contract_type);
+        assert!(
+            events
+                .iter()
+                .any(|e| e.event_type == Ip && e.time == t("2026-09-01T00:00:00")),
+            "{contract_type}: {:?}",
+            flows(&events)
+        );
+    }
+}
+
+#[test]
+fn lax_array_anchors_past_maturity_are_dropped() {
+    let lax = contract(
+        "LAX",
+        json!({
+            "maturityDate": "2026-09-01T00:00:00",
+            "arrayCycleAnchorDateOfPrincipalRedemption": ["2026-03-01T00:00:00", "2027-01-01T00:00:00"],
+            "arrayCycleOfPrincipalRedemption": ["P1ML1"],
+            "arrayNextPrincipalRedemptionPayment": ["100", "100"],
+            "arrayIncreaseDecrease": ["DEC", "DEC"]
+        }),
+    );
+    let events = run(&lax, &StateProvider::new());
+    assert_nothing_after(&events, "2026-09-01T00:00:00", "LAX");
+    // Monthly 100 from March to August, the rest at maturity.
+    assert_eq!(
+        events.iter().filter(|e| e.event_type == Pr).count(),
+        6,
+        "{:?}",
+        flows(&events)
+    );
+    let md = events.iter().find(|e| e.event_type == Md).expect("MD");
+    assert_close(md.payoff, dec!(400), "LAX MD");
+}

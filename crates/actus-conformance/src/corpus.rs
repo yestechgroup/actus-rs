@@ -199,7 +199,8 @@ pub enum Feature {
     Fees,
     /// Default anchors: `IPANX`, `PRANX`, `RRANX`, `SCANX` and `IPCBANX`
     /// each omitted on two thirds of the cases that set the cycle, and at
-    /// least one per case (read as `IED + cycle`), mixed with scaling, `NTL` bases and progressed
+    /// least one per case (read as `IED + cycle`), and anchors at or past
+    /// maturity on a third (SI-038), mixed with scaling, `NTL` bases and progressed
     /// contracts on a quarter each (PAM, LAM, NAM, ANN; SI-037).
     DefaultAnchors,
 }
@@ -615,6 +616,48 @@ fn default_anchor_block(rng: &mut SplitMix64, case: &mut CorpusCase) {
     if omitted == 0 && !eligible.is_empty() {
         let index = rng.below(eligible.len() as u64) as usize;
         *eligible[index] = None;
+    }
+    late_anchor(rng, case);
+}
+
+/// Anchors at or past maturity on a third of the default-anchor cases: an
+/// explicit anchor of a set cycle at `MD` plus 0 to 120 days, or (without
+/// `IPCED`) a five-year interest cycle whose default `IED + IPCL` falls
+/// past `MD`. Both read as the single schedule element `MD` (SI-038).
+fn late_anchor(rng: &mut SplitMix64, case: &mut CorpusCase) {
+    let (ied, maturity) = dates_of(case);
+    let terms = &mut case.terms;
+    match rng.below(6) {
+        0 if terms.capitalization_end_date.is_none() => {
+            terms.cycle_of_interest_payment = Some(cycle_of(5, CyclePeriod::Year, 1));
+            terms.cycle_anchor_date_of_interest_payment = None;
+            debug_assert!(add_months(ied, 60) > maturity);
+        }
+        1 => {
+            let late = add_days(maturity, rng.range(0, 120) as i64);
+            let mut candidates: Vec<&mut Option<NaiveDateTime>> = Vec::new();
+            if terms.capitalization_end_date.is_none() && terms.cycle_of_interest_payment.is_some()
+            {
+                candidates.push(&mut terms.cycle_anchor_date_of_interest_payment);
+            }
+            if terms.cycle_of_principal_redemption.is_some() {
+                candidates.push(&mut terms.cycle_anchor_date_of_principal_redemption);
+            }
+            if terms.cycle_of_rate_reset.is_some() {
+                candidates.push(&mut terms.cycle_anchor_date_of_rate_reset);
+            }
+            if terms.cycle_of_scaling_index.is_some() {
+                candidates.push(&mut terms.cycle_anchor_date_of_scaling_index);
+            }
+            if terms.cycle_of_interest_calculation_base.is_some() {
+                candidates.push(&mut terms.cycle_anchor_date_of_interest_calculation_base);
+            }
+            if !candidates.is_empty() {
+                let index = rng.below(candidates.len() as u64) as usize;
+                *candidates[index] = Some(late);
+            }
+        }
+        _ => {}
     }
 }
 
