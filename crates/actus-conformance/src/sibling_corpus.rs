@@ -28,9 +28,10 @@
 //!   them on an interest date.
 //! - SWAPS: PAM, LAM, NAM and ANN legs from the fixed-income builders on
 //!   shared dates, fixed or floating each (the second leg on its own rate
-//!   series); the roles `RFL`, `PFL` and unset; `DS` `D`, `S` and unset; a
-//!   parent purchase or termination, a third of them on a first-leg
-//!   interest date.
+//!   series), a third of the ANN legs maturing at `amortizationDate`
+//!   without `maturityDate`; the roles `RFL`, `PFL` and unset; `DS` `D`,
+//!   `S` and unset; a parent purchase or termination, a third of them on a
+//!   first-leg interest date.
 //! - COM: every role, the quantity absent or set, a purchase and a
 //!   termination before, at or after the status date (some at
 //!   `23:59:59`), and a unit, `marketValueObserved` and dividend terms the
@@ -56,8 +57,8 @@
 //! and no observed termination price; SWPPV is never progressed, always
 //! carries `IPNR2`, `IPCL` and, when floating, `RRANX`, and an anchor-alone
 //! reset sits on a business day (a single schedule time is not shifted);
-//! the SWAPS legs stay inside the fixed-income corpus shapes (no
-//! `amortizationDate`). COM, OPTNS, FUTUR and FXOUT carry no
+//! the SWAPS legs stay inside the fixed-income corpus shapes (an ANN leg
+//! carries `amortizationDate` only without `maturityDate`). COM, OPTNS, FUTUR and FXOUT carry no
 //! `initialExchangeDate` (an engine extension); OPTNS and FUTUR are
 //! European and cash-settled; an exercise recorded before the status date
 //! always carries its amount; FXOUT terminates only before its maturity;
@@ -545,6 +546,11 @@ fn build_swaps(rng: &mut SplitMix64, id: &str) -> (ContractTerms, Observations) 
             other => build_amortizing_dated(rng, other, status_date, ied, maturity),
         };
         leg.contract_id = Some(format!("{id}-leg{}", position + 1));
+        // An ANN leg without a maturity ends at its amortization date
+        // (swaps04 to swaps08).
+        if leg_type == ContractType::Ann && rng.below(3) == 0 {
+            leg.amortization_date = leg.maturity_date.take();
+        }
         if let Some(code) = leg.market_object_code_of_rate_reset.clone() {
             let code = if position == 0 {
                 code

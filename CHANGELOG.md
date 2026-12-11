@@ -112,14 +112,17 @@ Everything since the crates were imported from `onboarding-os`.
 - Sibling oracles (#11). `actus-conformance::sibling_oracle` reimplements
   CSH, STK, SWPPV and SWAPS from the techspec on `i128` fixed point without
   engine code (SWAPS legs run through the fixed-income oracle). Each
-  reproduces its official testbed (SWAPS: the 6 cases without an ANN leg
-  using `amortizationDate`). `sibling_corpus::generate` draws one pinned
+  reproduces its official testbed. `sibling_corpus::generate` draws one pinned
   384-case slice per type, gated against the engine under the oracle's
   derived bound (`tests/differential_siblings.rs`).
 - Sibling oracles for COM, FXOUT, CAPFL, OPTNS and FUTUR (#11), each
   reproducing its official testbed and gated against the engine on its own
   pinned 384-case slice. CAPFL evaluates its underlying with the
   fixed-income oracle.
+- The fixed-income oracle matures an ANN without `maturityDate` at its
+  `amortizationDate` (the lifetime `min(MD, AMD, ...)`), so the SWAPS
+  oracle reproduces all 11 SWAPS testbed cases; a third of the SWAPS slice's
+  ANN legs take that shape (slice re-pinned).
 - `actus_conformance::oracle_covered_types()`: the types any oracle covers.
   CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS and FUTUR move to
   verification tier A.

@@ -23,9 +23,7 @@
 //!
 //! Before the gates, each oracle is checked against its type's official
 //! testbed: every case in the oracle's scope must reproduce the expected
-//! results within the conformance tolerance. Out of scope are the SWAPS
-//! cases whose ANN legs carry `amortizationDate` (swaps04 to swaps08),
-//! outside the fixed-income leg oracle.
+//! results within the conformance tolerance.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -49,7 +47,7 @@ fn pinned_hash(contract_type: ContractType) -> u64 {
         ContractType::Csh => 0xBEBD_1F17_7EDD_22F1,
         ContractType::Stk => 0x90EF_2337_B0AC_BEE0,
         ContractType::Swppv => 0xD090_9750_7EFE_1EAF,
-        ContractType::Swaps => 0x6961_E52D_FD9F_A467,
+        ContractType::Swaps => 0xB2CE_839E_A7EC_EA14,
         ContractType::Com => 0x2199_8536_DB9E_86F5,
         ContractType::Optns => 0xB394_19BC_28DB_542F,
         ContractType::Futur => 0xB738_3FEB_259F_D514,
@@ -225,10 +223,10 @@ fn observations_of(case: &ActusTestCase) -> Observations {
     }
 }
 
-/// The oracle against the official testbed of `name`: every case but
-/// `skipped` must reproduce the expected results within the conformance
-/// tolerance (one cent absolute, 1e-9 relative).
-fn testbed_check(name: &str, skipped: &[&str]) -> usize {
+/// The oracle against the official testbed of `name`: every case must
+/// reproduce the expected results within the conformance tolerance (one
+/// cent absolute, 1e-9 relative).
+fn testbed_check(name: &str) -> usize {
     let testbed = cases::testbed(name).expect("vendored testbed");
     let tolerance = |a: Decimal, b: Decimal| {
         (a - b).abs() <= Decimal::new(1, 2).max(Decimal::new(1, 9) * a.abs().max(b.abs()))
@@ -236,9 +234,6 @@ fn testbed_check(name: &str, skipped: &[&str]) -> usize {
     let mut checked = 0;
     let mut failures = Vec::new();
     for case in testbed.load().expect("testbed loads") {
-        if skipped.contains(&case.identifier.as_str()) {
-            continue;
-        }
         checked += 1;
         let observations = observations_of(&case);
         let mut events = match sibling_oracle::evaluate(&case.terms, &observations) {
@@ -297,23 +292,22 @@ fn testbed_check(name: &str, skipped: &[&str]) -> usize {
 
 #[test]
 fn csh_oracle_reproduces_the_official_testbed() {
-    assert_eq!(testbed_check("csh", &[]), 4);
+    assert_eq!(testbed_check("csh"), 4);
 }
 
 #[test]
 fn stk_oracle_reproduces_the_official_testbed() {
-    assert_eq!(testbed_check("stk", &[]), 10);
+    assert_eq!(testbed_check("stk"), 10);
 }
 
 #[test]
 fn swppv_oracle_reproduces_the_official_testbed() {
-    assert_eq!(testbed_check("swppv", &[]), 14);
+    assert_eq!(testbed_check("swppv"), 14);
 }
 
 #[test]
 fn swaps_oracle_reproduces_the_official_testbed() {
-    let amortization_date_legs = ["swaps04", "swaps05", "swaps06", "swaps07", "swaps08"];
-    assert_eq!(testbed_check("swaps", &amortization_date_legs), 6);
+    assert_eq!(testbed_check("swaps"), 11);
 }
 
 #[test]
@@ -378,27 +372,27 @@ fn swaps_corpus_agrees_with_the_sibling_oracle() {
 
 #[test]
 fn com_oracle_reproduces_the_official_testbed() {
-    assert_eq!(testbed_check("com", &[]), 4);
+    assert_eq!(testbed_check("com"), 4);
 }
 
 #[test]
 fn optns_oracle_reproduces_the_official_testbed() {
-    assert_eq!(testbed_check("optns", &[]), 23);
+    assert_eq!(testbed_check("optns"), 23);
 }
 
 #[test]
 fn futur_oracle_reproduces_the_official_testbed() {
-    assert_eq!(testbed_check("futur", &[]), 14);
+    assert_eq!(testbed_check("futur"), 14);
 }
 
 #[test]
 fn fxout_oracle_reproduces_the_official_testbed() {
-    assert_eq!(testbed_check("fxout", &[]), 12);
+    assert_eq!(testbed_check("fxout"), 12);
 }
 
 #[test]
 fn capfl_oracle_reproduces_the_official_testbed() {
-    assert_eq!(testbed_check("capfl", &[]), 4);
+    assert_eq!(testbed_check("capfl"), 4);
 }
 
 #[test]

@@ -86,8 +86,10 @@
 //! there is nothing to compare yet), observed analysis dates (`AD`) and
 //! credit events (`CE`, SI-015), LAM/NAM maturity inference and the LAM
 //! `PRNXT` default (the maturity and redemption attributes are required),
-//! NAM without `PRNXT`, the ANN amortization date horizon `AD` (the maturity
-//! attribute is required and dimensions the annuity), zero-coupon terms
+//! NAM without `PRNXT`, the ANN amortization date `AMD` together with a
+//! maturity (an ANN without `MD` matures at `AMD`, the end of its lifetime
+//! `min(MD, AMD, ...)`; otherwise the maturity is required and dimensions
+//! the annuity), zero-coupon terms
 //! (`IPNR` absent; the corpus always carries a rate), `fixingDays`, and
 //! settlement currency conversion.
 //!
@@ -495,7 +497,16 @@ fn evaluate_family(
     let ied = terms
         .initial_exchange_date
         .ok_or("initialExchangeDate required")?;
-    let maturity = terms.maturity_date.ok_or("maturityDate required")?;
+    // The lifetime ends at `min(MD, AMD, ...)` (techspec section "Contract
+    // Lifetime"): an ANN without `MD` matures at its amortization date.
+    let maturity = match (terms.maturity_date, terms.amortization_date) {
+        (Some(maturity), None) => maturity,
+        (None, Some(amortization)) if family == Family::Ann && amortization > ied => amortization,
+        (Some(_), Some(_)) => {
+            return Err("oracle scope excludes amortizationDate with maturityDate".to_string())
+        }
+        _ => return Err("maturityDate required".to_string()),
+    };
     let t0 = terms
         .status_date
         .or(terms.contract_deal_date)
