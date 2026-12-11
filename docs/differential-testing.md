@@ -151,7 +151,8 @@ anchors; the `DefaultAnchors` slice omits them, so both sides read
 ## Sibling oracles
 
 `actus_conformance::sibling_oracle` extends the scheme to CSH, STK, COM,
-FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR and LAX (v0.4, #11) under the same
+FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, LAX and CLM (v0.4, #11) under the
+same
 independence rules, reading the techspec section of each type and the
 SI entries it cites. Each oracle first reproduces its official testbed
 (`tests/differential_siblings.rs`), then is gated against the engine on its
@@ -179,6 +180,11 @@ own pinned slice of 384 cases (`actus_conformance::sibling_corpus`).
   `ARRATE` value or one bounded affine map of an observation, so nothing
   compounds: an `IP` sums at most a few dozen accrual pieces of three
   truncations each, within `1e-7`.
+- CLM capitalizes `Y x Ipnr x Nt` into the notional at every `IPCI`, so
+  the truncation error compounds: each step adds at most `3e-9` and
+  scales the carried error by `1 + Y x Ipnr`, which stays below `1.5` over
+  a corpus lifetime of at most 600 days and 100 steps; the error stays
+  within `1e-6`.
 
 Every sibling error therefore stays far below the `1e-5` absolute floor,
 and the gates keep the fixed-income bound unchanged.
@@ -238,6 +244,14 @@ and the gates keep the fixed-income bound unchanged.
   `F` and `V` segments, `RRMLT`, period and life bounds; a premium at
   `IED`, a termination; the `NC` and `MF` calendars with every business
   day convention.
+- CLM: every role; a maturity or an observed exercise notice with a
+  notice period of zero, days, weeks or months; capitalization cycles of
+  days, weeks and months with both stubs, anchored at `IED` or later, or
+  none; resets with and without a cycle or an anchor, `RRMLT`, `RRSP`,
+  period and life bounds, a fixed first reset (`RRNXT`); a third of the
+  contracts progressed, half of those with a carried `IPAC`; observed
+  analysis dates; the `NC` and `MF` calendars with every business day
+  convention.
 
 **Exclusions.**
 
@@ -254,4 +268,5 @@ always carries its amount; FXOUT terminates only before its maturity;
 CAPFL carries no `PRD`/`TD` and its underlying shares its status date. LAX starts before its initial exchange,
 always carries `ARPRNXT`, and has no fees, scaling, prepayments, `PRD`,
 scalar interest or reset schedules, or base other than `NT`; its anchors
-fall on days 1 to 28 of a month.
+fall on days 1 to 28 of a month. CLM carries no fees, `PRD` or `TD`,
+and always has a maturity or an observed notice.

@@ -21,7 +21,7 @@
 # exactly `known_defects`; an `oracle` claim names a type an independent
 # oracle covers (`oracle_covered_types()`: the fixed-income oracle for PAM,
 # LAM, NAM and ANN, the sibling oracles for CSH, STK, COM, FXOUT, SWPPV,
-# SWAPS, CAPFL, OPTNS, FUTUR and LAX);
+# SWAPS, CAPFL, OPTNS, FUTUR, LAX and CLM);
 # tier C names its issue. The `report` binary and the README render
 # it (`cargo run -p actus-conformance --bin report -- --tiers`).
 
@@ -52,8 +52,9 @@ oracle = true
 note = "also replayed against the LAM testbed and the LAM oracle (tests/lax_parity.rs)"
 
 [CLM]
-tier = "B"
+tier = "A"
 testbeds = "clm:15/15"
+oracle = true
 
 [UMP]
 tier = "B"

@@ -3,7 +3,7 @@
 //! #11). [`crate::oracle`] covers PAM, LAM, NAM and ANN; this module covers
 //! CSH ([`csh`]), STK ([`stk`]), COM ([`com`]), SWPPV ([`swppv`]), SWAPS
 //! ([`swaps`]), OPTNS and FUTUR ([`optns`]), FXOUT ([`fxout`]), CAPFL
-//! ([`capfl`]) and LAX ([`lax`]).
+//! ([`capfl`]), LAX ([`lax`]) and CLM ([`clm`]).
 //!
 //! Invariants:
 //!
@@ -24,6 +24,7 @@
 //! type and lists the corpus coverage and scope.
 
 pub mod capfl;
+pub mod clm;
 pub mod com;
 pub mod csh;
 pub mod fxout;
@@ -42,7 +43,7 @@ use actus_model::{ContractRole, ContractTerms, ContractType, EventType};
 
 /// The contract types the sibling oracles evaluate, for the verification
 /// tier table (`verification.toml`).
-pub const COVERED_TYPES: [ContractType; 10] = [
+pub const COVERED_TYPES: [ContractType; 11] = [
     ContractType::Csh,
     ContractType::Stk,
     ContractType::Com,
@@ -53,6 +54,7 @@ pub const COVERED_TYPES: [ContractType; 10] = [
     ContractType::Optns,
     ContractType::Futur,
     ContractType::Lax,
+    ContractType::Clm,
 ];
 
 /// One externally observed event `O^ev`: time, event type and the observed
@@ -134,6 +136,7 @@ pub fn evaluate(
         ContractType::Fxout => fxout::evaluate(terms, observations),
         ContractType::Capfl => capfl::evaluate(terms, observations),
         ContractType::Lax => lax::evaluate(terms, observations),
+        ContractType::Clm => clm::evaluate(terms, observations),
         other => Err(format!("sibling oracle scope excludes {other}")),
     }
 }
@@ -198,44 +201,10 @@ pub(crate) fn settlement_time(
     terms: &ContractTerms,
     t: NaiveDateTime,
 ) -> Result<NaiveDateTime, String> {
-    use actus_model::{
-        BusinessDayConvention, Calendar, Cycle, CyclePeriod, CycleStub, EndOfMonthConvention,
-    };
+    use actus_model::{BusinessDayConvention, Calendar};
     let unshifted = match terms.settlement_period.as_deref() {
         None => t,
-        Some(raw) => {
-            let upper = raw.trim().to_ascii_uppercase();
-            let body = upper
-                .strip_prefix('P')
-                .ok_or_else(|| format!("invalid settlementPeriod {raw}"))?;
-            let digits: String = body.chars().take_while(char::is_ascii_digit).collect();
-            let unit = &body[digits.len()..];
-            let unit = ["L0", "L1", "S0", "S1"]
-                .iter()
-                .find_map(|stub| unit.strip_suffix(stub))
-                .unwrap_or(unit);
-            let n: u32 = digits
-                .parse()
-                .map_err(|_| format!("invalid settlementPeriod {raw}"))?;
-            let months = |count: u32| -> Result<NaiveDateTime, String> {
-                if count == 0 {
-                    return Ok(t);
-                }
-                let cycle = Cycle::new(count, CyclePeriod::Month, CycleStub::Short, 0)
-                    .map_err(|e| e.to_string())?;
-                let eomc = terms
-                    .end_of_month_convention
-                    .unwrap_or(EndOfMonthConvention::Sd);
-                Ok(crate::oracle::roll(t, 1, &cycle, eomc))
-            };
-            match unit {
-                "D" => t + Duration::days(i64::from(n)),
-                "W" => t + Duration::weeks(i64::from(n)),
-                "M" => months(n)?,
-                "Y" => months(n * 12)?,
-                _ => return Err(format!("invalid settlementPeriod {raw}")),
-            }
-        }
+        Some(raw) => add_period(terms, t, raw)?,
     };
     Ok(crate::oracle::shift(
         unshifted,
@@ -244,4 +213,47 @@ pub(crate) fn settlement_time(
             .unwrap_or(BusinessDayConvention::Nos),
         terms.calendar.unwrap_or(Calendar::Nc),
     ))
+}
+
+/// `t + P` for an ISO 8601 period `P` (`P<n>D`, `W`, `M` or `Y`, with an
+/// optional ACTUS stub suffix, which a single period ignores), unshifted.
+/// Months and years roll with the end-of-month convention; a zero period
+/// is `t` itself.
+pub(crate) fn add_period(
+    terms: &ContractTerms,
+    t: NaiveDateTime,
+    raw: &str,
+) -> Result<NaiveDateTime, String> {
+    use actus_model::{Cycle, CyclePeriod, CycleStub, EndOfMonthConvention};
+    let upper = raw.trim().to_ascii_uppercase();
+    let body = upper
+        .strip_prefix('P')
+        .ok_or_else(|| format!("invalid period {raw}"))?;
+    let digits: String = body.chars().take_while(char::is_ascii_digit).collect();
+    let unit = &body[digits.len()..];
+    let unit = ["L0", "L1", "S0", "S1"]
+        .iter()
+        .find_map(|stub| unit.strip_suffix(stub))
+        .unwrap_or(unit);
+    let n: u32 = digits
+        .parse()
+        .map_err(|_| format!("invalid period {raw}"))?;
+    let months = |count: u32| -> Result<NaiveDateTime, String> {
+        if count == 0 {
+            return Ok(t);
+        }
+        let cycle = Cycle::new(count, CyclePeriod::Month, CycleStub::Short, 0)
+            .map_err(|e| e.to_string())?;
+        let eomc = terms
+            .end_of_month_convention
+            .unwrap_or(EndOfMonthConvention::Sd);
+        Ok(crate::oracle::roll(t, 1, &cycle, eomc))
+    };
+    match unit {
+        "D" => Ok(t + Duration::days(i64::from(n))),
+        "W" => Ok(t + Duration::weeks(i64::from(n))),
+        "M" => months(n),
+        "Y" => months(n * 12),
+        _ => Err(format!("invalid period {raw}")),
+    }
 }

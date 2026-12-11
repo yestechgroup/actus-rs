@@ -28,8 +28,8 @@ which CI holds against the testbeds (`tests/verification.rs`):
 
 - **A**: official testbed, plus an independent oracle and its differential
   corpus (for PAM, LAM, NAM and ANN 2048 cases plus one pinned slice per
-  feature; for CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR
-  and LAX one pinned 384-case slice each);
+  feature; for CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR,
+  LAX and CLM one pinned 384-case slice each);
 - **B**: official testbed, passing except documented testbed defects;
 - **C**: no official testbed: a documented reading with hand-computed unit
   tests. BCS, CDSWP and MAR are **preview** engines: the techspec has no
@@ -50,7 +50,7 @@ and put/call parity) and never-panic fuzzing.
 | NAM | A | `nam` 22/22 | yes |  |
 | ANN | A | `ann` 31/31, `ad0` 1/1 | yes |  |
 | LAX | A | `lax` 18/18 | yes | also replayed against the LAM testbed and the LAM oracle (tests/lax_parity.rs) |
-| CLM | B | `clm` 15/15 | — |  |
+| CLM | A | `clm` 15/15 | yes |  |
 | UMP | B | `ump` 9/9 | — |  |
 | CSH | A | `csh` 4/4 | yes |  |
 | STK | A | `stk` 10/10 | yes |  |

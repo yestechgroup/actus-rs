@@ -1,5 +1,5 @@
 //! Differential gates for the sibling oracles (v0.4, #11): CSH, STK, COM,
-//! FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR and LAX, each a pinned,
+//! FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, LAX and CLM, each a pinned,
 //! hash-locked corpus slice of [`sibling_corpus::SIBLING_CASES`] cases
 //! evaluated by the engine and by its independent oracle
 //! (`actus_conformance::sibling_oracle`) and compared event by event.
@@ -16,6 +16,7 @@
 //! | fxout | FXOUT | 384 | roles, `DS` `D`/`S`/unset, settlement periods, `PRD`/`TD`, `t0` at maturity |
 //! | capfl | CAPFL | 384 | PAM/LAM/NAM/ANN underlyings, cap, floor or both, underlying strikes |
 //! | lax | LAX | 384 | array `PR`/`PI` segments, cycle arrays of any length, inferred `MD`, array `IP`, `RR`/`RRF`, `TD` |
+//! | clm | CLM | 384 | roles, `MD` or an observed call with `XDN`, `IPCI` stubs, resets, `RRNXT`, progressed, `AD` |
 //!
 //! Event types and times must match exactly; payoffs and the `NT`/`IPNR`/
 //! `IPAC` states must agree within the bound derived in the
@@ -54,6 +55,7 @@ fn pinned_hash(contract_type: ContractType) -> u64 {
         ContractType::Futur => 0xB738_3FEB_259F_D514,
         ContractType::Fxout => 0xCA8C_0BF6_D81F_4C1A,
         ContractType::Lax => 0x6236_8260_7136_1402,
+        ContractType::Clm => 0xA3A9_55FA_81DA_AD82,
         _ => 0x809C_150D_386E_DB78,
     }
 }
@@ -246,7 +248,17 @@ fn testbed_check(name: &str) -> usize {
             }
         };
         if let Some(horizon) = observations.horizon {
-            events.retain(|event| event.time <= horizon);
+            // The CLM testbed reports the settlement of an in-window
+            // notice beyond the horizon (`cases::evaluate_case`, clm07).
+            let settlements: Vec<_> = events
+                .iter()
+                .filter(|event| {
+                    case.terms.contract_type == ContractType::Clm
+                        && event.event_type == EventType::Settlement
+                })
+                .map(|event| event.time)
+                .collect();
+            events.retain(|event| event.time <= horizon || settlements.contains(&event.time));
         }
         if events.len() != case.results.len() {
             failures.push(format!(
@@ -413,6 +425,32 @@ fn lax_corpus_agrees_with_the_sibling_oracle() {
         (EventType::RateResetFixed, 1_000),
         (EventType::Termination, 30),
         (EventType::Maturity, 300),
+    ] {
+        assert!(
+            counts.get(&event_type).copied().unwrap_or(0) > floor,
+            "{event_type}: {counts:?}"
+        );
+    }
+}
+
+#[test]
+fn clm_oracle_reproduces_the_official_testbed() {
+    assert_eq!(testbed_check("clm"), 15);
+}
+
+#[test]
+fn clm_corpus_agrees_with_the_sibling_oracle() {
+    let counts = gate(ContractType::Clm);
+    for (event_type, floor) in [
+        (EventType::InitialExchange, 200),
+        (EventType::InterestCapitalization, 4_000),
+        (EventType::RateResetVariable, 1_500),
+        (EventType::RateResetFixed, 25),
+        (EventType::InterestPayment, 300),
+        (EventType::Maturity, 150),
+        (EventType::Exercise, 150),
+        (EventType::Settlement, 150),
+        (EventType::Monitoring, 60),
     ] {
         assert!(
             counts.get(&event_type).copied().unwrap_or(0) > floor,

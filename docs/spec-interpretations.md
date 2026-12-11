@@ -1789,7 +1789,8 @@ LaTeX section "CLM: Call Money"); `RR` "Same as PAM".
 
 **Chosen.**
 - **Schedule.** The `IPCI` series unrolls from `IPANX` (else `IED`) while
-  the rolled date stays strictly before the terminal date. A single `IP` at
+  the rolled date stays strictly before the terminal date (with the
+  cycle's stub, SI-048). A single `IP` at
   the terminal date pays the residual accrual before `MD` repays the
   capitalized notional. The terminal date is `MD` when set; otherwise one
   observed `XD` (exercise notice) ends the rolling schedule and the
@@ -2235,3 +2236,40 @@ end (the engine's `cycle_back`, kept).
 **Evidence.** No LAX testbed case shifts (all use `SCF` on business days
 or no convention). 7 of 384 LAX sibling oracle cases disagreed before
 the fix (`schedule::tests::array_series_ends_at_its_schedule_end`).
+
+---
+
+## SI-048: CLM: the unshifted `IED`, the `IPCI` stub and the fixed first reset
+
+**Section.** CLM schedule (techspec section "CLM: Call Money": `IED`, `RR`
+and `RRF` "Same as PAM", `IPCI` `S(s, IPCL, Md)`); PAM schedule and
+`RRF` row; schedule function `S` (section 3.1).
+
+**Question.** SI-034 settled the CLM window and the call. The sibling
+oracle slice found three CLM behaviours that differ from PAM, which the
+CLM rows refer to:
+- the engine shifted `IED` under a business day convention, which PAM
+  does not (`IED` is a single date, not a schedule);
+- the `IPCI` series rolled strictly before the terminal date without the
+  stub correction of `S`, so a long last stub (`L0`) kept the overshot
+  roll;
+- with `RRNXT` set, every reset after `t0` became an `RRF` at `RRNXT`,
+  where PAM fixes only the first.
+
+**Readings.**
+1. Keep the CLM behaviours as CLM-specific readings.
+2. Follow PAM and the schedule function: `IED` unshifted and nothing
+   reported before it (a preceding convention can move the `IPCI` at the
+   `IED` anchor before the exchange); `IPCI` with its stub; only the first
+   reset after `t0` fixed.
+
+**Chosen.** Reading 2: the techspec defines none of these for CLM itself.
+No testbed case is affected (no CLM case shifts its `IED`, uses a long
+stub or sets `RRNXT`).
+
+**Evidence.** The CLM sibling oracle slice: 48, 72 and 26 of 384 cases
+disagreed before each fix
+(`clm::tests::the_initial_exchange_is_not_shifted`,
+`nothing_is_reported_before_the_initial_exchange`,
+`a_long_stub_capitalization_series_extends_its_last_period`,
+`only_the_first_reset_after_the_status_date_is_fixed`).
