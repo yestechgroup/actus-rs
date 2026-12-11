@@ -485,6 +485,15 @@ pub const CDSWP_BASE_REQUIRED: &[&str] = &[];
 /// `CDSWP` applicability: applicable of contract type `CDSWP`.
 pub const CDSWP_APPLICABLE: &[&str] = &[];
 
+/// `ANX` applicability: required of contract type `ANX`.
+pub const ANX_REQUIRED: &[&str] = &[];
+
+/// `ANX` applicability: base required of contract type `ANX`.
+pub const ANX_BASE_REQUIRED: &[&str] = &[];
+
+/// `ANX` applicability: applicable of contract type `ANX`.
+pub const ANX_APPLICABLE: &[&str] = &[];
+
 /// `LAX` applicability: required of contract type `LAX`.
 pub const LAX_REQUIRED: &[&str] = &[
     "arrayCycleAnchorDateOfPrincipalRedemption",
@@ -602,6 +611,15 @@ pub const LAX_APPLICABLE: &[&str] = &[
     "statusDate",
     "terminationDate",
 ];
+
+/// `NAX` applicability: required of contract type `NAX`.
+pub const NAX_REQUIRED: &[&str] = &[];
+
+/// `NAX` applicability: base required of contract type `NAX`.
+pub const NAX_BASE_REQUIRED: &[&str] = &[];
+
+/// `NAX` applicability: applicable of contract type `NAX`.
+pub const NAX_APPLICABLE: &[&str] = &[];
 
 /// `FXOUT` applicability: required of contract type `FXOUT`.
 pub const FXOUT_REQUIRED: &[&str] = &[
@@ -1134,6 +1152,15 @@ pub const OPTNS_APPLICABLE: &[&str] = &[
     "terminationDate",
 ];
 
+/// `PBN` applicability: required of contract type `PBN`.
+pub const PBN_REQUIRED: &[&str] = &[];
+
+/// `PBN` applicability: base required of contract type `PBN`.
+pub const PBN_BASE_REQUIRED: &[&str] = &[];
+
+/// `PBN` applicability: applicable of contract type `PBN`.
+pub const PBN_APPLICABLE: &[&str] = &[];
+
 /// `SWPPV` applicability: required of contract type `SWPPV`.
 pub const SWPPV_REQUIRED: &[&str] = &[
     "contractDealDate",
@@ -1513,6 +1540,15 @@ pub const UMP_APPLICABLE: &[&str] = &[
     "xDayNotice",
 ];
 
+/// `BNDWR` applicability: required of contract type `BNDWR`.
+pub const BNDWR_REQUIRED: &[&str] = &[];
+
+/// `BNDWR` applicability: base required of contract type `BNDWR`.
+pub const BNDWR_BASE_REQUIRED: &[&str] = &[];
+
+/// `BNDWR` applicability: applicable of contract type `BNDWR`.
+pub const BNDWR_APPLICABLE: &[&str] = &[];
+
 /// Table lookup by contract type.
 #[must_use]
 pub fn tables(t: ContractType) -> Applicability {
@@ -1562,10 +1598,20 @@ pub fn tables(t: ContractType) -> Applicability {
             base_required: CDSWP_BASE_REQUIRED,
             applicable: CDSWP_APPLICABLE,
         },
+        ContractType::Anx => Applicability {
+            required: ANX_REQUIRED,
+            base_required: ANX_BASE_REQUIRED,
+            applicable: ANX_APPLICABLE,
+        },
         ContractType::Lax => Applicability {
             required: LAX_REQUIRED,
             base_required: LAX_BASE_REQUIRED,
             applicable: LAX_APPLICABLE,
+        },
+        ContractType::Nax => Applicability {
+            required: NAX_REQUIRED,
+            base_required: NAX_BASE_REQUIRED,
+            applicable: NAX_APPLICABLE,
         },
         ContractType::Fxout => Applicability {
             required: FXOUT_REQUIRED,
@@ -1602,6 +1648,11 @@ pub fn tables(t: ContractType) -> Applicability {
             base_required: OPTNS_BASE_REQUIRED,
             applicable: OPTNS_APPLICABLE,
         },
+        ContractType::Pbn => Applicability {
+            required: PBN_REQUIRED,
+            base_required: PBN_BASE_REQUIRED,
+            applicable: PBN_APPLICABLE,
+        },
         ContractType::Swppv => Applicability {
             required: SWPPV_REQUIRED,
             base_required: SWPPV_BASE_REQUIRED,
@@ -1626,6 +1677,11 @@ pub fn tables(t: ContractType) -> Applicability {
             required: UMP_REQUIRED,
             base_required: UMP_BASE_REQUIRED,
             applicable: UMP_APPLICABLE,
+        },
+        ContractType::Bndwr => Applicability {
+            required: BNDWR_REQUIRED,
+            base_required: BNDWR_BASE_REQUIRED,
+            applicable: BNDWR_APPLICABLE,
         },
     }
 }

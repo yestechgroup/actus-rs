@@ -1,0 +1,135 @@
+[
+ {
+  "name": "annuity-single-segment",
+  "terms": {
+   "contractID": "anx01",
+   "contractRole": "RPA",
+   "statusDate": "2025-12-31T00:00:00",
+   "contractDealDate": "2025-12-31T00:00:00",
+   "currency": "USD",
+   "notionalPrincipal": "100000",
+   "initialExchangeDate": "2026-01-01T00:00:00",
+   "maturityDate": "2031-01-01T00:00:00",
+   "nominalInterestRate": "0.06",
+   "dayCountConvention": "30E360",
+   "arrayCycleAnchorDateOfPrincipalRedemption": [
+    "2027-01-01T00:00:00"
+   ],
+   "arrayCycleOfPrincipalRedemption": [
+    "P1YL0"
+   ],
+   "arrayIncreaseDecrease": [
+    "DEC"
+   ],
+   "arrayCycleAnchorDateOfInterestPayment": [
+    "2027-01-01T00:00:00"
+   ],
+   "arrayCycleOfInterestPayment": [
+    "P1YL0"
+   ],
+   "contractType": "ANX"
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {},
+   "observedEvents": [],
+   "creditEvents": []
+  }
+ },
+ {
+  "name": "annuity-rate-step",
+  "terms": {
+   "contractID": "anx01",
+   "contractRole": "RPA",
+   "statusDate": "2025-12-31T00:00:00",
+   "contractDealDate": "2025-12-31T00:00:00",
+   "currency": "USD",
+   "notionalPrincipal": "100000",
+   "initialExchangeDate": "2026-01-01T00:00:00",
+   "maturityDate": "2031-01-01T00:00:00",
+   "nominalInterestRate": "0.06",
+   "dayCountConvention": "30E360",
+   "arrayCycleAnchorDateOfPrincipalRedemption": [
+    "2027-01-01T00:00:00"
+   ],
+   "arrayCycleOfPrincipalRedemption": [
+    "P1YL0"
+   ],
+   "arrayIncreaseDecrease": [
+    "DEC"
+   ],
+   "arrayCycleAnchorDateOfInterestPayment": [
+    "2027-01-01T00:00:00"
+   ],
+   "arrayCycleOfInterestPayment": [
+    "P1YL0"
+   ],
+   "contractType": "ANX",
+   "arrayCycleAnchorDateOfRateReset": [
+    "2029-01-01T00:00:00"
+   ],
+   "arrayCycleOfRateReset": [
+    "P1YL0"
+   ],
+   "arrayRate": [
+    "0.08"
+   ],
+   "arrayFixedVariable": [
+    "F"
+   ]
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {},
+   "observedEvents": [],
+   "creditEvents": []
+  }
+ },
+ {
+  "name": "annuity-fixed-payments",
+  "terms": {
+   "contractID": "anx01",
+   "contractRole": "RPA",
+   "statusDate": "2025-12-31T00:00:00",
+   "contractDealDate": "2025-12-31T00:00:00",
+   "currency": "USD",
+   "notionalPrincipal": "100000",
+   "initialExchangeDate": "2026-01-01T00:00:00",
+   "maturityDate": "2031-01-01T00:00:00",
+   "nominalInterestRate": "0.06",
+   "dayCountConvention": "30E360",
+   "arrayCycleAnchorDateOfPrincipalRedemption": [
+    "2027-01-01T00:00:00",
+    "2029-01-01T00:00:00"
+   ],
+   "arrayCycleOfPrincipalRedemption": [
+    "P1YL0",
+    "P1YL0"
+   ],
+   "arrayIncreaseDecrease": [
+    "DEC",
+    "DEC"
+   ],
+   "arrayCycleAnchorDateOfInterestPayment": [
+    "2027-01-01T00:00:00"
+   ],
+   "arrayCycleOfInterestPayment": [
+    "P1YL0"
+   ],
+   "contractType": "ANX",
+   "arrayNextPrincipalRedemptionPayment": [
+    "30000",
+    "20000"
+   ]
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {},
+   "observedEvents": [],
+   "creditEvents": []
+  }
+ }
+]

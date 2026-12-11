@@ -24,9 +24,9 @@ issues (it needs `gh` with write access).
   randomness. It has no `unsafe`, uses checked `rust_decimal` arithmetic for
   money and has a single dispatch seam (`EngineRegistry::with_all_engines`).
 - **Every dictionary type has an engine.** All 21 ACTUS dictionary v1.4
-  types, plus the status-less taxonomy entry BNDCP (bond with a call or put
-  option); BCS, CDSWP, MAR and BNDCP are preview readings (SI-030 to
-  SI-033, SI-051).
+  types, plus the taxonomy entries BNDCP, PBN, ANX, NAX and BNDWR, which
+  have no released status; BCS, CDSWP, MAR and these five are preview
+  readings (SI-030 to SI-033, SI-051 to SI-054).
 - **Real conformance.** All 19 official actusfrf testbeds are vendored and
   hash-pinned: **276/277 contracts and 4267/4267 events** pass; the one
   failure (CEG guarantee14) is a documented testbed defect.
@@ -38,7 +38,7 @@ issues (it needs `gh` with write access).
   calculation bases and the default cycle anchors.
 - **A second opinion for every testbed type.** Sibling oracles cover the
   other 14 testbed types, each reproducing its official testbed and gated
-  against the engine on its own pinned slice, so 18 of 22 types are tier A
+  against the engine on its own pinned slice, so 18 of 26 types are tier A
   in the README's verification table. Property tests (conservation,
   idempotence, monotone dates, cap/floor and put/call parity) and weekly
   mutation testing of the core (no surviving non-equivalent mutants) back
@@ -55,7 +55,7 @@ issues (it needs `gh` with write access).
 | Area | Finding |
 |------|---------|
 | Verification breadth | The four fixed-income types have the oracle, and CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, LAX, CLM, UMP, CEG and CEC have sibling oracles (`actus-conformance::sibling_oracle`, one pinned 384-case slice each, v0.4); only the preview types lack an independent opinion. |
-| Preview types | BCS, CDSWP, MAR and BNDCP have no techspec section, no testbed and, for CDSWP, MAR and BNDCP, no dictionary terms. Their behaviour is a documented reading with hand-computed unit tests. |
+| Preview types | BCS, CDSWP, MAR, BNDCP, PBN, ANX, NAX and BNDWR have no techspec section, no testbed and, except for BCS, no dictionary terms. Their behaviour is a documented reading with hand-computed unit tests. |
 | Reference implementation | The Java `actus-core` artifact needs an actusfrf.org token, so it cannot serve as a differential reference; our own oracles and formal verification have to carry that weight. |
 | No formal methods | There are no proofs yet. Schedule and day count code is small, total and bounded, which makes it a natural target for Kani (v0.5). |
 | Web UI | The Explorer shows every type as a fixed-income timeline, has no shareable URLs or hosted demo, and depends on the pre-1.0 `microsoft-webui` (v0.8). |
@@ -112,7 +112,8 @@ Tracking: [#11](https://github.com/yestechgroup/actus-rs/issues/11)
 
 Status at v0.4.0: done except the Java `actus-core` differential (its
 artifact needs an actusfrf.org token) and an independent opinion for the
-preview types BCS, CDSWP, MAR and (added after v0.4.0) BNDCP, which have
+preview types BCS, CDSWP, MAR and (added after v0.4.0) BNDCP, PBN, ANX,
+NAX and BNDWR, which have
 no techspec section to reimplement.
 
 Every contract type gets a second, independent opinion.

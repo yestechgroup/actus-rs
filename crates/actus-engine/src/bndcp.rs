@@ -6,8 +6,9 @@
 //! testbed. This engine reads it as follows:
 //!
 //! - **Bond.** The `UDL` entry of `contractStructure` (else the first entry),
-//!   a PAM, LAM, LAX, NAM or ANN evaluated by its own engine under its own
-//!   role; the parent role sign ([`contract_role_sign`]) scales its stream.
+//!   a PAM, LAM, LAX, NAM, ANN, PBN, ANX or NAX evaluated by its own engine
+//!   under its own role; the parent role sign ([`contract_role_sign`])
+//!   scales its stream.
 //! - **Option.** `optionType` `C` (issuer call) or `P` (holder put);
 //!   `optionStrike1` is the redemption price per unit of outstanding notional
 //!   (`1` = par). Who exercises does not change the cash flows.
@@ -38,6 +39,7 @@ use actus_model::{ContractReference, ContractTerms, ContractType, EventType};
 
 use crate::bcs::evaluate_leg;
 use crate::common::contract_role_sign;
+use crate::composition::{apply_window, check_bond, signed};
 use crate::credit_enhancement::{projected_accrued, settlement_date, terminal_state};
 use crate::daycount::normalize_timestamp;
 use crate::engine::ContractEngine;
@@ -70,18 +72,7 @@ impl ContractEngine for BndcpEngine {
             .ok_or(EngineError::InvalidTransition(
                 "bond reference without an embedded contract object".to_string(),
             ))?;
-        if !matches!(
-            bond_terms.contract_type,
-            ContractType::Pam
-                | ContractType::Lam
-                | ContractType::Lax
-                | ContractType::Nam
-                | ContractType::Ann
-        ) {
-            return Err(EngineError::InvalidTransition(
-                "the BNDCP bond must be a PAM, LAM, LAX, NAM or ANN contract".to_string(),
-            ));
-        }
+        check_bond(bond_terms, "BNDCP")?;
         match terms.option_type {
             None => return Err(EngineError::MissingAttribute("optionType")),
             Some(OptionType::CallPut) => {
@@ -125,11 +116,8 @@ impl ContractEngine for BndcpEngine {
                 )?);
             }
         }
-        for mut event in bond_events {
-            event.payoff = (ck(sign) * event.payoff).get()?;
-            event.state.notional_principal = (ck(sign) * event.state.notional_principal).get()?;
-            event.state.accrued_interest = (ck(sign) * event.state.accrued_interest).get()?;
-            events.push(event);
+        for event in bond_events {
+            events.push(signed(event, sign)?);
         }
         apply_window(terms, sign, &mut events)?;
         sort_events_of(ContractType::Bndcp, &mut events);
@@ -251,39 +239,6 @@ fn exercise_events(
             state: terminal_state(Decimal::ZERO, std, ContractStatus::Terminated),
         },
     ])
-}
-
-/// The parent purchase (`PRD`) and termination (`TD`) window.
-fn apply_window(
-    terms: &ContractTerms,
-    sign: Decimal,
-    events: &mut Vec<ContractEvent>,
-) -> Result<(), EngineError> {
-    if let Some(prd) = terms.purchase_date.map(normalize_timestamp) {
-        let price = terms
-            .price_at_purchase_date
-            .ok_or(EngineError::MissingAttribute("priceAtPurchaseDate"))?;
-        events.retain(|event| event.time >= prd);
-        events.push(ContractEvent {
-            event_type: EventType::Purchase,
-            time: prd,
-            payoff: (-ck(sign) * price).get()?,
-            currency: terms.currency.clone(),
-            state: terminal_state(Decimal::ZERO, prd, ContractStatus::Active),
-        });
-    }
-    if let Some(td) = terms.termination_date.map(normalize_timestamp) {
-        let price = terms.price_at_termination_date.unwrap_or(Decimal::ZERO);
-        events.retain(|event| event.time <= td);
-        events.push(ContractEvent {
-            event_type: EventType::Termination,
-            time: td,
-            payoff: (ck(sign) * price).get()?,
-            currency: terms.currency.clone(),
-            state: terminal_state(Decimal::ZERO, td, ContractStatus::Terminated),
-        });
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -421,6 +376,34 @@ mod tests {
         assert_eq!(std.payoff.round_dp(2), dec!(1_028_333.33));
         assert!(events.iter().all(|e| e.time <= std.time));
         assert!(!events.iter().any(|e| e.event_type == EventType::Maturity));
+    }
+
+    /// A callable perpetual: a BNDCP over a PBN, called at 101 on the
+    /// 2029-01-01 coupon date. The coupons run to the call, then
+    /// `STD` pays 1,010,000.
+    #[test]
+    fn callable_perpetual_over_a_pbn() {
+        let mut perpetual = bullet();
+        perpetual["contractType"] = json!("PBN");
+        perpetual.as_object_mut().unwrap().remove("maturityDate");
+        let mut call = terms(raw(perpetual));
+        call.option_strike1 = Some(dec!(1.01));
+        call.option_exercise_end_date = None;
+        let events = BndcpEngine
+            .evaluate(&call, &exercised("2029-01-01T00:00:00"))
+            .expect("evaluates");
+        let std = of(&events, EventType::Settlement);
+        assert_eq!(std.payoff, dec!(1_010_000));
+        assert_eq!(std.time, t("2029-01-01T00:00:00"));
+        assert_eq!(
+            events.last().map(|e| e.event_type),
+            Some(EventType::Settlement)
+        );
+        let coupons = events
+            .iter()
+            .filter(|e| e.event_type == EventType::InterestPayment)
+            .count();
+        assert_eq!(coupons, 6, "semiannual from 2026-07-01 to 2029-01-01");
     }
 
     /// The `exerciseDate` term exercises without an observation.

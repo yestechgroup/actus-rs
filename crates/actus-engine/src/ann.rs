@@ -545,14 +545,7 @@ impl Context {
             Decimal::ZERO
         };
         let scale = (ck(notional) + accrued + grown).get()?.abs();
-        let mut weights = ck(Decimal::ONE);
-        let mut growth = ck(Decimal::ONE);
-        for pair in times.windows(2) {
-            let yf = day_count_fraction(pair[0], pair[1], self.dcc)?;
-            growth = growth * (ck(Decimal::ONE) + ck(rate) * yf);
-            weights = weights + ck(Decimal::ONE) / growth;
-        }
-        (ck(scale) / weights).get()
+        level_payment(scale, rate, &times, self.dcc)
     }
 
     /// Applies the state transition and payoff function of one slot
@@ -756,6 +749,27 @@ pub fn annuity_amount(
         ));
     }
     (ck(notional) / weights).get()
+}
+
+/// The level payment that amortizes `scale` over the payment `times`, the
+/// first of which pays now: `scale / (1 + Σ_{k=1..m-1} 1/G_k)` with the
+/// payment-period growth factors `G_k = Π_{j=1..k}(1 + rate x Y(t_{j-1},
+/// t_j))` (techspec "Annuity Amount Function", the reference
+/// `AnnuityUtils.annuityPayment`). Shared with the ANX fixings (SI-053).
+pub(crate) fn level_payment(
+    scale: Decimal,
+    rate: Decimal,
+    times: &[NaiveDateTime],
+    dcc: DayCountConvention,
+) -> Result<Decimal, EngineError> {
+    let mut weights = ck(Decimal::ONE);
+    let mut growth = ck(Decimal::ONE);
+    for pair in times.windows(2) {
+        let yf = day_count_fraction(pair[0], pair[1], dcc)?;
+        growth = growth * (ck(Decimal::ONE) + ck(rate) * yf);
+        weights = weights + ck(Decimal::ONE) / growth;
+    }
+    (ck(scale) / weights).get()
 }
 
 /// The maturity inferred from the redemption schedule when the `MD` and `AD`

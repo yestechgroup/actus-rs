@@ -239,6 +239,9 @@ fn monitoring_times(terms: &ContractTerms) -> Result<Vec<NaiveDateTime>, EngineE
 fn leg_registry() -> EngineRegistry {
     let mut registry = EngineRegistry::new();
     registry.register(Box::new(crate::pam::PamEngine));
+    registry.register(Box::new(crate::pbn::PbnEngine));
+    registry.register(Box::new(crate::anx::AnxEngine));
+    registry.register(Box::new(crate::nax::NaxEngine));
     registry.register(Box::new(crate::lam::LamEngine));
     registry.register(Box::new(crate::lax::LaxEngine));
     registry.register(Box::new(crate::nam::NamEngine));
