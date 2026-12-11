@@ -270,3 +270,24 @@ fn a_progressed_fee_accrues_from_the_payment_strictly_before_the_status_date() {
         "FP on the status date",
     );
 }
+
+/// A fee anchor after the maturity leaves no `FP` within `[IED, MD]`.
+#[test]
+fn a_fee_anchored_after_maturity_is_never_paid() {
+    let events = run(
+        loan(
+            "PAM",
+            json!({
+                "feeRate": "0.01",
+                "feeBasis": "N",
+                "cycleAnchorDateOfFee": "2014-06-01T00:00:00"
+            }),
+        ),
+        &StateProvider::new(),
+    );
+    assert!(events.iter().all(|e| e.event_type != EventType::FeePayment));
+    assert_eq!(
+        events.last().map(|e| e.event_type),
+        Some(EventType::Maturity)
+    );
+}
