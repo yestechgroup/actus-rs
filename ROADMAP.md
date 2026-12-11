@@ -45,7 +45,7 @@ issues (it needs `gh` with write access).
 |------|---------|
 | Verification breadth | All 18 engines now run against official testbeds: 275/277 contracts pass, and the two failures are documented testbed quirks (vendor README 10 and 11). Only the 4 fixed-income types have the oracle; the other 14 have no independent implementation to compare against. |
 | Known defects | Issues #2–#8 are spec-behaviour gaps in the loan family: PP/PY events, contract performance, scaling re-fixing, post-t0 status date crash, LAM over-redemption. PP/PY (SI-012, SI-013) and contract performance (SI-015, #4) are now addressed. |
-| Corpus exclusions | Closed in v0.3 except fees: scaling (`SC`), prepayment/penalty (`PP`/`PY`), purchase/termination, progressed contracts (`IED < SD`), the `Aa`/`30E360ISDA`/`28E336` day counts and the `NTIED`/`NTL` interest calculation bases each have a pinned 384-case differential slice (`tests/differential_features.rs`). Fees (`FP`) remain excluded because the fixed-income engines do not implement the `FP` event or the `Feac` accrual yet; zero-coupon terms and `fixingDays` are also outside the corpus (`corpus.rs` docs). |
+| Corpus exclusions | Closed in v0.3: scaling (`SC`), fees (`FP`/`Feac`), prepayment/penalty (`PP`/`PY`), purchase/termination, progressed contracts (`IED < SD`), the `Aa`/`30E360ISDA`/`28E336` day counts and the `NTIED`/`NTL` interest calculation bases each have a pinned 384-case differential slice (`tests/differential_features.rs`). Zero-coupon terms and `fixingDays` remain outside the corpus (`corpus.rs` docs). |
 | Missing types | BCS, CDSWP and MAR are in the dictionary as "Implemented" but have no engine. |
 | No formal methods | There are no proofs yet. Schedule and day count code is small, total and bounded, which makes it a natural target for Kani. |
 | Panics in library code | There are 24 `unwrap`/`expect`/`panic!` sites outside test modules in engine, model and wasm, 11 of them in `schedule.rs` and 3 in `daycount.rs`. They look like invariants, but none are documented or proven, and untrusted JSON reaches them through WASM. These are good first targets for Kani. |
@@ -91,9 +91,9 @@ Close every known gap against the ACTUS techspec.
 - Close the exclusions: the `SC` scaling event, fees (`FP`), prepayment and
   penalty (`PP`/`PY`), purchase/termination (`PRD`/`TD`), progressed
   contracts, the `Aa`/`30E360ISDA`/`28E336` day counts and the `NTIED`/`NTL`
-  interest calculation bases. Done except fees: the fixed-income engines
-  need the `FP` event and the `Feac` accrual before a fee slice can be
-  gated.
+  interest calculation bases. Done: each has a pinned differential slice;
+  the fees required the `FP` event and the `Feac` accrual in PAM, LAM, NAM,
+  ANN and LAX first (SI-021).
 - Error policy: library code must not panic on any input that type-checks.
   Convert the reachable sites among the 24 `unwrap`/`expect` calls to
   `EngineError`. Keep only documented invariants, each with an

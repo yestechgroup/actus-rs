@@ -50,15 +50,15 @@
 //!   ANN);
 //! - [`Feature::InterestCalculationBase`]: `NT`, `NTIED` and `NTL`, with
 //!   `IPCBA` on three quarters of the non-`NT` cases and the `NTL`
-//!   `IPCBANX`/`IPCBCL` fixing cycle (LAM, NAM, ANN; PAM has no base).
+//!   `IPCBANX`/`IPCBCL` fixing cycle (LAM, NAM, ANN; PAM has no base);
+//! - [`Feature::Fees`]: `FEB` `N`/`A`/absent with `FER` (zero on one case
+//!   in sixteen), the `FP` schedule as `FECL` alone, `FEANX` with `FECL`,
+//!   `FEANX` alone or neither, a carried `FEAC` on 30 percent, mixed with
+//!   progressed, purchased/terminated and (amortizers) `IPCB` cases (PAM,
+//!   LAM, NAM, ANN; SI-021).
 //!
 //! ## Exclusions (remaining, deliberate and documented)
 //!
-//! - fees (`FER`/`FECL`/`FEANX`/`FEAC`/`FEB`): the fixed-income engines do
-//!   not implement the techspec `FP` event or the `Feac` accrual (the fee
-//!   terms are read by CEG only), so a fee slice would compare the oracle
-//!   against an engine that ignores the terms. Closing it needs the engine
-//!   feature first; the oracle rejects a non-zero `FER`;
 //! - zero-coupon terms (`IPNR` absent): every builder draws a rate, and the
 //!   oracle's interest and reset series assume one;
 //! - `fixingDays`: the engines do not read the attribute (resets observe at
@@ -102,7 +102,7 @@ use std::fmt;
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
 use rust_decimal::Decimal;
 
-use actus_model::enums::{PenaltyType, PrepaymentEffect};
+use actus_model::enums::{FeeBasis, PenaltyType, PrepaymentEffect};
 use actus_model::{
     BusinessDayConvention, Calendar, ContractRole, ContractTerms, ContractType, Cycle, CyclePeriod,
     CycleStub, DayCountConvention, EndOfMonthConvention, InterestCalculationBase, ScalingEffect,
@@ -252,17 +252,21 @@ pub enum Feature {
     /// The `NT`, `NTIED` and `NTL` interest calculation bases (`IPCBA`,
     /// `IPCBANX`/`IPCBCL`); LAM, NAM and ANN only.
     InterestCalculationBase,
+    /// Fees: the `FP` series (`FEANX`/`FECL`), the `Feac` accrual with
+    /// `FEB` `A`/`N`/absent, `FER` and a carried `FEAC` (SI-021).
+    Fees,
 }
 
 impl Feature {
     /// Every feature slice, in gate order.
-    pub const ALL: [Feature; 6] = [
+    pub const ALL: [Feature; 7] = [
         Feature::Scaling,
         Feature::Prepayment,
         Feature::PurchaseTermination,
         Feature::Progressed,
         Feature::DayCount,
         Feature::InterestCalculationBase,
+        Feature::Fees,
     ];
 
     /// The contract types the slice cycles through.
@@ -291,6 +295,7 @@ impl Feature {
             Feature::Progressed => "progressed",
             Feature::DayCount => "dcc",
             Feature::InterestCalculationBase => "ipcb",
+            Feature::Fees => "fp",
         }
     }
 
@@ -304,6 +309,7 @@ impl Feature {
             Feature::Progressed => 0x16ED,
             Feature::DayCount => 0xDCC,
             Feature::InterestCalculationBase => 0x1CB,
+            Feature::Fees => 0xFEE,
         }
     }
 }
@@ -354,6 +360,7 @@ pub fn generate_feature(feature: Feature, seed: u64, count: usize) -> Vec<Corpus
                 ]));
             }
             Feature::InterestCalculationBase => calculation_base_block(&mut rng, &mut case),
+            Feature::Fees => fee_block(&mut rng, &mut case),
         }
         cases.push(case);
     }
@@ -538,6 +545,71 @@ fn progressed_block(rng: &mut SplitMix64, case: &mut CorpusCase) {
     } else {
         None
     };
+}
+
+/// Fees: a basis (`N` or `A`, absent on a fifth, which reads as `N`), a
+/// rate of 0.1 to 2 percent (`N`) or an amount of 1 to 50 (`A`), zero on
+/// one case in sixteen, and a schedule shape: `FECL` alone (anchored at
+/// `IED + FECL`), `FEANX` with `FECL`, `FEANX` alone (paid there and at
+/// maturity) or neither (no `FP`; the accrual is paid at `MD`). A carried
+/// `FEAC` on 30 percent; a quarter of the cases are progressed (the
+/// status date inside the contract life) and one in eight is purchased or
+/// terminated, so the `Feac` initialisation and the `PRD`/`TD` rows are
+/// exercised too; a quarter of the amortizers draw an interest calculation
+/// base, so the fee accrues on `Nt` while the interest accrues on `Ipcb`.
+fn fee_block(rng: &mut SplitMix64, case: &mut CorpusCase) {
+    if rng.below(100) < 25 {
+        progressed_block(rng, case);
+    }
+    if rng.below(8) == 0 {
+        purchase_termination_block(rng, case);
+    }
+    if case.terms.contract_type != ContractType::Pam && rng.below(4) == 0 {
+        calculation_base_block(rng, case);
+    }
+    let (ied, maturity) = dates_of(case);
+    let terms = &mut case.terms;
+    terms.fee_basis = *rng.pick(&[
+        None,
+        Some(FeeBasis::NominalValue),
+        Some(FeeBasis::NominalValue),
+        Some(FeeBasis::AbsoluteValue),
+        Some(FeeBasis::AbsoluteValue),
+    ]);
+    let rate = if rng.below(16) == 0 {
+        Decimal::ZERO
+    } else if terms.fee_basis == Some(FeeBasis::AbsoluteValue) {
+        Decimal::new(rng.range(100, 5_000) as i64, 2)
+    } else {
+        rng.decimal(10, 200, 4)
+    };
+    terms.fee_rate = Some(rate);
+    let shape = rng.below(20);
+    let cycle = {
+        let (length, period) = *rng.pick(&[
+            (1u32, CyclePeriod::Month),
+            (3u32, CyclePeriod::Month),
+            (6u32, CyclePeriod::Month),
+            (1u32, CyclePeriod::Year),
+        ]);
+        cycle_of(length, period, rng.below(2) as u8)
+    };
+    let mut anchor = add_months(ied, rng.range(1, 6) as u32);
+    if anchor >= maturity {
+        anchor = day_between(rng, ied, maturity, 1);
+    }
+    match shape {
+        0..=6 => terms.cycle_of_fee = Some(cycle),
+        7..=15 => {
+            terms.cycle_anchor_date_of_fee = Some(anchor);
+            terms.cycle_of_fee = Some(cycle);
+        }
+        16..=17 => terms.cycle_anchor_date_of_fee = Some(anchor),
+        _ => {}
+    }
+    if rng.below(100) < 30 {
+        terms.fee_accrued = Some(Decimal::new(rng.range(0, 500) as i64, 2));
+    }
 }
 
 /// Interest calculation base: `NT`, `NTIED` or `NTL`, the base amount
@@ -1194,6 +1266,7 @@ mod tests {
                     Feature::InterestCalculationBase => {
                         assert!(terms.interest_calculation_base.is_some());
                     }
+                    Feature::Fees => assert!(terms.fee_rate.is_some()),
                 }
             }
             assert_eq!(

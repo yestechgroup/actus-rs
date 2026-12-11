@@ -8,7 +8,8 @@
 //! series, the `IP` interest series (with the `IPCI` capitalization series
 //! while `IPCED` is in the future), the optional `IPCB` base re-fixing
 //! series (`IPCB = NTL` only), the `RR`/`RRF` rate reset series, the `SC`
-//! scaling series, the purchase/termination pair `PRD`/`TD` and `MD`.
+//! scaling series, the `FP` fee series (SI-021), the purchase/termination
+//! pair `PRD`/`TD` and `MD`.
 //!
 //! Conventions implemented here, resolved against the official testbed:
 //!
@@ -100,6 +101,7 @@ impl ContractEngine for LamEngine {
             amortizer::schedule(&ctx.conventions(), ctx.ied, terms)?,
             risk,
             terms,
+            fixed_income::Fees::new(&ctx.conventions(), ctx.ied, ctx.sgn, terms)?,
             || progressed_initial(&ctx, terms),
             || initial_state(&ctx, terms),
             |state, slot| ctx.apply(state, slot, terms, risk),
@@ -305,6 +307,7 @@ impl Context {
                     .ok_or(EngineError::MissingAttribute("nextResetRate"))?;
                 Decimal::ZERO
             }
+            Kind::FeePayment => fixed_income::apply_fee_payment(state, accrual, self.sgn, terms)?,
             Kind::ScalingIndexFixing => {
                 fixed_income::apply_scaling_index_fixing(state, accrual, slot.calc, terms, risk)?
             }

@@ -145,6 +145,7 @@ impl Slot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     InitialExchange,
+    FeePayment,
     PrincipalRedemption,
     PrincipalIncrease,
     InterestPayment,
@@ -179,6 +180,7 @@ impl Kind {
     fn event_type(self) -> EventType {
         match self {
             Kind::InitialExchange => EventType::InitialExchange,
+            Kind::FeePayment => EventType::FeePayment,
             Kind::PrincipalRedemption => EventType::PrincipalRedemption,
             Kind::PrincipalIncrease => EventType::PrincipalIncrease,
             Kind::InterestPayment => EventType::InterestPayment,
@@ -229,6 +231,7 @@ impl ContractEngine for LaxEngine {
             ctx.schedule(terms)?,
             risk,
             terms,
+            fixed_income::Fees::new(&ctx.conventions(), ctx.ied, ctx.sgn, terms)?,
             || progressed_initial(&ctx, terms),
             || initial_state(&ctx, terms),
             |state, slot| ctx.apply(state, slot, terms, risk),
@@ -419,6 +422,10 @@ impl Context {
             self.rate_reset_slots(terms, &mut slots)?;
         }
         self.scaling_index_slots(terms, &mut slots)?;
+        // The `FP` series (techspec PAM schedule row FP, SI-021).
+        for timing in fixed_income::fee_schedule(&self.conventions(), self.ied, terms)? {
+            slots.push(Slot::timed(Kind::FeePayment, timing));
+        }
         self.interest_calculation_base_slots(terms, &mut slots)?;
         slots.sort_by_key(|slot| (slot.calc, slot.kind.priority()));
         Ok(slots)
@@ -858,6 +865,7 @@ impl Context {
                     .ok_or(EngineError::MissingAttribute("nextResetRate"))?;
                 Decimal::ZERO
             }
+            Kind::FeePayment => fixed_income::apply_fee_payment(state, accrual, self.sgn, terms)?,
             Kind::ScalingIndexFixing => {
                 fixed_income::apply_scaling_index_fixing(state, accrual, slot.calc, terms, risk)?
             }
