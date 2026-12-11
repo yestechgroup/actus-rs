@@ -15,8 +15,10 @@
 //! return plain [`Timing`]s that the engines map onto their slots. Where the
 //! engines differ on purpose (for example the sign applied to a carried
 //! `accruedInterest` term), the difference is an explicit parameter, so
-//! every divergence is visible at the call site.
+//! every divergence is visible at the call site. Unset cycle anchors are
+//! defaulted to `IED + cycle` once, before evaluation (SI-037).
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use chrono::NaiveDateTime;
@@ -28,7 +30,9 @@ use actus_model::{
     EndOfMonthConvention, EventType, InterestCalculationBase, ScalingEffect,
 };
 
-use crate::common::{anchored_series, calculation_time, roll, stub_series, stub_series_unshifted};
+use crate::common::{
+    anchor_or_default, anchored_series, calculation_time, stub_series, stub_series_unshifted,
+};
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::event::ContractEvent;
 use crate::num::ck;
@@ -81,6 +85,51 @@ pub(crate) enum RateReset {
     Fixed,
     /// `RR`: observes the market object.
     Variable,
+}
+
+/// The terms with every unset cycle anchor of the fixed-income schedule
+/// rows defaulted to `IED + cycle` (techspec PAM schedule rows `IP`,
+/// `IPCI`, `RR`, `RRF`, `SC`, the LAM rows `PR` and `IPCB` and the `t^-`
+/// rules of the LAM/NAM `Md` and the LAM `Prnxt` states, all "Same as
+/// PAM/LAM" for NAM, ANN and LAX; SI-037): `IPANX`, `PRANX`, `RRANX`,
+/// `SCANX` and `IPCBANX`. An anchor stays unset when its cycle is unset,
+/// and the terms are returned unchanged without `IED`. The `FP` anchor is
+/// defaulted by [`fee_schedule`] itself.
+pub(crate) fn with_default_anchors(
+    terms: &ContractTerms,
+) -> Result<Cow<'_, ContractTerms>, EngineError> {
+    let Some(ied) = terms.initial_exchange_date.map(normalize_timestamp) else {
+        return Ok(Cow::Borrowed(terms));
+    };
+    let eomc = terms
+        .end_of_month_convention
+        .unwrap_or(EndOfMonthConvention::Sd);
+    let mut resolved = terms.clone();
+    for (anchor, cycle) in [
+        (
+            &mut resolved.cycle_anchor_date_of_interest_payment,
+            &terms.cycle_of_interest_payment,
+        ),
+        (
+            &mut resolved.cycle_anchor_date_of_principal_redemption,
+            &terms.cycle_of_principal_redemption,
+        ),
+        (
+            &mut resolved.cycle_anchor_date_of_rate_reset,
+            &terms.cycle_of_rate_reset,
+        ),
+        (
+            &mut resolved.cycle_anchor_date_of_scaling_index,
+            &terms.cycle_of_scaling_index,
+        ),
+        (
+            &mut resolved.cycle_anchor_date_of_interest_calculation_base,
+            &terms.cycle_of_interest_calculation_base,
+        ),
+    ] {
+        *anchor = anchor_or_default(*anchor, cycle.as_ref(), ied, eomc)?;
+    }
+    Ok(Cow::Owned(resolved))
 }
 
 /// The `IP`/`IPCI` series from `IPANX` with cycle `IPCL` up to maturity.
@@ -599,13 +648,14 @@ pub(crate) fn fee_schedule(
         return Ok(Vec::new());
     }
     let cycle = terms.cycle_of_fee.as_ref();
-    let anchor = match (
+    let Some(anchor) = anchor_or_default(
         terms.cycle_anchor_date_of_fee.map(normalize_timestamp),
         cycle,
-    ) {
-        (Some(anchor), _) => anchor,
-        (None, Some(cycle)) => roll(ied, 1, cycle, c.eomc)?,
-        (None, None) => return Ok(Vec::new()),
+        ied,
+        c.eomc,
+    )?
+    else {
+        return Ok(Vec::new());
     };
     let series = match cycle {
         Some(cycle) => stub_series(anchor, cycle, c.maturity, c.eomc, c.bdc, c.cal)?,

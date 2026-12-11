@@ -23,7 +23,8 @@
 //! Spec readings (docs/spec-interpretations.md): `INC` segments, array
 //! defaults, the interest and rate schedules and maturity inference SI-005,
 //! SI-006 (superseding SI-002); prepayments SI-012 to SI-014; fees SI-021;
-//! the LAM readings it inherits are listed in [`crate::lam`].
+//! default anchors SI-037; the LAM readings it inherits are listed in
+//! [`crate::lam`].
 
 use std::cell::Cell;
 
@@ -205,6 +206,8 @@ impl ContractEngine for LaxEngine {
         terms: &ContractTerms,
         risk: &dyn RiskFactorProvider,
     ) -> Result<Vec<ContractEvent>, EngineError> {
+        let resolved = fixed_income::with_default_anchors(terms)?;
+        let terms = resolved.as_ref();
         let ctx = Context::new(terms)?;
         fixed_income::evaluate_schedule(
             ctx.ied,

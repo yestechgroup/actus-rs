@@ -20,7 +20,7 @@
 //!
 //! Spec readings (docs/spec-interpretations.md): the degenerate mode, `TD` and
 //! the `IPFX`/`IPFL` extensions SI-005, SI-009; the composed mode and leg
-//! roles SI-036; role sign SI-003.
+//! roles SI-036; role sign SI-003; default anchors SI-037.
 
 use rust_decimal::Decimal;
 
@@ -34,7 +34,7 @@ use actus_model::{
 
 use crate::ann::AnnEngine;
 use crate::clm::ClmEngine;
-use crate::common::stub_series;
+use crate::common::{anchor_or_default, stub_series};
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::engine::{ContractEngine, EngineRegistry};
 use crate::event::{sort_events, ContractEvent};
@@ -203,14 +203,15 @@ impl Kind {
 /// leg accruals. Every event first accrues `Y x IPNR x NT` on the fixed
 /// leg and `Y x Ipnr x NT` on the floating leg.
 ///
-/// - Interest dates `S(IPANX, IPCL, MD)` (the maturity included): under
+/// - Interest dates `S(IPANX, IPCL, MD)` (the maturity included; `IPANX`
+///   defaults to `IED + IPCL`, SI-037): under
 ///   `deliverySettlement = D` they emit `IPFX` paying `sgn x` the fixed
 ///   accrual, then `IPFL` paying `-sgn x` the floating accrual; otherwise
 ///   one net `IP` paying `sgn x (fixed - floating)`.
-/// - `RR` on `S(RRANX, RRCL, MD)` without the maturity (the anchor alone
-///   without a cycle): `Ipnr = RRMLT x O(RRMO, t) + RRSP`. Without a reset
-///   schedule and with `RRMO` set, the rate resets on every interest date
-///   from `IED`.
+/// - `RR` on `S(RRANX, RRCL, MD)` without the maturity (`RRANX` defaults
+///   to `IED + RRCL`, SI-037; the anchor alone without a cycle):
+///   `Ipnr = RRMLT x O(RRMO, t) + RRSP`. Without a reset anchor or cycle
+///   and with `RRMO` set, the rate resets on every interest date from `IED`.
 /// - `MD` pays nothing and zeroes the notional; the rate is kept.
 /// - `PRD` pays `-sgn x PPRD`; events before it are not reported.
 /// - `TD` pays the unsigned `PTD`, ends the contract and zeroes the
@@ -258,22 +259,24 @@ fn evaluate_native(
         .unwrap_or(fixed_rate);
 
     let mut slots: Vec<(NaiveDateTime, Kind)> = vec![(ied, Kind::InitialExchange)];
+    let ip_cycle = terms.cycle_of_interest_payment.as_ref();
     let interest_dates: Vec<NaiveDateTime> = match (
-        terms
-            .cycle_anchor_date_of_interest_payment
-            .map(normalize_timestamp),
-        terms.cycle_of_interest_payment.as_ref(),
+        anchor_or_default(
+            terms
+                .cycle_anchor_date_of_interest_payment
+                .map(normalize_timestamp),
+            ip_cycle,
+            ied,
+            eomc,
+        )?,
+        ip_cycle,
     ) {
         (Some(anchor), Some(cycle)) => stub_series(anchor, cycle, maturity, eomc, bdc, cal)?
             .into_iter()
             .map(|(calc, _)| calc)
             .collect(),
         (Some(anchor), None) => vec![anchor, maturity],
-        (None, Some(cycle)) => stub_series(ied, cycle, maturity, eomc, bdc, cal)?
-            .into_iter()
-            .map(|(calc, _)| calc)
-            .collect(),
-        (None, None) => vec![maturity],
+        (None, _) => vec![maturity],
     };
     let mut interest_dates: Vec<NaiveDateTime> = interest_dates
         .into_iter()
@@ -288,11 +291,17 @@ fn evaluate_native(
             slots.push((*t, Kind::NetInterest));
         }
     }
+    let rr_cycle = terms.cycle_of_rate_reset.as_ref();
     let reset_dates: Vec<NaiveDateTime> = match (
-        terms
-            .cycle_anchor_date_of_rate_reset
-            .map(normalize_timestamp),
-        terms.cycle_of_rate_reset.as_ref(),
+        anchor_or_default(
+            terms
+                .cycle_anchor_date_of_rate_reset
+                .map(normalize_timestamp),
+            rr_cycle,
+            ied,
+            eomc,
+        )?,
+        rr_cycle,
     ) {
         (Some(anchor), Some(cycle)) => stub_series(anchor, cycle, maturity, eomc, bdc, cal)?
             .into_iter()
@@ -671,6 +680,39 @@ mod tests {
         assert_eq!(
             ips,
             vec![dec!(25000), dec!(25000), dec!(25000), dec!(25000)]
+        );
+    }
+
+    /// Techspec SWPPV `IP` and `RR` rows: `s = IED + IPCL` and
+    /// `s = IED + RRCL` when the anchors are unset (SI-037); the reset
+    /// cycle is honoured, not replaced by the interest dates.
+    #[test]
+    fn degenerate_anchors_default_to_ied_plus_cycle() {
+        let mut swap = golden();
+        swap.cycle_anchor_date_of_interest_payment = None;
+        swap.cycle_of_rate_reset = Some("P6ML1".parse().expect("cycle"));
+        let risk = flat_float_risk().with_rate("USD-SOFR", t("2025-06-01T00:00:00"), dec!(0.035));
+        let events = SwppvEngine.evaluate(&swap, &risk).expect("events");
+        let of_type = |event_type: EventType| -> Vec<(NaiveDateTime, Decimal)> {
+            events
+                .iter()
+                .filter(|e| e.event_type == event_type)
+                .map(|e| (e.time, e.payoff))
+                .collect()
+        };
+        assert_eq!(
+            of_type(EventType::RateResetVariable),
+            [(t("2025-07-01T00:00:00"), Decimal::ZERO)]
+        );
+        // Fixed 3 % against 2.5 %, then against 3.5 % from the July reset.
+        assert_eq!(
+            of_type(EventType::InterestPayment),
+            [
+                (t("2025-04-01T00:00:00"), dec!(12500)),
+                (t("2025-07-01T00:00:00"), dec!(12500)),
+                (t("2025-10-01T00:00:00"), dec!(-12500)),
+                (t("2026-01-01T00:00:00"), dec!(-12500)),
+            ]
         );
     }
 

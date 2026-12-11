@@ -22,7 +22,8 @@
 //!
 //! Spec readings (docs/spec-interpretations.md): coverage, identifier
 //! references, fees and settlement SI-010; role sign SI-003; the CEC
-//! counterpart SI-035; CDSWP, which reuses this machinery, SI-031.
+//! counterpart SI-035; CDSWP, which reuses this machinery, SI-031; the
+//! default fee anchor SI-037.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
@@ -34,8 +35,8 @@ use actus_model::{
     EndOfMonthConvention, EventType,
 };
 
-use crate::common::contract_role_sign;
 use crate::common::stub_series;
+use crate::common::{anchor_or_default, contract_role_sign};
 use crate::credit_enhancement::{
     covered_exposure, credit_event_trigger, event_state, maturity_date, settlement_date,
     terminal_state,
@@ -251,7 +252,8 @@ pub(crate) fn covered_contracts(structure: &[ContractReference]) -> Vec<&Contrac
 /// The fee schedule (techspec `FP`: `R(CNTRL) x FER x NT x Y` per `FEB`),
 /// with `NT` the guaranteed notional after coverage (SI-010).
 ///
-/// The schedule unrolls from `FEANX` per `FECL` to maturity; `Y` is the day
+/// The schedule unrolls from `FEANX` (else `PRD + FECL`, techspec CEG `FP`
+/// row, SI-037) per `FECL` to maturity; `Y` is the day
 /// count fraction from the previous schedule point (the anchor accrues
 /// zero), and the notional is re-aggregated from the covered children at
 /// every fee date. `FEB = A` pays the absolute `FER`; `FEB = N` (default)
@@ -267,16 +269,22 @@ pub(crate) fn fee_schedule(
         Some(rate) => rate,
         None => return Ok(Vec::new()),
     };
-    let (anchor, cycle) = match (
-        terms.cycle_anchor_date_of_fee.map(normalize_timestamp),
-        terms.cycle_of_fee.as_ref(),
-    ) {
-        (Some(anchor), Some(cycle)) => (anchor, cycle),
-        _ => return Ok(Vec::new()),
-    };
     let eomc = terms
         .end_of_month_convention
         .unwrap_or(EndOfMonthConvention::Sd);
+    let cycle = terms.cycle_of_fee.as_ref();
+    let anchor = match terms.purchase_date.map(normalize_timestamp) {
+        Some(purchase) => anchor_or_default(
+            terms.cycle_anchor_date_of_fee.map(normalize_timestamp),
+            cycle,
+            purchase,
+            eomc,
+        )?,
+        None => terms.cycle_anchor_date_of_fee.map(normalize_timestamp),
+    };
+    let (Some(anchor), Some(cycle)) = (anchor, cycle) else {
+        return Ok(Vec::new());
+    };
     let bdc = terms
         .business_day_convention
         .unwrap_or(BusinessDayConvention::Nos);
@@ -430,6 +438,46 @@ mod tests {
         assert_eq!(md.payoff, Decimal::ZERO);
         assert_eq!(md.state.contract_status, ContractStatus::Matured);
         assert_eq!(events.len(), 6);
+    }
+
+    #[test]
+    fn fee_anchor_defaults_to_purchase_plus_cycle() {
+        // Techspec CEG `FP` row: `s = PRD + FECL` when `FEANX` is unset
+        // (SI-037); without `PRD` there is no default and no fee.
+        let fee_times = |terms: &ContractTerms| -> Vec<NaiveDateTime> {
+            CegEngine
+                .evaluate(terms, &risk_with(&[]))
+                .expect("events")
+                .iter()
+                .filter(|e| e.event_type == EventType::FeePayment)
+                .map(|e| e.time)
+                .collect()
+        };
+        let mut purchased = golden();
+        purchased.cycle_anchor_date_of_fee = None;
+        purchased.purchase_date = Some(t("2025-01-01T00:00:00"));
+        purchased.price_at_purchase_date = Some(dec!(1000));
+        assert_eq!(
+            fee_times(&purchased),
+            [
+                t("2025-04-01T00:00:00"),
+                t("2025-07-01T00:00:00"),
+                t("2025-10-01T00:00:00"),
+                t("2026-01-01T00:00:00"),
+            ]
+        );
+        let mut explicit = purchased.clone();
+        explicit.cycle_anchor_date_of_fee = Some(t("2025-04-01T00:00:00"));
+        assert_eq!(
+            CegEngine
+                .evaluate(&purchased, &risk_with(&[]))
+                .expect("events"),
+            CegEngine
+                .evaluate(&explicit, &risk_with(&[]))
+                .expect("events")
+        );
+        purchased.purchase_date = None;
+        assert!(fee_times(&purchased).is_empty());
     }
 
     #[test]

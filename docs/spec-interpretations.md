@@ -1894,3 +1894,63 @@ and what the merged states carry.
 (`S`), swaps09 and swaps10 (parent `PRD`/`TD`). The SWPPV testbed uses the
 degenerate mode only (SI-009); the composed SWPPV is pinned by the unit
 tests in `swppv.rs`, including the no-principal-exchange invariant.
+
+---
+
+## SI-037: Default cycle anchors (`IED + cycle`)
+
+**Section.**
+- PAM schedule rows `IP`, `IPCI`, `RR`, `RRF`, `SC` and `FP` (techspec
+  l. 796–837): `s = XXANX`, else `IED + XXCL`; undefined only when both
+  are undefined (`RR`/`RRF`: `IED + RRCL` whenever `RRANX` is undefined).
+  The `IP` row starts at `IPCED` when it is set.
+- LAM schedule rows `PR` and `IPCB` (l. 1041–1067), the `t^-` rules of the
+  LAM `Md` and `Prnxt` states (l. 1083–1110) and the NAM `IP`/`Md` rows
+  (l. 1506–1540): `IED + PRCL`, `IED + IPCBCL`, `IED + IPCL`. NAM, ANN and
+  LAX repeat them ("Same as PAM/LAM").
+- CLM, UMP and SWPPV (l. 1777–1783, 1859–1865, 2122–2143): `IPANX`, else
+  `IED + IPCL`; `RRANX`, else `IED + RRCL`. CEG `FP` (l. 2551–2556):
+  `FEANX`, else `PRD + FECL`.
+- The PAM `PP` row defaults `OPANX` to `IED + OPCL` the same way.
+
+**Question.** The engines applied only some of these defaults. PAM, LAM,
+NAM, ANN and LAX defaulted `FEANX` alone: a PAM with `IPCL` but no `IPANX`
+scheduled no `IP` and lost its interest, and the amortizers failed with
+"missing required attribute: cycleAnchorDateOfPrincipalRedemption". UMP and
+the degenerate SWPPV rolled from `IED` instead of `IED + cycle`, the
+degenerate SWPPV ignored an `RRCL` without `RRANX` (it reset on the
+interest dates), and CEG paid no fee without `FEANX`. Open points: what
+`IED + cycle` means for a month-end `IED`, and whether a type's own
+section or the fixtures win where they differ.
+
+**Chosen.**
+- **One rule.** An unset anchor whose cycle is set reads as the first roll
+  `IED + cycle` under the contract's end-of-month convention (the shared
+  `anchor_or_default`, as for `FEANX` in SI-021). The series then rolls
+  from that date like an explicit anchor: from an `IED` of 31 January 2016
+  under `EOMC = SD` a monthly series runs 29 February, 29 March, ...
+- **Fixed-income family.** PAM, LAM, NAM, ANN and LAX write the defaults
+  into `IPANX`, `PRANX`, `RRANX`, `SCANX` and `IPCBANX` before they
+  evaluate, so every schedule row, the maturity inference (SI-026), the
+  `Prnxt` default and the progressed `Ipac` (SI-018) read the same start.
+  A progressed contract (`IED + cycle < SD`) keeps its schedule.
+- **Own sections.** UMP (`IPCI`, `RR`) and the degenerate SWPPV (`IP`,
+  `RR`) default to `IED + cycle`; CEG and CDSWP default `FEANX` to
+  `PRD + FECL` when `PRD` is set, and pay no fee without `FEANX` and `PRD`.
+- **CLM keeps `IED`.** The CLM `IPCI` series still starts at `IED`: the
+  official clm12 reports an `IPCI` on its `IED`, which `IED + IPCL` would
+  drop. The later elements coincide for the day-based cycles of the
+  testbed.
+- **Not applied.** `OPANX`: the engines schedule no optionality, so
+  prepayments enter only as observed events (SI-012). A default that
+  falls at or after maturity keeps the schedule function's degenerate
+  single element, as an explicit anchor there does.
+- **Validation.** The dictionary marks none of these anchors as required
+  for the types that default them, so the applicability tables
+  (`actus_model::interpreted`) and the WASM validator need no change.
+
+**Evidence.** The techspec rows above. No official PAM, LAM,
+NAM, ANN, UMP, SWPPV or CEG case omits an anchor whose cycle is set; the CLM
+cases omit `IPANX` (clm01 to clm07, clm12) and `RRANX` (clm05). The snapshot
+of every testbed case is byte-identical before and after. The engine tests
+in `tests/default_anchors.rs` pin the defaults by hand.

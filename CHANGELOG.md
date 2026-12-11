@@ -307,3 +307,10 @@ Everything since the crates were imported from `onboarding-os`.
   (#40).
 - The WASM scenario silently dropped a credit event's `contractId`, so
   CEG/CEC never triggered through the JSON API (#41).
+- Unset cycle anchors now take the techspec default `IED + cycle` (SI-037).
+  PAM, LAM, NAM, ANN and LAX default `IPANX`, `PRANX`, `RRANX`, `SCANX` and
+  `IPCBANX`: a PAM with `cycleOfInterestPayment` but no anchor lost its
+  interest, and the amortizers failed with "missing required attribute:
+  cycleAnchorDateOfPrincipalRedemption". UMP and the degenerate SWPPV roll
+  from `IED + cycle` instead of `IED`, and the SWPPV honours an `RRCL`
+  without `RRANX`. CEG and CDSWP default `FEANX` to `PRD + FECL`.

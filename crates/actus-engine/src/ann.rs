@@ -27,7 +27,7 @@
 //! `PRF` fixings SI-029; maturity inference SI-026; the `PR` row SI-027; the
 //! `IP` series SI-028; same-timestamp order SI-024; reporting windows SI-025;
 //! prepayments under `PPEF = A` SI-014; scaling SI-016; progressed contracts
-//! SI-018; fees SI-021.
+//! SI-018; fees SI-021; default anchors SI-037.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
@@ -187,6 +187,8 @@ impl ContractEngine for AnnEngine {
         terms: &ContractTerms,
         risk: &dyn RiskFactorProvider,
     ) -> Result<Vec<ContractEvent>, EngineError> {
+        let resolved = fixed_income::with_default_anchors(terms)?;
+        let terms = resolved.as_ref();
         let ctx = Context::new(terms)?;
         fixed_income::evaluate_schedule(
             ctx.ied,

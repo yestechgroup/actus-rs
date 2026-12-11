@@ -25,7 +25,7 @@
 //! Spec readings (docs/spec-interpretations.md): capitalisation, the window
 //! and the observed `PR`, `IP` and `TD` rows SI-010; observed `AD`, `PP` and
 //! `PI` SI-012; credit events SI-015; carried `IPAC` SI-004; rate caps
-//! SI-011.
+//! SI-011; default anchors SI-037.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
@@ -35,7 +35,7 @@ use actus_model::{
     EventType,
 };
 
-use crate::common::{open_schedule_end, reset_rate, role_sign, rolls_before};
+use crate::common::{anchor_or_default, open_schedule_end, reset_rate, role_sign, rolls_before};
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::engine::ContractEngine;
 use crate::event::{sequence_rank, ContractEvent};
@@ -235,7 +235,8 @@ struct Context {
 
 impl Context {
     /// The scheduled `IPCI` and `RR` series (techspec UMP schedule):
-    /// unrolled from `IPANX`/`RRANX ?? IED` by `IPCL`/`RRCL` while the rolled
+    /// unrolled from `IPANX`/`RRANX`, else `IED + IPCL`/`IED + RRCL`
+    /// (SI-037), by `IPCL`/`RRCL` while the rolled
     /// date stays strictly before the window end, observing `MOCRR` at the
     /// roll date. A schedule point shared with an observed event of the same
     /// type is dropped in favor of the observed one.
@@ -248,29 +249,29 @@ impl Context {
         let series = [
             (
                 terms.cycle_of_interest_payment.as_ref(),
-                terms
-                    .cycle_anchor_date_of_interest_payment
-                    .map(normalize_timestamp)
-                    .unwrap_or(self.ied),
+                terms.cycle_anchor_date_of_interest_payment,
                 EventType::InterestCapitalization,
                 Kind::InterestCapitalization,
             ),
             (
                 terms.cycle_of_rate_reset.as_ref(),
-                terms
-                    .cycle_anchor_date_of_rate_reset
-                    .map(normalize_timestamp)
-                    .unwrap_or(self.ied),
+                terms.cycle_anchor_date_of_rate_reset,
                 EventType::RateResetVariable,
                 Kind::RateReset,
             ),
         ];
         for (cycle, anchor, event_type, kind) in series {
+            let eomc = EndOfMonthConvention::Sd;
+            let Some(anchor) =
+                anchor_or_default(anchor.map(normalize_timestamp), cycle, self.ied, eomc)?
+            else {
+                continue;
+            };
             let Some(cycle) = cycle else {
                 continue;
             };
             let end = self.window_end;
-            for time in rolls_before(anchor, cycle, EndOfMonthConvention::Sd, end)? {
+            for time in rolls_before(anchor, cycle, eomc, end)? {
                 if time <= self.ied || time <= self.t0 || time >= end {
                     continue;
                 }
@@ -438,12 +439,45 @@ mod tests {
         assert_eq!(last_ip.time, t("2076-01-14T00:00:00"));
     }
 
+    /// Techspec UMP `IPCI` row: `s = IED + IPCL` when `IPANX` is unset
+    /// (SI-037); from a month-end `IED` the series keeps the rolled day.
+    #[test]
+    fn interest_anchor_defaults_to_ied_plus_cycle() {
+        let mut raw = base_terms();
+        raw["initialExchangeDate"] = json!("2016-01-31T00:00:00");
+        raw["cycleOfInterestPayment"] = json!("P1ML1");
+        raw["terminationDate"] = json!("2016-05-15T00:00:00");
+        raw["priceAtTerminationDate"] = json!("1000");
+        let capitalizations = |raw: &serde_json::Value| -> Vec<NaiveDateTime> {
+            UmpEngine
+                .evaluate(&terms(raw.clone()), &StateProvider::new())
+                .expect("events")
+                .iter()
+                .filter(|e| e.event_type == EventType::InterestCapitalization)
+                .map(|e| e.time)
+                .collect()
+        };
+        let defaulted = capitalizations(&raw);
+        assert_eq!(
+            defaulted,
+            [
+                t("2016-02-29T00:00:00"),
+                t("2016-03-29T00:00:00"),
+                t("2016-04-29T00:00:00"),
+            ]
+        );
+        raw["cycleAnchorDateOfInterestPayment"] = json!("2016-02-29T00:00:00");
+        assert_eq!(capitalizations(&raw), defaulted);
+        // An anchor without a cycle schedules nothing.
+        raw["cycleOfInterestPayment"] = serde_json::Value::Null;
+        assert!(capitalizations(&raw).is_empty());
+    }
+
     /// A carried `accruedInterest` (`IPAC`) is an unsigned attribute; the
     /// state is role-signed like the notional (actus-core
     /// `UndefinedMaturityProfile` initial states: `roleSign x IPAC`, kept by
     /// `STF_IED_PAM`; the same rule as PAM/LAM/NAM, #27). The `RPL` mirror
     /// then negates every payoff and signed state of the `RPA` contract.
-
     #[test]
     fn carried_accrued_interest_is_role_signed() {
         let mut raw = base_terms();

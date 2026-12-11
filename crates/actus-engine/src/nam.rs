@@ -25,7 +25,7 @@
 //! SI-028; the interest calculation base SI-020; schedules SI-017, SI-022,
 //! SI-023; same-timestamp order SI-024; reporting windows SI-025; `PRD`/`TD`
 //! SI-001; carried `IPAC` SI-004; observed events SI-012 to SI-015; scaling
-//! SI-016; progressed contracts SI-018; fees SI-021.
+//! SI-016; progressed contracts SI-018; fees SI-021; default anchors SI-037.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
@@ -64,6 +64,8 @@ impl ContractEngine for NamEngine {
         terms: &ContractTerms,
         risk: &dyn RiskFactorProvider,
     ) -> Result<Vec<ContractEvent>, EngineError> {
+        let resolved = fixed_income::with_default_anchors(terms)?;
+        let terms = resolved.as_ref();
         let ctx = Context::new(terms)?;
         fixed_income::evaluate_schedule(
             ctx.ied,

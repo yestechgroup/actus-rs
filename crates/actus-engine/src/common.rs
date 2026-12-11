@@ -70,6 +70,26 @@ pub fn roll(
     cycle_step(anchor, index, cycle, eomc)
 }
 
+/// The start `s` of a cyclic schedule row (SI-037): the anchor when set,
+/// else the first roll `base + cycle` (`IED + XXCL` in the fixed-income
+/// rows of the techspec, `PRD + FECL` in the CEG `FP` row), and `None`
+/// when neither the anchor nor the cycle is set.
+///
+/// # Errors
+/// As [`roll`].
+pub(crate) fn anchor_or_default(
+    anchor: Option<NaiveDateTime>,
+    cycle: Option<&Cycle>,
+    base: NaiveDateTime,
+    eomc: EndOfMonthConvention,
+) -> Result<Option<NaiveDateTime>, EngineError> {
+    match (anchor, cycle) {
+        (Some(anchor), _) => Ok(Some(anchor)),
+        (None, Some(cycle)) => roll(base, 1, cycle, eomc).map(Some),
+        (None, None) => Ok(None),
+    }
+}
+
 /// Unrolls one cyclic series into (calculation time, emission time) pairs
 /// where the schedule end always belongs to the schedule.
 ///

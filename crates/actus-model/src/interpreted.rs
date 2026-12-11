@@ -170,4 +170,39 @@ mod tests {
         }
         assert!(!is_interpreted(ContractType::Bcs));
     }
+
+    /// The cycle anchors the techspec defaults (`IED + cycle`, CEG
+    /// `PRD + FECL`; SI-037) are never required where they default.
+    #[test]
+    fn defaulted_cycle_anchors_are_not_required() {
+        let fixed_income = [
+            "cycleAnchorDateOfInterestPayment",
+            "cycleAnchorDateOfPrincipalRedemption",
+            "cycleAnchorDateOfRateReset",
+            "cycleAnchorDateOfScalingIndex",
+            "cycleAnchorDateOfInterestCalculationBase",
+            "cycleAnchorDateOfFee",
+        ];
+        let cases: [(ContractType, &[&str]); 10] = [
+            (ContractType::Pam, &fixed_income),
+            (ContractType::Lam, &fixed_income),
+            (ContractType::Nam, &fixed_income),
+            (ContractType::Ann, &fixed_income),
+            (ContractType::Lax, &fixed_income),
+            (ContractType::Clm, &fixed_income),
+            (ContractType::Ump, &fixed_income),
+            (ContractType::Swppv, &fixed_income),
+            (ContractType::Ceg, &["cycleAnchorDateOfFee"]),
+            (ContractType::Cdswp, &["cycleAnchorDateOfFee"]),
+        ];
+        for (t, anchors) in cases {
+            let table = tables(t);
+            for anchor in anchors {
+                assert!(
+                    !table.required.contains(anchor) && !table.base_required.contains(anchor),
+                    "{t}: {anchor}"
+                );
+            }
+        }
+    }
 }

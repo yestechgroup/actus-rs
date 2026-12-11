@@ -757,6 +757,73 @@ mod tests {
         assert_eq!(report.term_status["maturityDate"], "required-missing");
     }
 
+    /// Terms without cycle anchors validate and evaluate: the anchors
+    /// default to `IED + cycle` (SI-037).
+    #[test]
+    fn omitted_cycle_anchors_validate_and_evaluate() {
+        let base = serde_json::json!({
+            "contractID": "x",
+            "contractRole": "RPA",
+            "currency": "USD",
+            "statusDate": "2025-12-31T00:00:00",
+            "contractDealDate": "2025-12-31T00:00:00",
+            "initialExchangeDate": "2026-01-01T00:00:00",
+            "maturityDate": "2027-01-01T00:00:00",
+            "notionalPrincipal": "1000",
+            "nominalInterestRate": "0.05",
+            "dayCountConvention": "30E360",
+            "cycleOfInterestPayment": "P6ML0"
+        });
+        for (contract_type, amortizing) in
+            [("PAM", false), ("LAM", true), ("NAM", true), ("ANN", true)]
+        {
+            let mut raw = base.clone();
+            raw["contractType"] = serde_json::json!(contract_type);
+            if amortizing {
+                raw["cycleOfPrincipalRedemption"] = serde_json::json!("P6ML0");
+            }
+            if matches!(contract_type, "LAM" | "NAM") {
+                raw["nextPrincipalRedemptionPayment"] = serde_json::json!("600");
+            }
+            let json = raw.to_string();
+            let report: serde_json::Value =
+                serde_json::from_str(&validate_json(&json).expect("validates")).unwrap();
+            for anchor in [
+                "cycleAnchorDateOfInterestPayment",
+                "cycleAnchorDateOfPrincipalRedemption",
+            ] {
+                if let Some(status) = report["termStatus"].get(anchor) {
+                    assert_eq!(status, "optional-unset", "{contract_type}: {anchor}");
+                }
+            }
+            assert!(
+                report["errors"]
+                    .as_array()
+                    .expect("errors")
+                    .iter()
+                    .all(|e| !e["attribute"]
+                        .as_str()
+                        .unwrap_or("")
+                        .starts_with("cycleAnchor")),
+                "{contract_type}: {report}"
+            );
+            let result: serde_json::Value =
+                serde_json::from_str(&evaluate_json(&json).expect(contract_type)).unwrap();
+            let interest: Vec<&str> = result["events"]
+                .as_array()
+                .expect("events")
+                .iter()
+                .filter(|e| e["eventType"] == "IP")
+                .map(|e| e["eventDate"].as_str().expect("date"))
+                .collect();
+            assert_eq!(
+                interest,
+                ["2026-07-01T00:00:00", "2027-01-01T00:00:00"],
+                "{contract_type}"
+            );
+        }
+    }
+
     #[test]
     fn applicability_matrix_covers_all_types() {
         let matrix = applicability_matrix();
