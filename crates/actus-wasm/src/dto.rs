@@ -14,7 +14,6 @@ use actus_engine::{
     ContractEvent, ContractStatus, EngineError, EngineRegistry, ObservedCreditEvent, ObservedEvent,
     RiskFactorProvider,
 };
-use actus_model::generated::applicability;
 use actus_model::generated::attribute;
 use actus_model::metadata::{self, ApplicabilityInfo};
 use actus_model::{ContractPerformance, ContractTerms, ContractType, EventType};
@@ -415,7 +414,9 @@ pub fn event_dto(e: &ContractEvent) -> EventDto {
 }
 
 /// Validates a terms object against the applicability tables of its contract
-/// type (semantics aligned with the `actus-model` builders): every
+/// type as the engines read them ([`actus_model::interpreted::tables`]: the
+/// dictionary, plus the preview tables of CDSWP and MAR; semantics aligned
+/// with the `actus-model` builders): every
 /// non-null JSON key must be a known dictionary attribute applicable to the
 /// contract type, and every base-required attribute must be present.
 /// `contractType` itself is always allowed.
@@ -424,7 +425,7 @@ pub fn validate_terms(
     terms: &ContractTerms,
     raw: &serde_json::Map<String, serde_json::Value>,
 ) -> ValidationReport {
-    let tables = applicability::tables(terms.contract_type);
+    let tables = actus_model::interpreted::tables(terms.contract_type);
     let is_present = |id: &str| raw.get(id).is_some_and(|v| !v.is_null());
     let is_allowed = |id: &str| tables.applicable.contains(&id) || tables.required.contains(&id);
 

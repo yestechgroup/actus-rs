@@ -62,7 +62,7 @@ pub struct OptionChoice {
 
 const CYCLE_OPTIONS: [&str; 5] = ["P1ML0", "P3ML0", "P6ML0", "P1YL0", "P2YL0"];
 const DAY_COUNT_OPTIONS: [&str; 6] = ["30E360", "A365", "AA", "A360", "30E360ISDA", "28E336"];
-const ROLE_OPTIONS: [&str; 7] = ["RPA", "RPL", "RFL", "PFL", "RF", "PF", "BUY"];
+const ROLE_OPTIONS: [&str; 8] = ["RPA", "RPL", "RFL", "PFL", "RF", "PF", "BUY", "SEL"];
 const CURRENCY_OPTIONS: [&str; 5] = ["USD", "EUR", "GBP", "JPY", "CHF"];
 
 /// English label of a coded option value (cycles, day counts, roles,
@@ -274,6 +274,33 @@ pub fn field_default(identifier: &str) -> Option<ParamSpec> {
         "cycleOfOptionality" => cycle(identifier, "Optionality Cycle (OPCL)", "P1YL0"),
         "xDayNotice" => date(identifier, "Notice Day (XDN)", "2026-04-01"),
         "prepaymentEffect" => select(identifier, "Prepayment Effect (PYE)", "N", &["N", "A", "M"]),
+        "marketValueObserved" => {
+            number(identifier, "Market Value Observed (MVO)", "1000000", "1000")
+        }
+        "boundaryValue" => number(identifier, "Boundary Value (BV)", "120", "1"),
+        "boundaryDirection" => select(
+            identifier,
+            "Boundary Direction (BDR)",
+            "INCR",
+            &["INCR", "DECR"],
+        ),
+        "boundaryEffect" => select(
+            identifier,
+            "Boundary Effect (BEF)",
+            "INSEL",
+            &["INFIL", "INSEL", "OUT"],
+        ),
+        "boundaryLegInitiallyActive" => select(
+            identifier,
+            "Leg Initially Active (BLIA)",
+            "FIL",
+            &["FIL", "SEL", "Null"],
+        ),
+        "boundaryMonitoringAnchorDate" => {
+            date(identifier, "Monitoring Anchor (BMANX)", "2026-04-01")
+        }
+        "boundaryMonitoringCycle" => cycle(identifier, "Monitoring Cycle (BMCL)", "P3ML0"),
+        "boundaryMonitoringEndDate" => date(identifier, "Monitoring End (BMED)", "2030-10-01"),
         _ => return None,
     };
     Some(field)
@@ -390,6 +417,60 @@ fn authored_order(acronym: ContractType) -> Option<Vec<&'static str>> {
             "statusDate",
         ]
         .to_vec(),
+        Bcs => [
+            "contractRole",
+            "marketObjectCode",
+            "boundaryValue",
+            "boundaryDirection",
+            "boundaryEffect",
+            "boundaryLegInitiallyActive",
+            "boundaryMonitoringAnchorDate",
+            "boundaryMonitoringCycle",
+            "boundaryMonitoringEndDate",
+            "leg1.notionalPrincipal",
+            "leg1.nominalInterestRate",
+            "leg2.notionalPrincipal",
+            "leg2.nominalInterestRate",
+            "purchaseDate",
+            "priceAtPurchaseDate",
+            "maturityDate",
+            "contractDealDate",
+            "statusDate",
+        ]
+        .to_vec(),
+        Cdswp => [
+            "contractRole",
+            "notionalPrincipal",
+            "feeRate",
+            "cycleOfFee",
+            "cycleAnchorDateOfFee",
+            "coverageOfCreditEnhancement",
+            "creditEventTypeCovered",
+            "covered.notionalPrincipal",
+            "covered.nominalInterestRate",
+            "maturityDate",
+            "dayCountConvention",
+            "currency",
+            "contractDealDate",
+            "statusDate",
+        ]
+        .to_vec(),
+        Mar => [
+            "contractRole",
+            "notionalPrincipal",
+            "marketValueObserved",
+            "coverageOfCreditEnhancement",
+            "boundaryValue",
+            "boundaryMonitoringAnchorDate",
+            "boundaryMonitoringCycle",
+            "boundaryMonitoringEndDate",
+            "covered.marketObjectCode",
+            "maturityDate",
+            "currency",
+            "contractDealDate",
+            "statusDate",
+        ]
+        .to_vec(),
         Cec => [
             "contractRole",
             "covered.notionalPrincipal",
@@ -421,12 +502,71 @@ const GENERIC_EXTRAS: [&str; 8] = [
     "cycleOfFee",
 ];
 
+/// Whether the form builds the type's `contractStructure` from virtual
+/// `group.attribute` keys.
+fn composed_form(contract_type: ContractType) -> bool {
+    matches!(
+        contract_type,
+        ContractType::Swaps
+            | ContractType::Cec
+            | ContractType::Bcs
+            | ContractType::Cdswp
+            | ContractType::Mar
+    )
+}
+
+/// Per-type default values and labels that differ from [`field_default`].
+fn adjust_for_type(contract_type: ContractType, spec: &mut ParamSpec) {
+    let (value, label) = match (contract_type, spec.key.as_str()) {
+        // The parent swap role: RFL receives the first leg.
+        (ContractType::Swaps, "contractRole") => (Some("RFL"), None),
+        (ContractType::Bcs | ContractType::Cdswp, "contractRole") => (Some("BUY"), None),
+        (ContractType::Bcs, "marketObjectCode") => {
+            (Some("IDX"), Some("Underlying Market Object (MOC)"))
+        }
+        (ContractType::Bcs, "priceAtPurchaseDate") => (Some("1000"), None),
+        (ContractType::Cdswp, "notionalPrincipal") => {
+            (Some("10000000"), Some("Protected Notional (NT)"))
+        }
+        (ContractType::Cdswp, "feeRate") => (Some("0.01"), Some("Premium Rate (FER)")),
+        (ContractType::Cdswp, "cycleAnchorDateOfFee") => {
+            (Some("2026-04-01"), Some("Premium Anchor (FEANX)"))
+        }
+        (ContractType::Cdswp, "cycleOfFee") => (None, Some("Premium Cycle (FECL)")),
+        (ContractType::Cdswp | ContractType::Mar, "coverageOfCreditEnhancement") => {
+            (Some("1"), None)
+        }
+        (ContractType::Mar, "notionalPrincipal") => (Some("50000"), Some("Initial Margin (NT)")),
+        (ContractType::Mar, "boundaryValue") => {
+            (Some("10000"), Some("Minimum Transfer Amount (BV)"))
+        }
+        (ContractType::Mar, "boundaryMonitoringAnchorDate") => {
+            (Some("2026-01-31"), Some("Margining Anchor (BMANX)"))
+        }
+        (ContractType::Mar, "boundaryMonitoringCycle") => {
+            (Some("P1ML0"), Some("Margining Cycle (BMCL)"))
+        }
+        (ContractType::Mar, "boundaryMonitoringEndDate") => {
+            (Some("2026-12-31"), Some("Margining End (BMED)"))
+        }
+        (ContractType::Mar, "maturityDate") => (Some("2026-12-31"), None),
+        _ => (None, None),
+    };
+    if let Some(value) = value {
+        spec.value = value.to_string();
+    }
+    if let Some(label) = label {
+        spec.label = label.to_string();
+    }
+}
+
 /// The parameter form of one contract type: the authored list for the
 /// engine-backed types (mirroring the issue #1 prototype), otherwise a
-/// generic form derived from the applicability tables.
+/// generic form derived from the applicability tables (the preview tables
+/// for CDSWP and MAR, [`actus_model::interpreted`]).
 #[must_use]
 pub fn param_specs(contract_type: ContractType) -> Vec<ParamSpec> {
-    let tables = actus_model::generated::applicability::tables(contract_type);
+    let tables = actus_model::interpreted::tables(contract_type);
     if let Some(order) = authored_order(contract_type) {
         let mut specs: Vec<ParamSpec> = Vec::new();
         for key in order {
@@ -438,9 +578,7 @@ pub fn param_specs(contract_type: ContractType) -> Vec<ParamSpec> {
         // dictionary gaps without a curated default (rendered as text).
         // Composed contracts provide `contractStructure` virtually.
         for required in tables.base_required {
-            if (contract_type == ContractType::Swaps || contract_type == ContractType::Cec)
-                && *required == "contractStructure"
-            {
+            if composed_form(contract_type) && *required == "contractStructure" {
                 continue;
             }
             if !specs.iter().any(|s| s.key == *required) {
@@ -448,13 +586,8 @@ pub fn param_specs(contract_type: ContractType) -> Vec<ParamSpec> {
                 specs.push(field_default(required).unwrap_or(synthesized));
             }
         }
-        if contract_type == ContractType::Swaps {
-            // The parent swap role: RFL receives the first leg.
-            for s in &mut specs {
-                if s.key == "contractRole" {
-                    s.value = "RFL".to_string();
-                }
-            }
+        for s in &mut specs {
+            adjust_for_type(contract_type, s);
         }
         return specs;
     }
@@ -508,14 +641,16 @@ fn virtual_leg_label(key: &str) -> Option<String> {
         "covered.nominalInterestRate" => "Covered Interest Rate".to_string(),
         "collateral.quantity" => "Collateral Quantity".to_string(),
         "collateral.marketObjectCode" => "Collateral Market Object".to_string(),
+        "covered.marketObjectCode" => "Covered Value Market Object".to_string(),
         _ => return None,
     })
 }
 
 /// Builds the contract terms JSON from form values: `{identifier: value}`
 /// with empty strings meaning "unset". Virtual composed-contract keys
-/// (`leg1.*`/`leg2.*` for `SWAPS`, `covered.*`/`collateral.*` for `CEC`)
-/// are expanded into the `contractStructure` references.
+/// (`leg1.*`/`leg2.*` for `SWAPS` and `BCS`, `covered.*`/`collateral.*`
+/// for `CEC`, `covered.*` for `CDSWP` and `MAR`) are expanded into the
+/// `contractStructure` references.
 ///
 /// # Errors
 /// The contract type acronym is unknown.
@@ -538,6 +673,9 @@ pub fn terms_json(
     match contract_type {
         ContractType::Swaps => apply_swaps_structure(&mut terms, values),
         ContractType::Cec => apply_cec_structure(&mut terms, values),
+        ContractType::Bcs => apply_bcs_structure(&mut terms, values),
+        ContractType::Cdswp => apply_cdswp_structure(&mut terms, values),
+        ContractType::Mar => apply_mar_structure(&mut terms, values),
         _ => {}
     }
     serde_json::Value::Object(terms)
@@ -608,9 +746,25 @@ fn apply_swaps_structure(
     terms: &mut serde_json::Map<String, serde_json::Value>,
     values: &BTreeMap<String, String>,
 ) {
-    // The swap legs are internally fixed PAM schedules (annual interest,
-    // IED at max(deal date, status date), 5y maturity); the form drives the
-    // two notionals and rates plus the parent-level settings.
+    let legs = pam_legs(terms, values, None);
+    terms.insert(
+        "contractStructure".to_string(),
+        serde_json::Value::Array(legs),
+    );
+    terms
+        .entry("deliverySettlement".to_string())
+        .or_insert(serde_json::Value::String("D".to_string()));
+}
+
+/// The two leg references of `SWAPS` and `BCS`: internally fixed PAM
+/// schedules (annual interest, IED at max(deal date, status date), 5y
+/// maturity); the form drives the two notionals and rates. `role` sets the
+/// legs' own contract role (a SWAPS parent overrides it).
+fn pam_legs(
+    terms: &serde_json::Map<String, serde_json::Value>,
+    values: &BTreeMap<String, String>,
+    role: Option<&str>,
+) -> Vec<serde_json::Value> {
     let parse = |key: &str| {
         terms
             .get(key)
@@ -633,7 +787,7 @@ fn apply_swaps_structure(
     let maturity_text = maturity.format("%Y-%m-%dT%H:%M:%S").to_string();
 
     let mut legs = Vec::new();
-    for (prefix, role) in [("leg1", "FIL"), ("leg2", "SEL")] {
+    for (prefix, leg_role) in [("leg1", "FIL"), ("leg2", "SEL")] {
         let mut object = leg_shared(terms, &["contractDealDate", "statusDate", "currency"]);
         object.insert(
             "contractType".to_string(),
@@ -673,21 +827,82 @@ fn apply_swaps_structure(
             "nominalInterestRate",
             virtual_value(values, &format!("{prefix}.nominalInterestRate")),
         );
-        legs.push(structure_reference(object, role));
+        leg_insert(
+            &mut object,
+            "contractRole",
+            role.map(|r| serde_json::Value::String(r.to_string())),
+        );
+        legs.push(structure_reference(object, leg_role));
     }
+    legs
+}
+
+/// `BCS`: the two PAM legs (each held as `RPA`; the parent role signs
+/// them), first leg `FIL`, second leg `SEL`.
+fn apply_bcs_structure(
+    terms: &mut serde_json::Map<String, serde_json::Value>,
+    values: &BTreeMap<String, String>,
+) {
+    let legs = pam_legs(terms, values, Some("RPA"));
     terms.insert(
         "contractStructure".to_string(),
         serde_json::Value::Array(legs),
     );
-    terms
-        .entry("deliverySettlement".to_string())
-        .or_insert(serde_json::Value::String("D".to_string()));
 }
 
-fn apply_cec_structure(
+/// `CDSWP`: the reference entity, the covered PAM of the CEC form.
+fn apply_cdswp_structure(
     terms: &mut serde_json::Map<String, serde_json::Value>,
     values: &BTreeMap<String, String>,
 ) {
+    let mut covered = covered_pam(terms, values);
+    covered.insert(
+        "contractID".to_string(),
+        serde_json::Value::String("ref01".to_string()),
+    );
+    terms.insert(
+        "contractStructure".to_string(),
+        serde_json::Value::Array(vec![structure_reference(covered, "COVE")]),
+    );
+}
+
+/// `MAR`: one covered position valued by its market object (a `COM`
+/// holding of the `covered.marketObjectCode` series).
+fn apply_mar_structure(
+    terms: &mut serde_json::Map<String, serde_json::Value>,
+    values: &BTreeMap<String, String>,
+) {
+    let mut covered = leg_shared(terms, &["contractDealDate", "statusDate"]);
+    covered.insert(
+        "contractType".to_string(),
+        serde_json::Value::String("COM".to_string()),
+    );
+    covered.insert(
+        "contractRole".to_string(),
+        serde_json::Value::String("RPA".to_string()),
+    );
+    covered.insert(
+        "quantity".to_string(),
+        serde_json::Value::String("1".to_string()),
+    );
+    covered.insert(
+        "marketObjectCode".to_string(),
+        virtual_value(values, "covered.marketObjectCode")
+            .unwrap_or_else(|| serde_json::Value::String("PORT".to_string())),
+    );
+    terms.insert(
+        "contractStructure".to_string(),
+        serde_json::Value::Array(vec![structure_reference(covered, "COVE")]),
+    );
+}
+
+/// The covered PAM of the `CEC` and `CDSWP` forms: a 12-month loan from
+/// max(deal date, status date) with monthly 30E360 interest; the form
+/// drives its notional and rate.
+fn covered_pam(
+    terms: &serde_json::Map<String, serde_json::Value>,
+    values: &BTreeMap<String, String>,
+) -> serde_json::Map<String, serde_json::Value> {
     let parse = |key: &str| {
         terms
             .get(key)
@@ -746,6 +961,14 @@ fn apply_cec_structure(
         "nominalInterestRate",
         virtual_value(values, "covered.nominalInterestRate"),
     );
+    covered
+}
+
+fn apply_cec_structure(
+    terms: &mut serde_json::Map<String, serde_json::Value>,
+    values: &BTreeMap<String, String>,
+) {
+    let covered = covered_pam(terms, values);
 
     let mut collateral = leg_shared(terms, &["contractDealDate", "statusDate"]);
     collateral.insert(
@@ -818,7 +1041,9 @@ mod tests {
 
     #[test]
     fn every_engine_type_default_terms_validate_and_evaluate() {
-        for acronym in ["PAM", "LAM", "NAM", "ANN", "CSH", "CLM", "SWAPS", "CEC"] {
+        for acronym in [
+            "PAM", "LAM", "NAM", "ANN", "CSH", "CLM", "SWAPS", "CEC", "BCS", "CDSWP", "MAR",
+        ] {
             let terms = terms_for(acronym);
             let raw = serde_json::to_string(&terms).unwrap();
             let report = dto::validate_json(&raw)
@@ -848,23 +1073,13 @@ mod tests {
     fn every_type_has_a_form_with_required_attributes() {
         for t in ContractType::ALL {
             let specs = param_specs(*t);
-            let tables = actus_model::generated::applicability::tables(*t);
-            if tables.base_required.is_empty() && tables.applicable.is_empty() {
-                // Dictionary gaps (CDSWP, MAR): nothing is applicable, so
-                // the honest form is empty.
-                assert!(
-                    specs.is_empty(),
-                    "{} should not offer fields for an empty applicability table",
-                    t.as_acronym()
-                );
-                continue;
-            }
+            // CDSWP and MAR have no dictionary matrix: their forms follow
+            // the preview tables the engines read.
+            let tables = actus_model::interpreted::tables(*t);
             assert!(!specs.is_empty(), "{} has no form fields", t.as_acronym());
             for required in tables.base_required {
                 // Composed contracts provide `contractStructure` virtually.
-                if (*t == ContractType::Swaps || *t == ContractType::Cec)
-                    && *required == "contractStructure"
-                {
+                if composed_form(*t) && *required == "contractStructure" {
                     continue;
                 }
                 assert!(
@@ -898,6 +1113,43 @@ mod tests {
         assert_eq!(structure[1]["object"]["contractType"], "COM");
         assert_eq!(structure[1]["object"]["quantity"], "1000");
         assert_eq!(terms["coverageOfCreditEnhancement"], "1.2");
+    }
+
+    #[test]
+    fn bcs_terms_build_two_held_legs() {
+        let terms = terms_for("BCS");
+        let structure = terms["contractStructure"].as_array().expect("legs");
+        assert_eq!(structure.len(), 2);
+        assert_eq!(structure[0]["referenceRole"], "FIL");
+        assert_eq!(structure[1]["referenceRole"], "SEL");
+        assert_eq!(structure[0]["object"]["contractRole"], "RPA");
+        assert_eq!(terms["contractRole"], "BUY");
+        assert_eq!(terms["boundaryEffect"], "INSEL");
+        assert!(terms.get("deliverySettlement").is_none());
+        assert!(terms.get("currency").is_none(), "CUR is not applicable");
+    }
+
+    #[test]
+    fn cdswp_and_mar_terms_build_their_covered_reference() {
+        let cds = terms_for("CDSWP");
+        let structure = cds["contractStructure"].as_array().expect("covered");
+        assert_eq!(structure.len(), 1);
+        assert_eq!(structure[0]["referenceRole"], "COVE");
+        assert_eq!(structure[0]["object"]["contractType"], "PAM");
+        assert_eq!(structure[0]["object"]["contractID"], "ref01");
+        assert_eq!(cds["coverageOfCreditEnhancement"], "1");
+
+        let mar = terms_for("MAR");
+        let structure = mar["contractStructure"].as_array().expect("covered");
+        assert_eq!(structure[0]["object"]["contractType"], "COM");
+        assert_eq!(structure[0]["object"]["marketObjectCode"], "GOLD");
+        let mut values = default_values(ContractType::Mar);
+        values.remove("covered.marketObjectCode");
+        let mar = terms_json(ContractType::Mar, &values);
+        assert_eq!(
+            mar["contractStructure"][0]["object"]["marketObjectCode"],
+            "PORT"
+        );
     }
 
     #[test]
