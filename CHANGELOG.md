@@ -194,6 +194,10 @@ Everything since the crates were imported from `onboarding-os`.
   WASM JSON shapes to the functions they describe. The NAM and SWPPV module
   docs no longer describe superseded behaviour (an uncapped NAM redemption,
   a synthetic two-PAM SWPPV degenerate mode).
+- `actus_engine::evaluate`, `EngineRegistry`, the `actus-wasm` JSON entry
+  points (`evaluate_json`, `evaluate_json_with_risk`, `validate_json`,
+  `applicability_json`, `evaluate_terms`) and `ContractTerms` parsing carry
+  runnable doctests on a minimal PAM.
 
 ### Fixed
 

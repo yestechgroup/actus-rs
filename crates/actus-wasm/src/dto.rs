@@ -365,6 +365,31 @@ pub fn engine_supports(contract_type: ContractType) -> bool {
 /// Evaluates the full event sequence of the terms with an empty risk factor
 /// environment (no observations; scheduled events only).
 ///
+/// ```
+/// use actus_model::ContractTerms;
+/// use actus_wasm::dto::evaluate_terms;
+///
+/// const PAM: &str = r#"{
+///     "contractType": "PAM", "contractID": "pam-1", "contractRole": "RPA",
+///     "statusDate": "2025-12-31T00:00:00",
+///     "initialExchangeDate": "2026-01-01T00:00:00",
+///     "maturityDate": "2027-01-01T00:00:00",
+///     "contractDealDate": "2025-12-01T00:00:00",
+///     "notionalPrincipal": "1000", "nominalInterestRate": "0.05",
+///     "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+///     "cycleOfInterestPayment": "P6ML0",
+///     "dayCountConvention": "30E360", "currency": "USD"
+/// }"#;
+/// let terms: ContractTerms = serde_json::from_str(PAM)?;
+/// let result = evaluate_terms(&terms)?;
+///
+/// let types: Vec<&str> = result.events.iter().map(|e| e.event_type.as_str()).collect();
+/// assert_eq!(types, ["IED", "IP", "IP", "MD"]);
+/// assert_eq!(result.events[0].payoff, "-1000");
+/// assert_eq!(result.contract_status, "matured");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
 /// # Errors
 /// [`EngineError`] of the engine: unsupported contract type, missing
 /// attribute, risk factor or state transition failures.
@@ -487,12 +512,82 @@ pub fn applicability_matrix() -> Vec<ApplicabilityMatrixEntry> {
 
 /// JSON-in/JSON-out core of [`crate::evaluate`]; the WASM wrapper only maps
 /// the error into a `JsValue`.
+///
+/// ```
+/// use actus_wasm::dto::evaluate_json;
+///
+/// const PAM: &str = r#"{
+///     "contractType": "PAM", "contractID": "pam-1", "contractRole": "RPA",
+///     "statusDate": "2025-12-31T00:00:00",
+///     "initialExchangeDate": "2026-01-01T00:00:00",
+///     "maturityDate": "2027-01-01T00:00:00",
+///     "contractDealDate": "2025-12-01T00:00:00",
+///     "notionalPrincipal": "1000", "nominalInterestRate": "0.05",
+///     "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+///     "cycleOfInterestPayment": "P6ML0",
+///     "dayCountConvention": "30E360", "currency": "USD"
+/// }"#;
+/// let json = evaluate_json(PAM)?;
+/// let result: serde_json::Value = serde_json::from_str(&json)?;
+///
+/// assert_eq!(result["contractStatus"], "matured");
+/// let ied = &result["events"][0];
+/// assert_eq!(ied["eventType"], "IED");
+/// assert_eq!(ied["eventDate"], "2026-01-01T00:00:00");
+/// assert_eq!(ied["payoff"], "-1000");
+/// assert_eq!(ied["notionalPrincipal"], "1000");
+/// assert_eq!(result["events"][1]["eventType"], "IP");
+/// assert_eq!(result["events"][1]["payoff"], "25.0000");
+///
+/// // Bad input is a plain message, not a panic.
+/// assert!(evaluate_json(r#"{"contractType": "PAM"}"#).is_err());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// # Errors
+/// The terms do not parse, or the engine rejects the evaluation.
 pub fn evaluate_json(terms_json: &str) -> Result<String, String> {
     evaluate_json_with_risk(terms_json, "{}")
 }
 
 /// JSON-in/JSON-out core of [`crate::evaluate_with_risk`]; the WASM wrapper
 /// only maps the error into a `JsValue`.
+///
+/// The scenario is a [`Scenario`] in JSON. Here an observed prepayment of
+/// 400 after a quarter (SI-012), which lowers the notional and the later
+/// interest:
+///
+/// ```
+/// use actus_wasm::dto::evaluate_json_with_risk;
+///
+/// const PAM: &str = r#"{
+///     "contractType": "PAM", "contractID": "pam-1", "contractRole": "RPA",
+///     "statusDate": "2025-12-31T00:00:00",
+///     "initialExchangeDate": "2026-01-01T00:00:00",
+///     "maturityDate": "2027-01-01T00:00:00",
+///     "contractDealDate": "2025-12-01T00:00:00",
+///     "notionalPrincipal": "1000", "nominalInterestRate": "0.05",
+///     "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+///     "cycleOfInterestPayment": "P6ML0",
+///     "dayCountConvention": "30E360", "currency": "USD"
+/// }"#;
+/// let scenario = r#"{"observedEvents": [
+///     {"eventType": "PP", "time": "2026-04-01T00:00:00", "payoff": "400"}
+/// ]}"#;
+/// let json = evaluate_json_with_risk(PAM, scenario)?;
+/// let result: serde_json::Value = serde_json::from_str(&json)?;
+///
+/// let pp = &result["events"][1];
+/// assert_eq!(pp["eventType"], "PP");
+/// assert_eq!(pp["payoff"], "400");
+/// assert_eq!(pp["notionalPrincipal"], "600");
+/// assert_eq!(result["events"][2]["payoff"], "20.0000");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// # Errors
+/// The terms or the scenario do not parse, or the engine rejects the
+/// evaluation.
 pub fn evaluate_json_with_risk(terms_json: &str, scenario_json: &str) -> Result<String, String> {
     let terms: ContractTerms =
         serde_json::from_str(terms_json).map_err(|e| format!("invalid contract terms: {e}"))?;
@@ -505,6 +600,34 @@ pub fn evaluate_json_with_risk(terms_json: &str, scenario_json: &str) -> Result<
 
 /// JSON-in/JSON-out core of [`crate::validate`]; the WASM wrapper only maps
 /// the error into a `JsValue`.
+///
+/// ```
+/// use actus_wasm::dto::validate_json;
+///
+/// const PAM: &str = r#"{
+///     "contractType": "PAM", "contractID": "pam-1", "contractRole": "RPA",
+///     "statusDate": "2025-12-31T00:00:00",
+///     "initialExchangeDate": "2026-01-01T00:00:00",
+///     "maturityDate": "2027-01-01T00:00:00",
+///     "contractDealDate": "2025-12-01T00:00:00",
+///     "notionalPrincipal": "1000", "nominalInterestRate": "0.05",
+///     "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+///     "cycleOfInterestPayment": "P6ML0",
+///     "dayCountConvention": "30E360", "currency": "USD"
+/// }"#;
+/// let report: serde_json::Value = serde_json::from_str(&validate_json(PAM)?)?;
+/// assert_eq!(report["valid"], true);
+/// assert_eq!(report["termStatus"]["notionalPrincipal"], "required-set");
+///
+/// let incomplete = r#"{"contractType": "PAM", "contractRole": "RPA"}"#;
+/// let report: serde_json::Value = serde_json::from_str(&validate_json(incomplete)?)?;
+/// assert_eq!(report["valid"], false);
+/// assert_eq!(report["termStatus"]["notionalPrincipal"], "required-missing");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// # Errors
+/// The input is not a JSON object or does not parse into contract terms.
 pub fn validate_json(terms_json: &str) -> Result<String, String> {
     let value: serde_json::Value =
         serde_json::from_str(terms_json).map_err(|e| format!("invalid terms JSON: {e}"))?;
@@ -519,6 +642,19 @@ pub fn validate_json(terms_json: &str) -> Result<String, String> {
 
 /// JSON-out core of [`crate::applicability`]; the WASM wrapper only maps the
 /// error into a `JsValue`.
+///
+/// ```
+/// use actus_wasm::dto::applicability_json;
+///
+/// let tables: serde_json::Value = serde_json::from_str(&applicability_json("pam")?)?;
+/// let required = tables["required"].as_array().expect("an array");
+/// assert!(required.iter().any(|id| id == "notionalPrincipal"));
+/// assert!(applicability_json("XYZ").is_err());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// # Errors
+/// The acronym is not a known contract type.
 pub fn applicability_json(contract_type: &str) -> Result<String, String> {
     let t: ContractType = contract_type
         .parse()

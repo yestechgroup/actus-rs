@@ -33,6 +33,39 @@ pub trait ContractEngine {
 /// Evaluation is deterministic because registration order is fixed and the
 /// final event order comes from [`sort_events`](crate::event::sort_events),
 /// never from iteration order of hashed containers.
+///
+/// ```
+/// use actus_engine::risk::StateProvider;
+/// use actus_engine::EngineRegistry;
+/// use actus_model::{ContractTerms, EventType};
+/// use rust_decimal::Decimal;
+///
+/// let terms: ContractTerms = serde_json::from_str(r#"{
+///     "contractType": "PAM", "contractID": "pam-1", "contractRole": "RPA",
+///     "statusDate": "2025-12-31T00:00:00",
+///     "initialExchangeDate": "2026-01-01T00:00:00",
+///     "maturityDate": "2027-01-01T00:00:00",
+///     "contractDealDate": "2025-12-01T00:00:00",
+///     "notionalPrincipal": "1000", "nominalInterestRate": "0.05",
+///     "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+///     "cycleOfInterestPayment": "P6ML0",
+///     "dayCountConvention": "30E360", "currency": "USD"
+/// }"#)?;
+///
+/// let registry = EngineRegistry::with_all_engines();
+/// let events = registry.evaluate(&terms, &StateProvider::new())?;
+///
+/// // The lender pays out the notional, receives half-yearly interest, and
+/// // gets the notional back at maturity.
+/// let flows: Vec<_> = events.iter().map(|e| (e.event_type, e.payoff)).collect();
+/// assert_eq!(flows, [
+///     (EventType::InitialExchange, Decimal::from(-1000)),
+///     (EventType::InterestPayment, Decimal::from(25)),
+///     (EventType::InterestPayment, Decimal::from(25)),
+///     (EventType::Maturity, Decimal::from(1000)),
+/// ]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Default)]
 pub struct EngineRegistry {
     engines: Vec<Box<dyn ContractEngine>>,
@@ -104,6 +137,40 @@ impl EngineRegistry {
 
 /// Evaluates a contract with every engine of this crate
 /// ([`EngineRegistry::with_all_engines`]).
+///
+/// The risk factor provider supplies market observations and observed
+/// events; [`StateProvider::new`](crate::risk::StateProvider::new) supplies
+/// none, which is enough for a fixed-rate contract.
+///
+/// ```
+/// use actus_engine::risk::StateProvider;
+/// use actus_engine::state::ContractStatus;
+/// use actus_model::{ContractTerms, EventType};
+///
+/// let terms: ContractTerms = serde_json::from_str(r#"{
+///     "contractType": "PAM", "contractID": "pam-1", "contractRole": "RPA",
+///     "statusDate": "2025-12-31T00:00:00",
+///     "initialExchangeDate": "2026-01-01T00:00:00",
+///     "maturityDate": "2027-01-01T00:00:00",
+///     "contractDealDate": "2025-12-01T00:00:00",
+///     "notionalPrincipal": "1000", "nominalInterestRate": "0.05",
+///     "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+///     "cycleOfInterestPayment": "P6ML0",
+///     "dayCountConvention": "30E360", "currency": "USD"
+/// }"#)?;
+///
+/// let events = actus_engine::evaluate(&terms, &StateProvider::new())?;
+///
+/// assert_eq!(events.len(), 4);
+/// let md = events.last().expect("a maturity event");
+/// assert_eq!(md.event_type, EventType::Maturity);
+/// assert_eq!(md.time.to_string(), "2027-01-01 00:00:00");
+/// assert_eq!(md.payoff.to_string(), "1000");
+/// // The post-event state: the notional is repaid and the contract matured.
+/// assert!(md.state.notional_principal.is_zero());
+/// assert_eq!(md.state.contract_status, ContractStatus::Matured);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 ///
 /// # Errors
 /// Whatever the type's engine reports (for example

@@ -25,6 +25,36 @@ use serde::{Deserialize, Serialize};
 /// Field docs map each attribute to its dictionary acronym; `fixingDays` is
 /// carried by the testbeds but missing from dictionary v1.4 (see the crate
 /// documentation for the full gap list).
+///
+/// Terms deserialize from a testbed or wire `terms` object: camelCase keys,
+/// decimals as strings or numbers, timestamps as `YYYY-MM-DDTHH:MM:SS`,
+/// cycles in the ACTUS notation and enums as dictionary tokens.
+///
+/// ```
+/// use actus_model::{ContractRole, ContractTerms, ContractType, Cycle, DayCountConvention};
+/// use rust_decimal::Decimal;
+///
+/// let terms: ContractTerms = serde_json::from_str(r#"{
+///     "contractType": "PAM", "contractID": "pam-1", "contractRole": "RPA",
+///     "statusDate": "2025-12-31T00:00:00",
+///     "initialExchangeDate": "2026-01-01T00:00:00",
+///     "maturityDate": "2027-01-01T00:00:00",
+///     "notionalPrincipal": "1000", "nominalInterestRate": 0.05,
+///     "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+///     "cycleOfInterestPayment": "P6ML0",
+///     "dayCountConvention": "30E360", "currency": "USD"
+/// }"#)?;
+///
+/// assert_eq!(terms.contract_type, ContractType::Pam);
+/// assert_eq!(terms.contract_role, Some(ContractRole::Rpa));
+/// assert_eq!(terms.notional_principal, Some(Decimal::from(1000)));
+/// assert_eq!(terms.nominal_interest_rate, Some(Decimal::new(5, 2)));
+/// assert_eq!(terms.cycle_of_interest_payment, Some("P6ML0".parse::<Cycle>()?));
+/// assert_eq!(terms.day_count_convention, Some(DayCountConvention::ThirtyE360));
+/// // Attributes the object leaves out are `None`.
+/// assert_eq!(terms.purchase_date, None);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContractTerms {
     /// ACTUS attribute `CT` — Contract Type (required).
