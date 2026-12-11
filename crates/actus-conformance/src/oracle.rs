@@ -224,11 +224,11 @@ use actus_model::{
 };
 
 /// Money fixed point: nano currency units.
-const MONEY_DIGITS: u32 = 9;
+pub(crate) const MONEY_DIGITS: u32 = 9;
 /// Rate fixed point: 1e-18 rate units.
-const RATE_DIGITS: u32 = 18;
+pub(crate) const RATE_DIGITS: u32 = 18;
 
-const RATE_ONE: i128 = 1_000_000_000_000_000_000;
+pub(crate) const RATE_ONE: i128 = 1_000_000_000_000_000_000;
 const YEAR_ONE: i128 = 1_000_000_000_000_000_000;
 
 /// One oracle event: dictionary event type, emission time, payoff and the
@@ -290,23 +290,23 @@ fn rescale(value: Decimal, target_digits: u32) -> Result<i128, String> {
     Ok(scaled)
 }
 
-fn checked_mul(left: i128, right: i128) -> Result<i128, String> {
+pub(crate) fn checked_mul(left: i128, right: i128) -> Result<i128, String> {
     left.checked_mul(right)
         .ok_or_else(|| format!("fixed point overflow: {left} x {right}"))
 }
 
-fn checked_div(left: i128, right: i128) -> Result<i128, String> {
+pub(crate) fn checked_div(left: i128, right: i128) -> Result<i128, String> {
     left.checked_div(right)
         .ok_or_else(|| format!("fixed point division by zero: {left} / {right}"))
 }
 
 /// Converts a terms/observation decimal to money fixed point.
-fn money_of(value: Decimal) -> Result<i128, String> {
+pub(crate) fn money_of(value: Decimal) -> Result<i128, String> {
     rescale(value, MONEY_DIGITS)
 }
 
 /// Converts a terms/observation decimal to rate fixed point.
-fn rate_of(value: Decimal) -> Result<i128, String> {
+pub(crate) fn rate_of(value: Decimal) -> Result<i128, String> {
     rescale(value, RATE_DIGITS)
 }
 
@@ -1096,12 +1096,12 @@ fn fixing_slots(
         .collect()
 }
 
-fn checked_add(left: i128, right: i128) -> Result<i128, String> {
+pub(crate) fn checked_add(left: i128, right: i128) -> Result<i128, String> {
     left.checked_add(right)
         .ok_or_else(|| format!("fixed point overflow: {left} + {right}"))
 }
 
-fn checked_sub(left: i128, right: i128) -> Result<i128, String> {
+pub(crate) fn checked_sub(left: i128, right: i128) -> Result<i128, String> {
     left.checked_sub(right)
         .ok_or_else(|| format!("fixed point overflow: {left} - {right}"))
 }
@@ -1120,7 +1120,7 @@ fn weighted(year: i128, rate: i128) -> Result<i128, String> {
 /// `PR, IP, RR/RRF, PRF`, because the fixing recalculates `PRNXT` from the
 /// rate the reset has just set), deviating from the v1.4 dictionary
 /// sequence 5 of `PRF`.
-fn sequence_rank(event_type: EventType) -> u8 {
+pub(crate) fn sequence_rank(event_type: EventType) -> u8 {
     match event_type {
         EventType::PrincipalPaymentAmountFixing => EventType::RateResetVariable.priority() + 1,
         other => other.priority(),
@@ -1383,7 +1383,7 @@ fn calculates_after_shift(bdc: BusinessDayConvention) -> bool {
 }
 
 /// The state transition input time of an event under `bdc`.
-fn calculation_time(
+pub(crate) fn calculation_time(
     bdc: BusinessDayConvention,
     unshifted: NaiveDateTime,
     shifted: NaiveDateTime,
@@ -1404,7 +1404,7 @@ fn calculation_time(
 /// final period is short); the termination date always terminates the
 /// schedule and is never shifted. Returns unshifted calculation dates
 /// paired with shifted emission dates.
-fn schedule_series(
+pub(crate) fn schedule_series(
     anchor: NaiveDateTime,
     cycle: &Cycle,
     termination: NaiveDateTime,
@@ -1495,7 +1495,7 @@ fn is_long_stub(cycle: &Cycle) -> bool {
 /// The `index`-th cycle increment from the anchor (`index` starts at 1),
 /// with the end-of-month snapping rule applied (techspec sections "Schedule"
 /// and "End Of Month Shift Convention").
-fn roll(
+pub(crate) fn roll(
     anchor: NaiveDateTime,
     index: u64,
     cycle: &Cycle,
@@ -1576,7 +1576,11 @@ fn days_in_month(year: i64, month: u32) -> u32 {
 /// or previous business day of the calendar; the modified variants fall
 /// back to the opposite direction when the shift would cross a month
 /// boundary. `NC` counts every day a business day, `MF` Monday to Friday.
-fn shift(t: NaiveDateTime, bdc: BusinessDayConvention, calendar: Calendar) -> NaiveDateTime {
+pub(crate) fn shift(
+    t: NaiveDateTime,
+    bdc: BusinessDayConvention,
+    calendar: Calendar,
+) -> NaiveDateTime {
     if bdc == BusinessDayConvention::Nos || is_business_day(t, calendar) {
         return t;
     }
@@ -1656,7 +1660,7 @@ fn is_business_day(t: NaiveDateTime, calendar: Calendar) -> bool {
 ///   applied: the year fraction interface `Y(s, t)` carries no termination
 ///   date (SI-019).
 /// - `28E336`: 28 days per month, 336 per year, day of month capped at 28.
-fn year_fraction(
+pub(crate) fn year_fraction(
     start: NaiveDateTime,
     end: NaiveDateTime,
     dcc: DayCountConvention,
@@ -1732,13 +1736,13 @@ fn actual_actual(start: NaiveDateTime, end: NaiveDateTime) -> Result<i128, Strin
 
 /// The interest accrual `Y x IPNR x NT` in money fixed point; every
 /// intermediate truncates toward zero (see the module numerical regime).
-fn interest(year: i128, rate: i128, notional: i128) -> Result<i128, String> {
+pub(crate) fn interest(year: i128, rate: i128, notional: i128) -> Result<i128, String> {
     checked_div(checked_mul(weighted(year, rate)?, notional)?, YEAR_ONE)
 }
 
 /// Step-function risk factor observation: the latest series point at or
 /// before `at` (techspec section "Risk Factor Observer").
-fn observe(
+pub(crate) fn observe(
     risk: &[(NaiveDateTime, Decimal)],
     market_object_code: &str,
     at: NaiveDateTime,

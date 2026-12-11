@@ -186,7 +186,7 @@ pub fn corpus_hash(cases: &[CorpusCase]) -> u64 {
     hash
 }
 
-fn feed(hash: &mut u64, bytes: &[u8]) {
+pub(crate) fn feed(hash: &mut u64, bytes: &[u8]) {
     for byte in bytes {
         *hash ^= u64::from(*byte);
         *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
@@ -373,7 +373,7 @@ fn whole_days(from: NaiveDateTime, to: NaiveDateTime) -> u64 {
 
 /// A random midnight strictly between `from` and `to` (at least `margin`
 /// days inside either end).
-fn day_between(
+pub(crate) fn day_between(
     rng: &mut SplitMix64,
     from: NaiveDateTime,
     to: NaiveDateTime,
@@ -592,14 +592,14 @@ impl fmt::Display for ContractTypeName {
 
 /// splitmix64 pseudo-random stream (Steele, Lea, Flood 2014); the corpus
 /// RNG of record — small, dependency-free and fully deterministic.
-struct SplitMix64(u64);
+pub(crate) struct SplitMix64(u64);
 
 impl SplitMix64 {
-    fn new(seed: u64) -> SplitMix64 {
+    pub(crate) fn new(seed: u64) -> SplitMix64 {
         SplitMix64(seed)
     }
 
-    fn next_u64(&mut self) -> u64 {
+    pub(crate) fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -607,24 +607,24 @@ impl SplitMix64 {
         z ^ (z >> 31)
     }
 
-    fn below(&mut self, bound: u64) -> u64 {
+    pub(crate) fn below(&mut self, bound: u64) -> u64 {
         self.next_u64() % bound
     }
 
-    fn range(&mut self, lo: u64, hi: u64) -> u64 {
+    pub(crate) fn range(&mut self, lo: u64, hi: u64) -> u64 {
         lo + self.below(hi - lo + 1)
     }
 
-    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+    pub(crate) fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         let index = self.below(items.len() as u64) as usize;
         &items[index]
     }
 
-    fn flip(&mut self) -> bool {
+    pub(crate) fn flip(&mut self) -> bool {
         self.below(2) == 1
     }
 
-    fn decimal(&mut self, mantissa_lo: i64, mantissa_hi: i64, scale: u32) -> Decimal {
+    pub(crate) fn decimal(&mut self, mantissa_lo: i64, mantissa_hi: i64, scale: u32) -> Decimal {
         Decimal::new(
             self.range(mantissa_lo as u64, mantissa_hi as u64) as i64,
             scale,
@@ -632,20 +632,20 @@ impl SplitMix64 {
     }
 }
 
-fn midnight(year: i32, month: u32, day: u32) -> NaiveDateTime {
+pub(crate) fn midnight(year: i32, month: u32, day: u32) -> NaiveDateTime {
     NaiveDate::from_ymd_opt(year, month, day)
         .expect("corpus dates are representable")
         .and_hms_opt(0, 0, 0)
         .expect("midnight is representable")
 }
 
-fn add_days(t: NaiveDateTime, days: i64) -> NaiveDateTime {
+pub(crate) fn add_days(t: NaiveDateTime, days: i64) -> NaiveDateTime {
     t + Duration::days(days)
 }
 
 /// Calendar month addition from the anchor (day clamped to the target month
 /// length); used for anchor placement only, never for schedule rolls.
-fn add_months(t: NaiveDateTime, months: u32) -> NaiveDateTime {
+pub(crate) fn add_months(t: NaiveDateTime, months: u32) -> NaiveDateTime {
     let total = i64::from(t.year()) * 12 + i64::from(t.month() - 1) + i64::from(months);
     let year = total.div_euclid(12);
     let month = (total.rem_euclid(12) as u32) + 1;
@@ -653,7 +653,7 @@ fn add_months(t: NaiveDateTime, months: u32) -> NaiveDateTime {
     midnight(year as i32, month, day)
 }
 
-fn days_in_month(year: i64, month: u32) -> u32 {
+pub(crate) fn days_in_month(year: i64, month: u32) -> u32 {
     match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -676,7 +676,7 @@ fn months_of(period: CyclePeriod, length: u32) -> u32 {
     }
 }
 
-fn cycle_of(length: u32, period: CyclePeriod, stub_digit: u8) -> Cycle {
+pub(crate) fn cycle_of(length: u32, period: CyclePeriod, stub_digit: u8) -> Cycle {
     let stub = if stub_digit == 0 {
         CycleStub::Long
     } else {
@@ -691,6 +691,16 @@ fn build_pam(rng: &mut SplitMix64) -> (ContractTerms, Vec<(NaiveDateTime, Decima
     let ied = add_days(midnight(2030, 1, 1), rng.range(0, 1400) as i64);
     let status_date = add_days(ied, -(rng.range(15, 24) as i64));
     let maturity = add_months(ied, rng.range(8, 46) as u32);
+    build_pam_dated(rng, status_date, ied, maturity)
+}
+
+/// [`build_pam`] on given dates (the SWAPS legs share their parent's).
+pub(crate) fn build_pam_dated(
+    rng: &mut SplitMix64,
+    status_date: NaiveDateTime,
+    ied: NaiveDateTime,
+    maturity: NaiveDateTime,
+) -> (ContractTerms, Vec<(NaiveDateTime, Decimal)>) {
     let mut terms = base_terms(rng, ContractType::Pam, status_date, ied, maturity);
     interest_schedule_block(rng, &mut terms, ied, maturity);
     premium_discount_block(rng, &mut terms);
@@ -828,7 +838,7 @@ fn rate_reset_assignment(
 /// so every shift-adjusted reset calculation time (a preceding shift can
 /// move an event before the initial exchange date) finds an observation at
 /// or before itself under the step-function lookup.
-fn observation_series(
+pub(crate) fn observation_series(
     rng: &mut SplitMix64,
     ied: NaiveDateTime,
     maturity: NaiveDateTime,
@@ -904,6 +914,18 @@ fn build_amortizing(
     let ied = add_days(midnight(2030, 1, 1), rng.range(0, 1400) as i64);
     let status_date = add_days(ied, -(rng.range(5, 20) as i64));
     let maturity = add_months(ied, rng.range(10, 36) as u32);
+    build_amortizing_dated(rng, contract_type, status_date, ied, maturity)
+}
+
+/// [`build_amortizing`] on given dates (the SWAPS legs share their
+/// parent's).
+pub(crate) fn build_amortizing_dated(
+    rng: &mut SplitMix64,
+    contract_type: ContractType,
+    status_date: NaiveDateTime,
+    ied: NaiveDateTime,
+    maturity: NaiveDateTime,
+) -> (ContractTerms, Vec<(NaiveDateTime, Decimal)>) {
     let mut terms = base_terms(rng, contract_type, status_date, ied, maturity);
 
     let (length, period) = *rng.pick(&[(1u32, CyclePeriod::Month), (3u32, CyclePeriod::Month)]);

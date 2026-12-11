@@ -231,7 +231,7 @@ pub fn check(table: &[TypeTier], registry: &EngineRegistry) -> Vec<String> {
         if row.tier == Tier::A && !row.oracle {
             problems.push(format!("{ct}: tier A needs the oracle"));
         }
-        if row.oracle && !crate::oracle::COVERED_TYPES.contains(&ct) {
+        if row.oracle && !crate::oracle_covered_types().contains(&ct) {
             problems.push(format!("{ct}: claims the oracle, which does not cover it"));
         }
         if matches!(row.tier, Tier::A | Tier::B) && row.testbeds.is_empty() {
