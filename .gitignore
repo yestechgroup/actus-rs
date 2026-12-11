@@ -2,3 +2,4 @@
 Cargo.lock.bak
 crates/actus-wasm/pkg
 crates/actus-wasm/target
+/.claude/worktrees/
