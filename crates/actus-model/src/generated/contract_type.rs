@@ -39,6 +39,9 @@ pub enum ContractType {
     /// ACTUS `CDSWP` — Credit Default Swap (Implemented).
     #[serde(rename = "CDSWP")]
     Cdswp,
+    /// ACTUS `CLNTE` — Credit Linked Note (Preview).
+    #[serde(rename = "CLNTE")]
+    Clnte,
     /// ACTUS `ANX` — Exotic Annuity (Preview).
     #[serde(rename = "ANX")]
     Anx,
@@ -104,6 +107,7 @@ impl ContractType {
         ContractType::Com,
         ContractType::Bndcp,
         ContractType::Cdswp,
+        ContractType::Clnte,
         ContractType::Anx,
         ContractType::Lax,
         ContractType::Nax,
@@ -136,6 +140,7 @@ impl ContractType {
             ContractType::Com => "COM",
             ContractType::Bndcp => "BNDCP",
             ContractType::Cdswp => "CDSWP",
+            ContractType::Clnte => "CLNTE",
             ContractType::Anx => "ANX",
             ContractType::Lax => "LAX",
             ContractType::Nax => "NAX",
@@ -169,6 +174,7 @@ impl ContractType {
             ContractType::Com => "commodity",
             ContractType::Bndcp => "convertibleNote",
             ContractType::Cdswp => "creditDefaultSwap",
+            ContractType::Clnte => "creditLinkedNote",
             ContractType::Anx => "exoticAnnuity",
             ContractType::Lax => "exoticLinearAmortizer",
             ContractType::Nax => "exoticNegativeAmortizer",
@@ -202,6 +208,7 @@ impl ContractType {
             ContractType::Com => "Commodity (Released)",
             ContractType::Bndcp => "Convertible Note (Preview)",
             ContractType::Cdswp => "Credit Default Swap (Implemented)",
+            ContractType::Clnte => "Credit Linked Note (Preview)",
             ContractType::Anx => "Exotic Annuity (Preview)",
             ContractType::Lax => "Exotic Linear Amortizer (Released)",
             ContractType::Nax => "Exotic Negative Amortizer (Preview)",
@@ -235,6 +242,7 @@ impl ContractType {
             ContractType::Com => "Basic",
             ContractType::Bndcp => "Combined",
             ContractType::Cdswp => "Combined",
+            ContractType::Clnte => "Combined",
             ContractType::Anx => "Basic",
             ContractType::Lax => "Basic",
             ContractType::Nax => "Basic",
@@ -276,6 +284,7 @@ impl FromStr for ContractType {
             "COM" => Ok(ContractType::Com),
             "BNDCP" => Ok(ContractType::Bndcp),
             "CDSWP" => Ok(ContractType::Cdswp),
+            "CLNTE" => Ok(ContractType::Clnte),
             "ANX" => Ok(ContractType::Anx),
             "LAX" => Ok(ContractType::Lax),
             "NAX" => Ok(ContractType::Nax),

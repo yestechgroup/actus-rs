@@ -2550,3 +2550,55 @@ section or testbed.
 side, unmarked legs with two warrants, the purchase window, invalid
 structures). Property `a_bond_with_warrant_is_its_bond_plus_scaled_warrants`.
 Seeds: `crates/actus-testgen/seeds/bndwr.json`.
+
+## SI-055: CLNTE, a preview reading of the credit-linked note
+
+**Status.** Preview, tier C (see SI-030).
+
+**Missing spec.** The dictionary v1.4 taxonomy lists `creditLinkedNote`
+(acronym `CLNTE`, family Combined, class Asymmetric): "A credit linked note
+is a security with an embedded CDSWP." No status, matrix, techspec section
+or testbed.
+
+**Readings considered.**
+1. *Shape.* (a) A flat note type with CDS terms. (b) A note and reference
+   entities in `contractStructure`, as BNDCP holds its bond and CDSWP its
+   reference entities. (b) is chosen: the note is any fixed-income
+   contract, and the credit trigger already exists for CEG, CEC and CDSWP.
+2. *Who sells protection.* The holder of a credit-linked note is the
+   protection seller: the note's coupon includes the premium, and a credit
+   event costs the holder part of the principal. The holder (`RPA`) is `+1`.
+3. *Loss.* (a) Settle the CDS separately, as CDSWP does (protection paid
+   out, premium accrued). (b) Cut the note and repay the unprotected share.
+   (b) is chosen: a funded CDS pays no separate protection; the investor
+   simply loses `CECV x Nt`. The accrued coupon is forfeited (the usual
+   term sheet; a reading that pays it would add `Ipac`, which `cut_events`
+   also offers).
+
+**Chosen.** `crates/actus-engine/src/clnte.rs`:
+- **Note.** The `UDL` entry (else the first entry that is not `COVE`): a
+  PAM, LAM, LAX, NAM, ANN, PBN, ANX or NAX evaluated by its own engine, its
+  stream times the parent role sign.
+- **Reference entities.** The `COVE` entries, at least one, matched by their
+  contract identifier (`CNT` embedded or `CID`).
+- **Trigger.** The earliest observed credit event on a reference entity with
+  the `creditEventTypeCovered` performance (default `DF`), after the note's
+  `IED` and before its maturity or termination
+  (`credit_enhancement::credit_event_trigger`, which now takes the lower
+  bound).
+- **Effect.** The note's events after the trigger are dropped. `XD` pays
+  nothing and carries the note state with the accrued interest; `STD`
+  after `settlementPeriod` pays `sgn · (1 − CECV) · Nt`
+  (`composition::cut_events`, shared with BNDCP). `CECV` defaults to 1 and
+  must lie in [0, 1].
+- **Past event.** A credit event at or before the status date drops the
+  note's later events and reports nothing, as a past BNDCP exercise.
+- **Window and order.** `PRD`/`TD` as SI-030; the dictionary rank of `XD`.
+
+**Evidence.** Hand-computed unit tests in `clnte.rs` (no event is the note;
+a default on 2027-03-01 with CECV 0.6 carries 1M x 6% x 60/360 = 10,000
+accrued and recovers 400,000 ten days later; the issuer mirror;
+non-qualifying events; the first event after issue; a past event; the
+purchase window; invalid structures; an unmarked note). Property
+`a_credit_linked_note_is_its_note_until_the_credit_event`. Seeds:
+`crates/actus-testgen/seeds/clnte.json`.

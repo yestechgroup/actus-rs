@@ -10,8 +10,9 @@ use std::collections::BTreeSet;
 
 /// The unreleased taxonomy entries the generator admits as preview types
 /// (SI-051 to SI-054).
-const PREVIEW: [&str; 5] = [
+const PREVIEW: [&str; 6] = [
     "convertibleNote",
+    "creditLinkedNote",
     "exoticAnnuity",
     "exoticNegativeAmortizer",
     "perpetualBonds",
@@ -44,10 +45,10 @@ fn contract_type_has_exactly_the_taxonomy_entries() {
     let expected = released_or_implemented_acronyms();
     assert_eq!(
         expected.len(),
-        26,
+        27,
         "dictionary v1.4 ships 21 usable types, plus 5 preview types"
     );
-    assert_eq!(ContractType::ALL.len(), 26);
+    assert_eq!(ContractType::ALL.len(), 27);
 
     let actual: BTreeSet<String> = ContractType::ALL
         .iter()

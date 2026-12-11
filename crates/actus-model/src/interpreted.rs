@@ -65,6 +65,42 @@ pub const BNDCP_APPLICABLE: &[&str] = &[
     "terminationDate",
 ];
 
+/// `CLNTE` (preview reading, SI-055): the attributes the engine requires.
+pub const CLNTE_REQUIRED: &[&str] = &[
+    "contractID",
+    "contractRole",
+    "contractStructure",
+    "contractType",
+    "statusDate",
+];
+
+/// `CLNTE` (preview reading, SI-055): the base-required attributes.
+pub const CLNTE_BASE_REQUIRED: &[&str] = &["contractRole", "contractStructure", "statusDate"];
+
+/// `CLNTE` (preview reading, SI-055): the attributes the engine reads, plus
+/// the administrative identifiers.
+pub const CLNTE_APPLICABLE: &[&str] = &[
+    "businessDayConvention",
+    "calendar",
+    "contractDealDate",
+    "contractID",
+    "contractRole",
+    "contractStructure",
+    "contractType",
+    "counterpartyID",
+    "coverageOfCreditEnhancement",
+    "creatorID",
+    "creditEventTypeCovered",
+    "currency",
+    "endOfMonthConvention",
+    "priceAtPurchaseDate",
+    "priceAtTerminationDate",
+    "purchaseDate",
+    "settlementPeriod",
+    "statusDate",
+    "terminationDate",
+];
+
 /// `PBN` (preview reading, SI-052): the attributes the engine requires: PAM's, without `maturityDate`.
 pub const PBN_REQUIRED: &[&str] = &[
     "contractDealDate",
@@ -541,8 +577,9 @@ pub fn is_interpreted(t: ContractType) -> bool {
 
 /// The types whose tables are preview readings rather than dictionary
 /// matrices.
-pub const PREVIEW_TYPES: [ContractType; 7] = [
+pub const PREVIEW_TYPES: [ContractType; 8] = [
     ContractType::Bndcp,
+    ContractType::Clnte,
     ContractType::Pbn,
     ContractType::Anx,
     ContractType::Nax,
@@ -560,6 +597,11 @@ pub fn tables(t: ContractType) -> Applicability {
             required: BNDCP_REQUIRED,
             base_required: BNDCP_BASE_REQUIRED,
             applicable: BNDCP_APPLICABLE,
+        },
+        ContractType::Clnte => Applicability {
+            required: CLNTE_REQUIRED,
+            base_required: CLNTE_BASE_REQUIRED,
+            applicable: CLNTE_APPLICABLE,
         },
         ContractType::Pbn => Applicability {
             required: PBN_REQUIRED,

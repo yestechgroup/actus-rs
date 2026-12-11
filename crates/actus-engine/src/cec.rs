@@ -84,7 +84,7 @@ impl ContractEngine for CecEngine {
             .credit_event_type_covered
             .unwrap_or(CreditEventType::Default);
 
-        let trigger = match credit_event_trigger(risk, &covered, covered_type, maturity) {
+        let trigger = match credit_event_trigger(risk, &covered, covered_type, None, maturity) {
             Some(trigger) => trigger,
             None => return Ok(vec![maturity_event(terms, maturity)]),
         };

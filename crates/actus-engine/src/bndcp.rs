@@ -32,21 +32,20 @@
 //! Spec readings (docs/spec-interpretations.md): SI-051.
 
 use chrono::NaiveDateTime;
-use rust_decimal::Decimal;
 
 use actus_model::enums::{ContractReferenceRole, OptionExerciseType, OptionType};
-use actus_model::{ContractReference, ContractTerms, ContractType, EventType};
+use actus_model::{ContractTerms, ContractType, EventType};
 
-use crate::bcs::evaluate_leg;
 use crate::common::contract_role_sign;
-use crate::composition::{apply_window, check_bond, signed};
-use crate::credit_enhancement::{projected_accrued, settlement_date, terminal_state};
+use crate::composition::{
+    apply_window, check_bond, cut_events, embedded, evaluate_child, leg, signed, structure,
+    LEG_TYPES,
+};
 use crate::daycount::normalize_timestamp;
 use crate::engine::ContractEngine;
 use crate::event::{sort_events_of, ContractEvent};
 use crate::num::ck;
 use crate::risk::RiskFactorProvider;
-use crate::state::{ContractState, ContractStatus};
 use crate::EngineError;
 
 /// Implementation of the BNDCP contract type (preview reading, SI-051).
@@ -66,12 +65,11 @@ impl ContractEngine for BndcpEngine {
         terms: &ContractTerms,
         risk: &dyn RiskFactorProvider,
     ) -> Result<Vec<ContractEvent>, EngineError> {
-        let reference = bond(terms)?;
-        let bond_terms = reference
-            .embedded_contract()
-            .ok_or(EngineError::InvalidTransition(
-                "bond reference without an embedded contract object".to_string(),
-            ))?;
+        let reference =
+            leg(structure(terms)?, ContractReferenceRole::Underlying, 0).ok_or_else(|| {
+                EngineError::InvalidTransition("contract structure needs a bond".to_string())
+            })?;
+        let bond_terms = embedded(reference, "bond")?;
         check_bond(bond_terms, "BNDCP")?;
         match terms.option_type {
             None => return Err(EngineError::MissingAttribute("optionType")),
@@ -93,7 +91,7 @@ impl ContractEngine for BndcpEngine {
         let sign = contract_role_sign(terms.contract_role);
         let status_date = terms.status_date.map(normalize_timestamp);
 
-        let mut bond_events = evaluate_leg(reference, risk)?;
+        let mut bond_events = evaluate_child(bond_terms, None, &LEG_TYPES, risk)?;
         let exercise = exercise_time(terms, risk);
         let mut events = Vec::new();
         if let Some(xd) = exercise {
@@ -106,13 +104,13 @@ impl ContractEngine for BndcpEngine {
             // and no longer reports the states the redemption is valued on.
             if status_date.is_none_or(|t0| xd > t0) {
                 check_window(xd, style, maturity, terms, bond_terms, &bond_events)?;
-                events.extend(exercise_events(
+                events.extend(cut_events(
                     xd,
-                    strike,
                     sign,
                     terms,
                     bond_terms,
                     &bond_events,
+                    |notional, accrued| (ck(strike) * notional + accrued).get(),
                 )?);
             }
         }
@@ -123,22 +121,6 @@ impl ContractEngine for BndcpEngine {
         sort_events_of(ContractType::Bndcp, &mut events);
         Ok(events)
     }
-}
-
-/// The bond reference: the `UDL` entry of `contractStructure`, else the
-/// first entry.
-fn bond(terms: &ContractTerms) -> Result<&ContractReference, EngineError> {
-    let structure = terms
-        .contract_structure
-        .as_deref()
-        .ok_or(EngineError::MissingAttribute("contractStructure"))?;
-    structure
-        .iter()
-        .find(|r| r.reference_role == Some(ContractReferenceRole::Underlying))
-        .or_else(|| structure.first())
-        .ok_or_else(|| {
-            EngineError::InvalidTransition("contract structure needs a bond".to_string())
-        })
 }
 
 /// The exercise time: the `exerciseDate` term, else the earliest observed
@@ -200,51 +182,12 @@ fn check_window(
     Ok(())
 }
 
-/// The `XD` carrying the bond state accrued to the exercise, and the `STD`
-/// redemption `sgn x (OPS1 x Nt + Ipac)` after the settlement period.
-fn exercise_events(
-    xd: NaiveDateTime,
-    strike: Decimal,
-    sign: Decimal,
-    terms: &ContractTerms,
-    bond_terms: &ContractTerms,
-    bond_events: &[ContractEvent],
-) -> Result<[ContractEvent; 2], EngineError> {
-    let before = bond_events
-        .last()
-        .map(|event| event.state.clone())
-        .unwrap_or_else(|| ContractState::initial(bond_terms));
-    let accrued = projected_accrued(&before, xd, bond_terms)?;
-    let redemption = (ck(strike) * before.notional_principal + accrued).get()?;
-    let std = settlement_date(terms, xd)?;
-    let currency = terms.currency.clone().or(bond_terms.currency.clone());
-    Ok([
-        ContractEvent {
-            event_type: EventType::Exercise,
-            time: xd,
-            payoff: Decimal::ZERO,
-            currency: currency.clone(),
-            state: ContractState {
-                notional_principal: (ck(sign) * before.notional_principal).get()?,
-                accrued_interest: (ck(sign) * accrued).get()?,
-                status_date: xd,
-                ..before
-            },
-        },
-        ContractEvent {
-            event_type: EventType::Settlement,
-            time: std,
-            payoff: (ck(sign) * redemption).get()?,
-            currency,
-            state: terminal_state(Decimal::ZERO, std, ContractStatus::Terminated),
-        },
-    ])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::risk::{ObservedEvent, StateProvider};
+    use crate::state::ContractStatus;
+    use rust_decimal::Decimal;
     use rust_decimal_macros::dec;
     use serde_json::json;
 

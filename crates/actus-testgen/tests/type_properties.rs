@@ -29,6 +29,9 @@
 //!   what ANN pays.
 //! - **Perpetual bond (PBN):** no principal is repaid before termination;
 //!   the notional holds from `IED` until `TD`.
+//! - **Credit-linked note (CLNTE):** without a credit event it is its note;
+//!   after a default it is the note up to the event, then `XD` and one `STD`
+//!   paying `(1 - CECV) · Nt`.
 
 use std::collections::BTreeMap;
 
@@ -658,5 +661,94 @@ proptest! {
             }
         }
         prop_assert_eq!(events.iter().any(|e| e["eventType"] == "TD"), terminated);
+    }
+}
+
+/// A CLNTE on a 1M two-year quarterly 5% A365 note, reference entity `ref01`.
+fn clnte_terms(role: &str, coverage: Decimal) -> Value {
+    json!({
+        "contractType": "CLNTE",
+        "contractID": "cln",
+        "contractRole": role,
+        "statusDate": "2025-01-01T00:00:00",
+        "currency": "USD",
+        "coverageOfCreditEnhancement": coverage.to_string(),
+        "contractStructure": [
+            {
+                "object": {
+                    "contractType": "PAM",
+                    "contractID": "note",
+                    "contractRole": "RPA",
+                    "statusDate": "2025-01-01T00:00:00",
+                    "contractDealDate": "2025-01-01T00:00:00",
+                    "currency": "USD",
+                    "notionalPrincipal": "1000000",
+                    "initialExchangeDate": "2025-01-02T00:00:00",
+                    "maturityDate": "2027-01-02T00:00:00",
+                    "nominalInterestRate": "0.05",
+                    "cycleAnchorDateOfInterestPayment": "2025-04-02T00:00:00",
+                    "cycleOfInterestPayment": "P3ML0",
+                    "dayCountConvention": "A365"
+                },
+                "referenceType": "CNT",
+                "referenceRole": "UDL"
+            },
+            {
+                "object": {"contractIdentifier": "ref01"},
+                "referenceType": "CID",
+                "referenceRole": "COVE"
+            }
+        ]
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 128, ..ProptestConfig::default() })]
+
+    #[test]
+    fn a_credit_linked_note_is_its_note_until_the_credit_event(
+        month in 0i64..24,
+        day in 3i64..29,
+        coverage_bp in 0i64..=10000,
+        issuer in any::<bool>(),
+    ) {
+        let role = if issuer { "RPL" } else { "RPA" };
+        let sign = if issuer { -Decimal::ONE } else { Decimal::ONE };
+        let coverage = Decimal::new(coverage_bp, 4);
+        let terms = clnte_terms(role, coverage);
+        let at = format!("{}-{:02}-{:02}T00:00:00", 2025 + month / 12, month % 12 + 1, day);
+        let scenario = |credit: Value| {
+            json!({
+                "rates": {},
+                "fxRates": {},
+                "unitPrices": {},
+                "observedEvents": [],
+                "creditEvents": credit
+            })
+            .to_string()
+        };
+        let note = evaluate(&terms["contractStructure"][0]["object"].to_string(), &scenario(json!([])))
+            .expect("note evaluates");
+        let quiet = evaluate(&terms.to_string(), &scenario(json!([]))).expect("CLNTE evaluates");
+        prop_assert_eq!(triples(&quiet, Decimal::ONE), triples(&note, sign));
+
+        let events = evaluate(
+            &terms.to_string(),
+            &scenario(json!([{ "time": at, "contractId": "ref01", "performance": "DF" }])),
+        )
+        .expect("defaulted CLNTE evaluates");
+        let cut = events
+            .iter()
+            .position(|e| e["eventType"] == "XD")
+            .expect("one XD");
+        prop_assert_eq!(cut + 2, events.len(), "XD, STD end the stream");
+        let kept: Vec<Value> = note
+            .iter()
+            .filter(|e| sortable_date(e["eventDate"].as_str().unwrap_or_default()) <= sortable_date(&at))
+            .cloned()
+            .collect();
+        prop_assert_eq!(triples(&events[..cut], Decimal::ONE), triples(&kept, sign));
+        let recovery = (Decimal::ONE - coverage) * Decimal::from(1_000_000);
+        prop_assert_eq!(decimal(&events[cut + 1]["payoff"]), sign * recovery);
     }
 }

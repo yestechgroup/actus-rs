@@ -28,9 +28,10 @@
 use actus_model::enums::ContractReferenceRole;
 use actus_model::{ContractReference, ContractTerms, ContractType};
 
-use crate::bcs::evaluate_leg;
 use crate::common::contract_role_sign;
-use crate::composition::{apply_window, check_bond, signed};
+use crate::composition::{
+    apply_window, check_bond, embedded, evaluate_child, leg, signed, structure, LEG_TYPES,
+};
 use crate::engine::ContractEngine;
 use crate::event::{sort_events_of, ContractEvent};
 use crate::num::ck;
@@ -64,17 +65,17 @@ impl ContractEngine for BndwrEngine {
         }
         let sign = contract_role_sign(terms.contract_role);
         let mut events = Vec::new();
-        for event in evaluate_leg(bond, risk)? {
+        let bond_terms = embedded(bond, "bond")?;
+        for event in evaluate_child(bond_terms, None, &LEG_TYPES, risk)? {
             events.push(signed(event, sign)?);
         }
         for warrant in warrants {
             // OPTNS pays per unit (SI-008): the warrant leg scales by the
             // number of warrants attached, its `quantity` (default 1).
-            let count = embedded(warrant, "warrant")?
-                .quantity
-                .unwrap_or(rust_decimal::Decimal::ONE);
+            let warrant = embedded(warrant, "warrant")?;
+            let count = warrant.quantity.unwrap_or(rust_decimal::Decimal::ONE);
             let scale = (ck(sign) * count).get()?;
-            for event in evaluate_leg(warrant, risk)? {
+            for event in evaluate_child(warrant, None, &LEG_TYPES, risk)? {
                 events.push(signed(event, scale)?);
             }
         }
@@ -89,17 +90,10 @@ impl ContractEngine for BndwrEngine {
 fn legs(
     terms: &ContractTerms,
 ) -> Result<(&ContractReference, Vec<&ContractReference>), EngineError> {
-    let structure = terms
-        .contract_structure
-        .as_deref()
-        .ok_or(EngineError::MissingAttribute("contractStructure"))?;
-    let bond = structure
-        .iter()
-        .find(|r| r.reference_role == Some(ContractReferenceRole::FirstLeg))
-        .or_else(|| structure.first())
-        .ok_or_else(|| {
-            EngineError::InvalidTransition("contract structure needs a bond".to_string())
-        })?;
+    let structure = structure(terms)?;
+    let bond = leg(structure, ContractReferenceRole::FirstLeg, 0).ok_or_else(|| {
+        EngineError::InvalidTransition("contract structure needs a bond".to_string())
+    })?;
     let marked: Vec<&ContractReference> = structure
         .iter()
         .filter(|r| r.reference_role == Some(ContractReferenceRole::SecondLeg))
@@ -118,19 +112,6 @@ fn legs(
         ));
     }
     Ok((bond, warrants))
-}
-
-/// The embedded contract of a leg reference; `what` names the leg in the
-/// error.
-fn embedded<'a>(
-    reference: &'a ContractReference,
-    what: &str,
-) -> Result<&'a ContractTerms, EngineError> {
-    reference.embedded_contract().ok_or_else(|| {
-        EngineError::InvalidTransition(format!(
-            "{what} reference without an embedded contract object"
-        ))
-    })
 }
 
 #[cfg(test)]

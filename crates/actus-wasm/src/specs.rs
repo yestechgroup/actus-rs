@@ -710,6 +710,17 @@ fn authored_order(acronym: ContractType) -> Vec<&'static str> {
             ]);
             order
         }
+        Clnte => [
+            "contractRole",
+            "coverageOfCreditEnhancement",
+            "creditEventTypeCovered",
+            "covered.notionalPrincipal",
+            "covered.nominalInterestRate",
+            "currency",
+            "contractDealDate",
+            "statusDate",
+        ]
+        .to_vec(),
         Bndwr => [
             "contractRole",
             "covered.notionalPrincipal",
@@ -743,6 +754,7 @@ fn is_composed(contract_type: ContractType) -> bool {
             | ContractType::Mar
             | ContractType::Bndcp
             | ContractType::Bndwr
+            | ContractType::Clnte
     )
 }
 
@@ -811,6 +823,8 @@ fn type_overrides(contract_type: ContractType) -> &'static [(&'static str, &'sta
             ("terminationDate", ""),
             ("priceAtTerminationDate", ""),
         ],
+        // The holder loses 60% of the notional at a credit event.
+        Clnte => &[("coverageOfCreditEnhancement", "0.6")],
         // A payment below the 1,000,000 x 5% interest: the notional grows.
         Nax => &[("arrayNextPrincipalRedemptionPayment", "40000")],
         // 1,000 warrants on EQ-ABC expiring after one year; without a price
@@ -850,6 +864,11 @@ fn type_labels(contract_type: ContractType) -> &'static [(&'static str, &'static
             ("exerciseDate", "Exercised On (XD)"),
             ("covered.notionalPrincipal", "Bond Notional"),
             ("covered.nominalInterestRate", "Bond Coupon Rate"),
+        ],
+        Clnte => &[
+            ("coverageOfCreditEnhancement", "Protected Share (CECV)"),
+            ("covered.notionalPrincipal", "Note Notional"),
+            ("covered.nominalInterestRate", "Note Coupon Rate"),
         ],
         Bndwr => &[
             ("covered.notionalPrincipal", "Bond Notional"),
@@ -980,7 +999,8 @@ fn virtual_leg_label(key: &str) -> Option<String> {
 /// (`leg1.*`/`leg2.*` for `SWAPS` and `BCS`, `covered.*`/`collateral.*` for
 /// `CEC`, `underlying.*` for `CAPFL`, `OPTNS` and `FUTUR`, `covered.*` for
 /// `CEG`, `CDSWP`, `MAR` and `BNDCP`, `covered.*`/`warrant.*`/`underlying.*` for
-/// `BNDWR`) are expanded into the `contractStructure` references.
+/// `BNDWR`, `covered.*` for `CLNTE`) are expanded into the
+/// `contractStructure` references.
 ///
 /// # Errors
 /// The contract type acronym is unknown.
@@ -1026,6 +1046,7 @@ pub fn terms_json(
         ContractType::Mar => apply_mar_structure(&mut terms, values),
         ContractType::Bndcp => apply_bndcp_structure(&mut terms, values),
         ContractType::Bndwr => apply_bndwr_structure(&mut terms, values),
+        ContractType::Clnte => apply_clnte_structure(&mut terms, values),
         _ => {}
     }
     serde_json::Value::Object(terms)
@@ -1448,6 +1469,33 @@ fn apply_bndwr_structure(
     );
 }
 
+/// `CLNTE`: the note (`UDL`), the five-year monthly coupon PAM of the
+/// BNDCP form, and the reference entity `ref01` (`COVE`, by identifier) whose
+/// observed credit events trigger the loss.
+fn apply_clnte_structure(
+    terms: &mut serde_json::Map<String, serde_json::Value>,
+    values: &BTreeMap<String, String>,
+) {
+    apply_bndcp_structure(terms, values);
+    if let Some(serde_json::Value::Array(structure)) = terms.get_mut("contractStructure") {
+        if let Some(note) = structure
+            .first_mut()
+            .and_then(|r| r.get_mut("object"))
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            note.insert(
+                "contractID".to_string(),
+                serde_json::Value::String("note01".to_string()),
+            );
+        }
+        structure.push(serde_json::json!({
+            "object": {"contractIdentifier": "ref01"},
+            "referenceType": "CID",
+            "referenceRole": "COVE",
+        }));
+    }
+}
+
 /// `MAR`: one covered position valued by its market object (a `COM`
 /// holding of the `covered.marketObjectCode` series, `PORT` when unset).
 fn apply_mar_structure(
@@ -1579,7 +1627,7 @@ mod tests {
             );
             checked += 1;
         }
-        assert_eq!(checked, 26, "every engine type is covered");
+        assert_eq!(checked, 27, "every engine type is covered");
     }
 
     /// Evaluates default form terms into `(eventType, payoff)` pairs.
@@ -1667,6 +1715,42 @@ mod tests {
         let events = evaluated(&terms);
         assert!(events.iter().any(|e| e.0 == "STD"));
         assert_eq!(events.last().expect("events").0, "MD");
+    }
+
+    /// The default CLNTE form holds the note (`UDL`) on the reference entity
+    /// `ref01` (`COVE`): without a credit event it pays the note's stream;
+    /// a default on 2028-03-15 cuts it and recovers 40% of the notional.
+    #[test]
+    fn clnte_terms_build_note_and_reference_entity() {
+        let terms = terms_for("CLNTE");
+        let structure = terms["contractStructure"].as_array().expect("parts");
+        assert_eq!(structure.len(), 2);
+        assert_eq!(structure[0]["referenceRole"], "UDL");
+        assert_eq!(structure[0]["object"]["contractID"], "note01");
+        assert_eq!(structure[1]["referenceRole"], "COVE");
+        assert_eq!(structure[1]["object"]["contractIdentifier"], "ref01");
+        let events = evaluated(&terms);
+        assert_eq!(events.last().expect("events").0, "MD");
+
+        let raw = serde_json::to_string(&terms).unwrap();
+        let scenario = serde_json::json!({
+            "rates": {},
+            "fxRates": {},
+            "unitPrices": {},
+            "observedEvents": [],
+            "creditEvents": [{
+                "time": "2028-03-15T00:00:00",
+                "contractId": "ref01",
+                "performance": "DF"
+            }]
+        })
+        .to_string();
+        let result = dto::evaluate_json_with_risk(&raw, &scenario).expect("evaluates");
+        let value: serde_json::Value = serde_json::from_str(&result).unwrap();
+        let events = value["events"].as_array().expect("events");
+        let last = &events[events.len() - 1];
+        assert_eq!(last["eventType"], "STD");
+        assert_eq!(last["payoff"], "400000.0");
     }
 
     /// The default BNDCP form is a par call of a five-year monthly coupon

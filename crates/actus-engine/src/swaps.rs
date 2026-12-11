@@ -31,15 +31,13 @@ use actus_model::{
     DeliverySettlement, EventType,
 };
 
-use crate::ann::AnnEngine;
-use crate::clm::ClmEngine;
+use crate::composition::{
+    embedded, evaluate_child, leg, structure, swap_leg_role, FIXED_INCOME_CHILDREN,
+};
 use crate::daycount::normalize_timestamp;
-use crate::engine::{ContractEngine, EngineRegistry};
+use crate::engine::ContractEngine;
 use crate::event::{sequence_rank, sort_events, ContractEvent};
-use crate::lam::LamEngine;
-use crate::nam::NamEngine;
 use crate::num::ck;
-use crate::pam::PamEngine;
 use crate::risk::RiskFactorProvider;
 use crate::state::ContractState;
 use crate::EngineError;
@@ -62,8 +60,12 @@ impl ContractEngine for SwapsEngine {
     ) -> Result<Vec<ContractEvent>, EngineError> {
         let (first, second) = child_legs(terms)?;
         let parent_sign = parent_role_sign(terms.contract_role)?;
-        let mut stream = evaluate_leg(first, leg_role(parent_sign, true), risk)?;
-        stream.extend(evaluate_leg(second, leg_role(parent_sign, false), risk)?);
+        let mut stream = evaluate_leg(first, swap_leg_role(parent_sign, true), risk)?;
+        stream.extend(evaluate_leg(
+            second,
+            swap_leg_role(parent_sign, false),
+            risk,
+        )?);
         apply_observation_window(terms, &mut stream, parent_sign)?;
         sort_events(&mut stream);
         if terms.delivery_settlement == Some(DeliverySettlement::S) {
@@ -73,42 +75,17 @@ impl ContractEngine for SwapsEngine {
     }
 }
 
-/// The engines a child leg may route through.
-///
-/// The SWAPS testbed legs are PAM and ANN; the remaining fixed-income and
-/// call-money engines are registered so any schedule-driven leg type
-/// evaluates through its own implementation.
-fn leg_registry() -> EngineRegistry {
-    let mut registry = EngineRegistry::new();
-    registry.register(Box::new(PamEngine));
-    registry.register(Box::new(LamEngine));
-    registry.register(Box::new(NamEngine));
-    registry.register(Box::new(AnnEngine));
-    registry.register(Box::new(ClmEngine));
-    registry
-}
-
-/// Resolves the first and second leg of the contract structure.
-///
-/// References carrying the dictionary leg roles (`FIL`/`SEL`) are matched by
-/// role; otherwise the array order decides (first entry = first leg). The
-/// official testbed fixtures carry both the roles and the canonical order.
+/// Resolves the first and second leg of the contract structure: by the
+/// dictionary leg roles (`FIL`/`SEL`), else by array order (first entry =
+/// first leg). The official testbed fixtures carry both.
 fn child_legs(
     terms: &ContractTerms,
 ) -> Result<(&ContractReference, &ContractReference), EngineError> {
-    let structure = terms
-        .contract_structure
-        .as_deref()
-        .ok_or(EngineError::MissingAttribute("contractStructure"))?;
-    let first = structure
-        .iter()
-        .find(|r| r.reference_role == Some(ContractReferenceRole::FirstLeg))
-        .or_else(|| structure.first());
-    let second = structure
-        .iter()
-        .find(|r| r.reference_role == Some(ContractReferenceRole::SecondLeg))
-        .or_else(|| structure.get(1));
-    match (first, second) {
+    let structure = structure(terms)?;
+    match (
+        leg(structure, ContractReferenceRole::FirstLeg, 0),
+        leg(structure, ContractReferenceRole::SecondLeg, 1),
+    ) {
         (Some(first), Some(second)) => Ok((first, second)),
         _ => Err(EngineError::InvalidTransition(
             "contract structure needs a first and a second leg reference".to_string(),
@@ -129,15 +106,8 @@ fn evaluate_leg(
     role: ContractRole,
     risk: &dyn RiskFactorProvider,
 ) -> Result<Vec<ContractEvent>, EngineError> {
-    let mut leg_terms =
-        reference
-            .embedded_contract()
-            .cloned()
-            .ok_or(EngineError::InvalidTransition(
-                "contract reference without an embedded contract object".to_string(),
-            ))?;
-    leg_terms.contract_role = Some(role);
-    leg_registry().evaluate(&leg_terms, risk)
+    let leg_terms = embedded(reference, "contract")?;
+    evaluate_child(leg_terms, Some(role), &FIXED_INCOME_CHILDREN, risk)
 }
 
 /// The role sign of the parent swap (dictionary Table 1): `RFL` receives the
@@ -150,17 +120,6 @@ fn parent_role_sign(role: Option<ContractRole>) -> Result<Decimal, EngineError> 
         Some(other) => Err(EngineError::InvalidTransition(format!(
             "unsupported SWAPS contract role {other}"
         ))),
-    }
-}
-
-/// The effective leg role for the parent role sign: `+1` evaluates the first
-/// leg as `RPA` and the second as `RPL`, `-1` flips the assignment.
-fn leg_role(parent_sign: Decimal, first: bool) -> ContractRole {
-    let receive = parent_sign.is_sign_positive() == first;
-    if receive {
-        ContractRole::Rpa
-    } else {
-        ContractRole::Rpl
     }
 }
 

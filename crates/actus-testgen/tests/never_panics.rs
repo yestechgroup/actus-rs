@@ -6,7 +6,7 @@
 //! Explorer, and they finish in bounded time.
 //!
 //! The inputs are the structure-aware cases of [`actus_testgen::generate`]
-//! (extreme but well-formed terms for all 26 engine types) plus raw strings.
+//! (extreme but well-formed terms for all 27 engine types) plus raw strings.
 //! The seed is fixed, so plain CI is deterministic; the nightly fuzz job
 //! explores beyond it.
 
@@ -63,7 +63,7 @@ proptest! {
     }
 }
 
-/// Deterministic sweep: every seed (all 26 engine types), with each of its
+/// Deterministic sweep: every seed (all 27 engine types), with each of its
 /// decimal attributes in turn at the edges of the `Decimal` range. Before
 /// checked arithmetic this panicked (overflow, division by zero) in most
 /// engines.

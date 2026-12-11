@@ -485,6 +485,15 @@ pub const CDSWP_BASE_REQUIRED: &[&str] = &[];
 /// `CDSWP` applicability: applicable of contract type `CDSWP`.
 pub const CDSWP_APPLICABLE: &[&str] = &[];
 
+/// `CLNTE` applicability: required of contract type `CLNTE`.
+pub const CLNTE_REQUIRED: &[&str] = &[];
+
+/// `CLNTE` applicability: base required of contract type `CLNTE`.
+pub const CLNTE_BASE_REQUIRED: &[&str] = &[];
+
+/// `CLNTE` applicability: applicable of contract type `CLNTE`.
+pub const CLNTE_APPLICABLE: &[&str] = &[];
+
 /// `ANX` applicability: required of contract type `ANX`.
 pub const ANX_REQUIRED: &[&str] = &[];
 
@@ -1597,6 +1606,11 @@ pub fn tables(t: ContractType) -> Applicability {
             required: CDSWP_REQUIRED,
             base_required: CDSWP_BASE_REQUIRED,
             applicable: CDSWP_APPLICABLE,
+        },
+        ContractType::Clnte => Applicability {
+            required: CLNTE_REQUIRED,
+            base_required: CLNTE_BASE_REQUIRED,
+            applicable: CLNTE_APPLICABLE,
         },
         ContractType::Anx => Applicability {
             required: ANX_REQUIRED,

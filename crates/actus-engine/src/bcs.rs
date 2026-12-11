@@ -33,9 +33,10 @@ use actus_model::{
 };
 
 use crate::common::{anchored_series, contract_role_sign};
+use crate::composition::{embedded, evaluate_child, leg, structure, LEG_TYPES};
 use crate::credit_enhancement::{event_state, terminal_state};
 use crate::daycount::normalize_timestamp;
-use crate::engine::{ContractEngine, EngineRegistry};
+use crate::engine::ContractEngine;
 use crate::event::{sort_events_of, ContractEvent};
 use crate::num::ck;
 use crate::risk::RiskFactorProvider;
@@ -127,7 +128,8 @@ impl ContractEngine for BcsEngine {
                         .to_string(),
                 )
             })?;
-            for mut event in evaluate_leg(reference, risk)? {
+            let leg_terms = embedded(reference, "leg")?;
+            for mut event in evaluate_child(leg_terms, None, &LEG_TYPES, risk)? {
                 if active(event.time) != leg {
                     continue;
                 }
@@ -182,21 +184,12 @@ impl ContractEngine for BcsEngine {
 fn legs(
     terms: &ContractTerms,
 ) -> Result<(&ContractReference, Option<&ContractReference>), EngineError> {
-    let structure = terms
-        .contract_structure
-        .as_deref()
-        .ok_or(EngineError::MissingAttribute("contractStructure"))?;
-    let first = structure
-        .iter()
-        .find(|r| r.reference_role == Some(ContractReferenceRole::FirstLeg))
-        .or_else(|| structure.first())
-        .ok_or_else(|| {
-            EngineError::InvalidTransition("contract structure needs a first leg".to_string())
-        })?;
-    let second = structure
-        .iter()
-        .find(|r| r.reference_role == Some(ContractReferenceRole::SecondLeg))
-        .or_else(|| structure.get(1).filter(|r| !std::ptr::eq(*r, first)));
+    let structure = structure(terms)?;
+    let first = leg(structure, ContractReferenceRole::FirstLeg, 0).ok_or_else(|| {
+        EngineError::InvalidTransition("contract structure needs a first leg".to_string())
+    })?;
+    let second =
+        leg(structure, ContractReferenceRole::SecondLeg, 1).filter(|r| !std::ptr::eq(*r, first));
     Ok((first, second))
 }
 
@@ -233,42 +226,6 @@ fn monitoring_times(terms: &ContractTerms) -> Result<Vec<NaiveDateTime>, EngineE
     times.sort();
     times.dedup();
     Ok(times)
-}
-
-/// The engines a leg may route through: every non-composed type.
-fn leg_registry() -> EngineRegistry {
-    let mut registry = EngineRegistry::new();
-    registry.register(Box::new(crate::pam::PamEngine));
-    registry.register(Box::new(crate::pbn::PbnEngine));
-    registry.register(Box::new(crate::anx::AnxEngine));
-    registry.register(Box::new(crate::nax::NaxEngine));
-    registry.register(Box::new(crate::lam::LamEngine));
-    registry.register(Box::new(crate::lax::LaxEngine));
-    registry.register(Box::new(crate::nam::NamEngine));
-    registry.register(Box::new(crate::ann::AnnEngine));
-    registry.register(Box::new(crate::clm::ClmEngine));
-    registry.register(Box::new(crate::ump::UmpEngine));
-    registry.register(Box::new(crate::csh::CshEngine));
-    registry.register(Box::new(crate::stk::StkEngine));
-    registry.register(Box::new(crate::com::ComEngine));
-    registry.register(Box::new(crate::fxout::FxoutEngine));
-    registry.register(Box::new(crate::swppv::SwppvEngine));
-    registry.register(Box::new(crate::optns::OptnsEngine));
-    registry.register(Box::new(crate::futur::FuturEngine));
-    registry
-}
-
-/// Evaluates one leg under its own terms (also the BNDCP bond).
-pub(crate) fn evaluate_leg(
-    reference: &ContractReference,
-    risk: &dyn RiskFactorProvider,
-) -> Result<Vec<ContractEvent>, EngineError> {
-    let leg = reference
-        .embedded_contract()
-        .ok_or(EngineError::InvalidTransition(
-            "leg reference without an embedded contract object".to_string(),
-        ))?;
-    leg_registry().evaluate(leg, risk)
 }
 
 /// A zero-payoff parent event with a zeroed state at `time`.
