@@ -51,19 +51,6 @@ issues (it needs `gh` with write access).
 | No formal methods | There are no proofs yet. Schedule and day count code is small, total and bounded, which makes it a natural target for Kani (v0.5). |
 | Web UI | The Explorer shows every type as a fixed-income timeline, has no shareable URLs or hosted demo, and depends on the pre-1.0 `microsoft-webui` (v0.8). |
 
-------|---------|
-| Verification breadth | The 18 non-preview engines now run against official testbeds: 275/277 contracts pass, and the two failures are documented testbed quirks (vendor README 10 and 11). Only the 4 fixed-income types have the oracle; the other 14 have no independent implementation to compare against. |
-| Known defects | Issues #2–#8 are spec-behaviour gaps in the loan family: PP/PY events, contract performance, scaling re-fixing, post-t0 status date crash, LAM over-redemption. PP/PY (SI-012, SI-013) and contract performance (SI-015, #4) are now addressed. |
-| Corpus exclusions | Closed in v0.3: scaling (`SC`), fees (`FP`/`Feac`), prepayment/penalty (`PP`/`PY`), purchase/termination, progressed contracts (`IED < SD`), the `Aa`/`30E360ISDA`/`28E336` day counts and the `NTIED`/`NTL` interest calculation bases each have a pinned 384-case differential slice (`tests/differential_features.rs`). Zero-coupon terms and `fixingDays` remain outside the corpus (`corpus.rs` docs). |
-| Preview types | BCS, CDSWP and MAR now have preview (tier C) engines. The techspec has no section for any of them, no testbed exists, and the dictionary gives terms for BCS only; CDSWP and MAR read existing terms (SI-030 to SI-033). Their behaviour is a documented reading, verified by hand-computed unit tests only. |
-| No formal methods | There are no proofs yet. Schedule and day count code is small, total and bounded, which makes it a natural target for Kani. |
-| Panics in library code | There are 24 `unwrap`/`expect`/`panic!` sites outside test modules in engine, model and wasm, 11 of them in `schedule.rs` and 3 in `daycount.rs`. They look like invariants, but none are documented or proven, and untrusted JSON reaches them through WASM. These are good first targets for Kani. |
-| Public API footgun | `actus_engine::evaluate()` uses an **empty** registry and always returns `UnsupportedContractType`. Its doc comment still says "in this wave". The real registry is copy-pasted in `actus-conformance` and `actus-wasm`. |
-| Coverage holes | `lax.rs` 72 %, `serde_helpers.rs` 47 %, `cycle.rs` 79 %, `actus-wasm/lib.rs` 33 %, `actus-web/lib.rs` 35 %. Neither the generator nor the web UI has tests (no e2e, no TS tests). CI does not measure coverage. |
-| Repo hygiene | There is no `LICENSE` file at the root even though the README says Apache-2.0. There is no CHANGELOG, CONTRIBUTING, SECURITY, MSRV or `cargo-deny`, nothing is published to crates.io, and there are no `#![deny(missing_docs)]` / `#![forbid(unsafe_code)]` crate attributes. |
-| Doc drift | `crates/actus-web/README.md` says 8 engine-backed types, but 18 are wired. The root README "dormant / no new features" doctrine contradicts a v1.0 push and needs rewriting. |
-| Web UI | It works and is hydrated SSR, but it shows every contract type as a fixed-income timeline. There are no per-family visualizations (swap legs, option payoff, state over time), no shareable URLs, no hosted demo and no browser tests. It depends on `microsoft-webui 0.0.29`, a pre-1.0 framework, which is a long-term risk for a flagship demo. |
-
 ---
 
 ## Milestones
