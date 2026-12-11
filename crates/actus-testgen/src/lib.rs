@@ -7,10 +7,10 @@
 //! a pure function of the bytes, so a failing input replays exactly.
 //!
 //! **Seeds.** Every official testbed case of `vendor/actus/tests/*.json`,
-//! the ACTUS Explorer default terms of each of the 18 engine types
+//! the ACTUS Explorer default terms of each of the 21 engine types
 //! ([`actus_wasm::specs::default_terms_json`]), and the hand-written seeds in
 //! `seeds/*.json`. The hand-written seeds come from each engine's unit tests
-//! and come with a scenario. They give the ten types without a testbed
+//! and come with a scenario. They give the thirteen types without a testbed
 //! (whose Explorer defaults mostly fail to evaluate) realistic starting
 //! shapes, and every one of them evaluates to a non-empty event stream (see
 //! the `hand_written_seeds_evaluate` test).
@@ -162,7 +162,7 @@ fn dictionary() -> &'static BTreeMap<String, AttributeDef> {
 }
 
 /// The contract types with an engine, in a fixed order.
-pub const ENGINE_TYPES: [ContractType; 18] = [
+pub const ENGINE_TYPES: [ContractType; 21] = [
     ContractType::Pam,
     ContractType::Lam,
     ContractType::Lax,
@@ -181,6 +181,9 @@ pub const ENGINE_TYPES: [ContractType; 18] = [
     ContractType::Futur,
     ContractType::Ceg,
     ContractType::Cec,
+    ContractType::Bcs,
+    ContractType::Cdswp,
+    ContractType::Mar,
 ];
 
 const TESTBEDS: [(&str, &str); 8] = [
@@ -218,14 +221,17 @@ const TESTBEDS: [(&str, &str); 8] = [
     ),
 ];
 
-const HAND_WRITTEN: [&str; 11] = [
+const HAND_WRITTEN: [&str; 14] = [
+    include_str!("../seeds/bcs.json"),
     include_str!("../seeds/capfl.json"),
+    include_str!("../seeds/cdswp.json"),
     include_str!("../seeds/cec.json"),
     include_str!("../seeds/ceg.json"),
     include_str!("../seeds/com.json"),
     include_str!("../seeds/futur.json"),
     include_str!("../seeds/fxout.json"),
     include_str!("../seeds/lax.json"),
+    include_str!("../seeds/mar.json"),
     include_str!("../seeds/optns.json"),
     include_str!("../seeds/stk.json"),
     include_str!("../seeds/swppv.json"),

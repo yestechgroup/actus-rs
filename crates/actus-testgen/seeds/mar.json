@@ -1,0 +1,184 @@
+[
+ {
+  "name": "variation-margin-secured",
+  "terms": {
+   "contractType": "MAR",
+   "contractID": "mar01",
+   "contractRole": "RPA",
+   "currency": "USD",
+   "statusDate": "2026-01-01T00:00:00",
+   "maturityDate": "2026-06-30T00:00:00",
+   "notionalPrincipal": "50000",
+   "initialExchangeDate": "2026-01-02T00:00:00",
+   "marketValueObserved": "1000000",
+   "boundaryValue": "10000",
+   "boundaryMonitoringAnchorDate": "2026-01-31T00:00:00",
+   "boundaryMonitoringCycle": "P1ML1",
+   "boundaryMonitoringEndDate": "2026-06-30T00:00:00",
+   "endOfMonthConvention": "EOM",
+   "contractStructure": [
+    {
+     "object": {
+      "contractType": "STK",
+      "contractID": "port01",
+      "contractRole": "RPA",
+      "marketObjectCode": "PORT"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "COVE"
+    }
+   ]
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {
+    "PORT": {
+     "2026-01-31T00:00:00": "1004000",
+     "2026-02-28T00:00:00": "1025000",
+     "2026-03-31T00:00:00": "1020000",
+     "2026-04-30T00:00:00": "1008000",
+     "2026-06-30T00:00:00": "1030000"
+    }
+   },
+   "observedEvents": [],
+   "creditEvents": []
+  }
+ },
+ {
+  "name": "variation-margin-poster",
+  "terms": {
+   "contractType": "MAR",
+   "contractID": "mar01",
+   "contractRole": "RPL",
+   "currency": "USD",
+   "statusDate": "2026-01-01T00:00:00",
+   "maturityDate": "2026-06-30T00:00:00",
+   "notionalPrincipal": "50000",
+   "initialExchangeDate": "2026-01-02T00:00:00",
+   "marketValueObserved": "1000000",
+   "boundaryValue": "10000",
+   "boundaryMonitoringAnchorDate": "2026-01-31T00:00:00",
+   "boundaryMonitoringCycle": "P1ML1",
+   "boundaryMonitoringEndDate": "2026-06-30T00:00:00",
+   "endOfMonthConvention": "EOM",
+   "contractStructure": [
+    {
+     "object": {
+      "contractType": "STK",
+      "contractID": "port01",
+      "contractRole": "RPA",
+      "marketObjectCode": "PORT"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "COVE"
+    }
+   ]
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {
+    "PORT": {
+     "2026-01-31T00:00:00": "1004000",
+     "2026-02-28T00:00:00": "1025000",
+     "2026-03-31T00:00:00": "1020000",
+     "2026-04-30T00:00:00": "1008000",
+     "2026-06-30T00:00:00": "1030000"
+    }
+   },
+   "observedEvents": [],
+   "creditEvents": []
+  }
+ },
+ {
+  "name": "first-valuation-reference-half-coverage",
+  "terms": {
+   "contractType": "MAR",
+   "contractID": "mar01",
+   "contractRole": "RPA",
+   "currency": "USD",
+   "statusDate": "2026-01-01T00:00:00",
+   "maturityDate": "2026-06-30T00:00:00",
+   "notionalPrincipal": "50000",
+   "initialExchangeDate": "2026-01-02T00:00:00",
+   "boundaryValue": "0",
+   "boundaryMonitoringAnchorDate": "2026-01-31T00:00:00",
+   "boundaryMonitoringCycle": "P1ML1",
+   "boundaryMonitoringEndDate": "2026-06-30T00:00:00",
+   "endOfMonthConvention": "EOM",
+   "contractStructure": [
+    {
+     "object": {
+      "contractType": "STK",
+      "contractID": "port01",
+      "contractRole": "RPA",
+      "marketObjectCode": "PORT"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "COVE"
+    }
+   ],
+   "coverageOfCreditEnhancement": "0.5"
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {
+    "PORT": {
+     "2026-01-31T00:00:00": "1004000",
+     "2026-02-28T00:00:00": "1025000",
+     "2026-03-31T00:00:00": "1020000",
+     "2026-04-30T00:00:00": "1008000",
+     "2026-06-30T00:00:00": "1030000"
+    }
+   },
+   "observedEvents": [],
+   "creditEvents": []
+  }
+ },
+ {
+  "name": "two-covered-values-covered-maturity",
+  "terms": {
+   "contractType": "MAR",
+   "contractRole": "COL",
+   "statusDate": "2026-01-01T00:00:00",
+   "boundaryMonitoringAnchorDate": "2026-03-01T00:00:00",
+   "boundaryMonitoringCycle": "P3ML1",
+   "contractStructure": [
+    {
+     "object": {
+      "marketObjectCode": "A"
+     },
+     "referenceType": "MOC",
+     "referenceRole": "COVE"
+    },
+    {
+     "object": {
+      "contractType": "PAM",
+      "contractID": "loan",
+      "marketObjectCode": "B",
+      "maturityDate": "2026-09-01T00:00:00"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "COVE"
+    }
+   ]
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {
+    "A": {
+     "2026-03-01T00:00:00": "100",
+     "2026-06-01T00:00:00": "150"
+    },
+    "B": {
+     "2026-03-01T00:00:00": "200"
+    }
+   },
+   "observedEvents": [],
+   "creditEvents": []
+  }
+ }
+]
