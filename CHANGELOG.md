@@ -131,6 +131,11 @@ Everything since the crates were imported from `onboarding-os`.
 
 ### Fixed
 
+- ACTUS Explorer default terms validate and evaluate for all 18 engine
+  types (#42). LAX, UMP, STK, COM, FXOUT, SWPPV, CAPFL, OPTNS, FUTUR and
+  CEG get authored forms; CAPFL, OPTNS, FUTUR and CEG build their
+  `contractStructure` (underlying or covered contract) from the form, and
+  LAX uses the dictionary's `array*` schedule attributes.
 - Terms the official testbeds use and the model rejected: the calendar
   spelling `NOCALENDAR`, one-element array attributes written as bare
   scalars, `arrayFixedVariable` arrays (#44), and `contractStructure`
