@@ -1267,4 +1267,86 @@ mod tests {
             Some((t("2026-04-30T00:00:00"), t("2026-04-30T00:00:00")))
         );
     }
+
+    // Mutation-testing gaps (cargo-mutants, #11).
+
+    #[test]
+    fn week_cycles_step_back_by_seven_days_per_week() {
+        let two_weeks = cycle(2, CyclePeriod::Week, 0);
+        assert_eq!(
+            cycle_back(
+                t("2026-01-15T00:00:00"),
+                &two_weeks,
+                EndOfMonthConvention::Sd
+            )
+            .unwrap(),
+            t("2026-01-01T00:00:00")
+        );
+    }
+
+    #[test]
+    fn schedule_roll_limit_is_exactly_max_schedule_rolls() {
+        let daily = cycle(1, CyclePeriod::Day, 1);
+        let anchor = t("1800-01-01T00:00:00");
+        let limit = i64::try_from(MAX_SCHEDULE_ROLLS).unwrap();
+        let at_limit = anchor + Duration::days(limit + 1);
+        let schedule = generate_schedule(
+            anchor,
+            &daily,
+            at_limit,
+            EndOfMonthConvention::Sd,
+            BusinessDayConvention::Nos,
+            Calendar::Nc,
+        )
+        .expect("exactly MAX_SCHEDULE_ROLLS interior elements are allowed");
+        assert_eq!(
+            schedule.len(),
+            usize::try_from(MAX_SCHEDULE_ROLLS).unwrap() + 2
+        );
+        assert!(generate_schedule(
+            anchor,
+            &daily,
+            at_limit + Duration::days(1),
+            EndOfMonthConvention::Sd,
+            BusinessDayConvention::Nos,
+            Calendar::Nc,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn long_stub_keeps_the_anchor_when_the_first_roll_overshoots() {
+        let yearly_long = cycle(1, CyclePeriod::Year, 0);
+        let schedule = generate_schedule(
+            t("2026-01-01T00:00:00"),
+            &yearly_long,
+            t("2026-06-01T00:00:00"),
+            EndOfMonthConvention::Sd,
+            BusinessDayConvention::Nos,
+            Calendar::Nc,
+        )
+        .unwrap();
+        assert_eq!(schedule, d(&["2026-01-01T00:00:00", "2026-06-01T00:00:00"]));
+    }
+
+    #[test]
+    fn array_series_never_shifts_its_final_element() {
+        // 2026-01-03 and 2026-01-10 are Saturdays.
+        let series = array_series(
+            &d(&["2026-01-03T00:00:00", "2026-01-10T00:00:00"]),
+            &[],
+            t("2026-01-10T00:00:00"),
+            EndOfMonthConvention::Sd,
+            BusinessDayConvention::Scf,
+            Calendar::Mf,
+        )
+        .unwrap();
+        assert_eq!(
+            series,
+            vec![
+                (t("2026-01-03T00:00:00"), t("2026-01-05T00:00:00")),
+                (t("2026-01-10T00:00:00"), t("2026-01-10T00:00:00")),
+            ]
+        );
+    }
 }

@@ -1,0 +1,36 @@
+# cargo-mutants configuration (milestone v0.4, #11).
+#
+# Run:  cargo mutants --workspace
+# CI:   .github/workflows/mutants.yml (weekly and on demand).
+#
+# Scope: the core every contract depends on (day counts, schedules, state)
+# and the fixed-income engines. Target: zero missed mutants.
+examine_globs = [
+    "crates/actus-engine/src/daycount.rs",
+    "crates/actus-engine/src/schedule.rs",
+    "crates/actus-engine/src/state.rs",
+    "crates/actus-engine/src/fixed_income.rs",
+    "crates/actus-engine/src/amortizer.rs",
+    "crates/actus-engine/src/pam.rs",
+    "crates/actus-engine/src/lam.rs",
+    "crates/actus-engine/src/nam.rs",
+    "crates/actus-engine/src/ann.rs",
+]
+
+# Equivalent mutants: they cannot change behaviour, so no test can kill
+# them. Each entry says why.
+exclude_re = [
+    # `segment_end = if year_end < end { year_end } else { end }`: with
+    # `<=` the equal case picks `year_end`, which equals `end`.
+    "daycount.rs:.*replace < with <= in actual_actual",
+    # The techspec EOM rule applies to month ends of months with 30 or fewer
+    # days. Rolls are computed from the anchor and clamped to shorter
+    # months, so an anchor on the 31st already lands on every month end:
+    # snapping it too gives the same dates.
+    "replace month_has_less_than_31_days -> bool with true",
+    "replace < with <= in month_has_less_than_31_days",
+]
+
+# The workspace tests (the conformance testbeds and the differential
+# oracle gates) are part of what must kill a mutant.
+test_workspace = true
