@@ -17,6 +17,7 @@ use serde::Serialize;
 /// status date. A `const` so an invalid date would fail to compile.
 const DEFAULT_START: chrono::NaiveDate = match chrono::NaiveDate::from_ymd_opt(2026, 1, 1) {
     Some(date) => date,
+    // INVARIANT: evaluated at compile time, so this arm cannot run.
     None => panic!("2026-01-01 is a valid date"),
 };
 

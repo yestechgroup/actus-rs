@@ -128,6 +128,11 @@ Everything since the crates were imported from `onboarding-os`.
 - `ContractTerms::array_fixed_variable` is an `Option<Vec<ArrayFixVar>>`,
   as the dictionary's `Enum[]` type requires (#44). RUSTSEC-2026-0543 (chrono
   unmaintained) is ignored with a reason in `deny.toml`; see #32.
+- Every remaining `unwrap`, `expect` and `panic!` outside tests in
+  `actus-engine`, `actus-model` and `actus-wasm` carries an
+  `// INVARIANT:` comment, and `tests/invariant_comments.rs` keeps it that
+  way. `actus_web::serve` returns an error instead of panicking when the
+  built assets are missing.
 
 ### Fixed
 
