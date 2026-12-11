@@ -924,6 +924,82 @@ ANN lowered the notional by the scaled redemption. Open points:
 
 ---
 
+## SI-017: A schedule element calculated at the maturity belongs to `MD`
+
+**Section.** LAM schedule `PR` row (techspec l. 1042–1045) and the `SC`
+and `IPCB` rows: `S(s, CL, T^MD)`, which ends with `T^MD`; Business Day
+Shift Convention (l. 474–497): under `SC*` conventions "calculation of the
+event happens after the shift".
+
+**Question.** The `PR`, `SC` and `IPCB` series end at the maturity, and
+the maturity element itself is calculated by `MD`, not as a separate
+redemption or fixing. Under `SCF`/`SCMF`, a cyclic roll that falls on a
+non-business day can shift onto the maturity date: its emission and its
+calculation time are then the maturity, though its unshifted date is not.
+Is it still a separate event?
+
+**Readings.**
+1. Identify the maturity element by its unshifted date: the shifted roll
+   stays a `PR` (or `SC`, `IPCB`) at the maturity, before `MD`.
+2. Identify it by its calculation time: a roll calculated at the maturity
+   is the maturity element, and `MD` calculates it.
+
+**Chosen.** Reading 2, which the engines implement
+(`fixed_income::fixing_schedule`). An element whose calculation time is the
+maturity is dropped, so `MD` redeems what the roll would have redeemed.
+Under `CS*` conventions the calculation stays on the unshifted date, so the
+roll stays a separate event even when its emission shifts onto the
+maturity. The `IP` series is not affected: it keeps its maturity element
+(nam14, ann01).
+
+**Evidence.** No testbed shifts a roll onto its maturity. The progressed
+slice of the differential corpus (#10) is the first to: in
+`corpus-progressed-0253-lam` the 2033-01-29 (Saturday) redemption shifts
+under `SCF` onto the 2033-01-31 maturity. The oracle implements reading 2
+independently, from the calculation times it already derives.
+
+---
+
+## SI-018: Progressed contracts start from the terms as at the status date
+
+**Section.** PAM states table (techspec l. 844–874): `Nt(t0) = sgn NT`
+and `Ipnr(t0) = IPNR` unless `IED > t0`; `Ipac(t0)` is `IPAC` when
+carried, else `Y(t⁻, t0) Nt(t0) Ipnr(t0)` with `t⁻` the last `IP` schedule
+time before `t0`. LAM states table (l. 1080–1116): `Ipcb(t0)` is
+`sgn NT` under `NT`, else `sgn IPCBA`; `Prnxt(t0) = PRNXT`.
+
+**Question.** A contract whose `IED` precedes its status date is already
+running at `t0`. The techspec gives the states at `t0` but not what
+happens to the schedule elements before it, and the corpus excluded such
+contracts until #10. Open points:
+- which events before `t0` apply;
+- which base the accrued interest at `t0` accrues on for the amortizers;
+- where the fixed reset `RRF` falls.
+
+**Chosen** (the engines' reading since #60, recorded here).
+- **States at `t0`.** `Nt = sgn NT`, `Ipnr = IPNR`, `Prnxt` from the terms
+  (role-signed for NAM and ANN, as at `IED`; the ANN annuity when `PRNXT`
+  is absent, from the attribute values at `t0`), `Ipcb` as at `IED`, the
+  scaling multipliers from `SCNT`/`SCIP`. `Ipac` is the carried `IPAC`,
+  role-signed (SI-004), else the accrual on `Ipcb` since the last `IP`
+  schedule calculation time before `t0`, else zero.
+- **History.** Every schedule element calculated before `t0` is skipped,
+  `IED` included: the terms already hold its effect. An element calculated
+  at or after `t0` applies, and it is reported when it is also emitted at or
+  after `t0`.
+- **`RRF`.** The fixed reset is the first rate reset calculated after `t0`
+  (the techspec `t^RRY = inf t > SD`); earlier resets are history.
+
+**Evidence.**
+- *Testbeds.* pam13, lam18, lam21 and ann23 start after their `IED` and
+  pass.
+- *Differential gate.* The progressed slice of the corpus (#10) moves the
+  status date into the contract life on 384 PAM, LAM, NAM and ANN cases,
+  half of them with a carried `IPAC`, and the oracle derives the states at
+  `t0` independently from the states tables.
+
+---
+
 ## SI-019: The `AA`, `30E360ISDA` and `28E336` day counts
 
 **Section.** Year Fraction Convention (techspec l. 520–531) defines only the
@@ -966,3 +1042,44 @@ method)", `28E336` "28 days per month and 336 days per year".
 - *Tests.* `daycount::tests::thirty_e_360_isda_counts_a_31st_start_as_day_30`
   pins the rule. `tests/differential_features.rs` gates all three
   conventions against the oracle.
+
+---
+
+## SI-020: The `NTIED` and `NTL` interest calculation bases
+
+**Section.** LAM states table `Ipcb` row (techspec l. 1113–1115); LAM
+functions table: `IED` (l. 1123–1133), `PR` (l. 1134–1144), `PP`
+(l. 1154–1164), `IPCI` (l. 1205–1216) and `IPCB` (l. 1219–1227) rows; LAM
+schedule `IPCB` row (l. 1063–1067); NAM and ANN repeat them. Dictionary
+`interestCalculationBase`: `NT` "notional outstanding", `NTIED` "notional
+value at initial exchange", `NTL` "lagged notional outstanding".
+
+**Question.** The techspec re-fixes `Ipcb` to the notional at `PR`, `PP`
+and `IPCI` only under `NT`, and keeps it at `sgn IPCBA` otherwise. Under
+that reading `NTIED` and `NTL` behave the same between `IPCB` fixings.
+Open points:
+- whether `NTIED` follows the redemptions;
+- what an absent `IPCBA` means;
+- what an `IPCB` fixing sets the base to.
+
+**Chosen** (the engines' fixture-pinned reading, recorded here).
+- **`NT`.** `Ipcb` is the notional: it is re-fixed at `IED`, `PR`, `PP` and
+  `IPCI`.
+- **`NTIED`.** `Ipcb` starts at `sgn IPCBA` (the notional when `IPCBA` is
+  absent) and is re-fixed to the notional at every `PR` and `PP`, but not at
+  `IPCI`.
+- **`NTL`.** `Ipcb` starts at `sgn IPCBA` (the notional when absent) and
+  changes only at the `IPCB` fixings, where it becomes the notional
+  (`Ipcb⁺ = Nt⁻`). The fixings form `S(IPCBANX, IPCBCL, MD)` without the
+  maturity element (SI-017).
+- **ANN.** The annuity amount function grows the accrued interest on the
+  notional, whichever base accrues the interest.
+- **PAM** has no base: it accrues on the notional.
+
+**Evidence.**
+- *Testbeds.* lam18 (`NTIED`) expects the base to follow the redemptions,
+  which the techspec `PR` row does not do. lam16, lam17 and nam15 (`NTL`)
+  pin the lagged fixings. All pass.
+- *Differential gate.* The interest calculation base slice of the corpus
+  (#10) compares 384 LAM, NAM and ANN cases, including the `IPCB` state,
+  against the oracle's independent reading of the rows above.
