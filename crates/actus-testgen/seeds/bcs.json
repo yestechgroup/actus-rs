@@ -1,0 +1,274 @@
+[
+ {
+  "name": "step-up-no-crossing",
+  "terms": {
+   "contractType": "BCS",
+   "contractID": "bcs01",
+   "contractRole": "BUY",
+   "currency": "USD",
+   "statusDate": "2025-12-31T00:00:00",
+   "contractDealDate": "2025-12-31T00:00:00",
+   "maturityDate": "2027-01-01T00:00:00",
+   "marketObjectCode": "IDX",
+   "boundaryValue": "120",
+   "boundaryDirection": "INCR",
+   "boundaryEffect": "INSEL",
+   "boundaryLegInitiallyActive": "FIL",
+   "boundaryMonitoringAnchorDate": "2026-01-01T00:00:00",
+   "boundaryMonitoringCycle": "P3ML0",
+   "boundaryMonitoringEndDate": "2026-10-01T00:00:00",
+   "contractStructure": [
+    {
+     "object": {
+      "contractType": "PAM",
+      "contractID": "leg1",
+      "contractRole": "RPA",
+      "statusDate": "2025-12-31T00:00:00",
+      "contractDealDate": "2025-12-31T00:00:00",
+      "currency": "USD",
+      "notionalPrincipal": "1000000",
+      "initialExchangeDate": "2026-01-01T00:00:00",
+      "maturityDate": "2027-01-01T00:00:00",
+      "nominalInterestRate": "0.02",
+      "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+      "cycleOfInterestPayment": "P6ML0",
+      "dayCountConvention": "30E360"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "FIL"
+    },
+    {
+     "object": {
+      "contractType": "PAM",
+      "contractID": "leg2",
+      "contractRole": "RPA",
+      "statusDate": "2025-12-31T00:00:00",
+      "contractDealDate": "2025-12-31T00:00:00",
+      "currency": "USD",
+      "notionalPrincipal": "1000000",
+      "initialExchangeDate": "2026-01-01T00:00:00",
+      "maturityDate": "2027-01-01T00:00:00",
+      "nominalInterestRate": "0.06",
+      "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+      "cycleOfInterestPayment": "P6ML0",
+      "dayCountConvention": "30E360"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "SEL"
+    }
+   ]
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {
+    "IDX": {
+     "2026-01-01T00:00:00": "100"
+    }
+   },
+   "observedEvents": [],
+   "creditEvents": []
+  }
+ },
+ {
+  "name": "step-up-crossing",
+  "terms": {
+   "contractType": "BCS",
+   "contractID": "bcs01",
+   "contractRole": "BUY",
+   "currency": "USD",
+   "statusDate": "2025-12-31T00:00:00",
+   "contractDealDate": "2025-12-31T00:00:00",
+   "maturityDate": "2027-01-01T00:00:00",
+   "marketObjectCode": "IDX",
+   "boundaryValue": "120",
+   "boundaryDirection": "INCR",
+   "boundaryEffect": "INSEL",
+   "boundaryLegInitiallyActive": "FIL",
+   "boundaryMonitoringAnchorDate": "2026-01-01T00:00:00",
+   "boundaryMonitoringCycle": "P3ML0",
+   "boundaryMonitoringEndDate": "2026-10-01T00:00:00",
+   "contractStructure": [
+    {
+     "object": {
+      "contractType": "PAM",
+      "contractID": "leg1",
+      "contractRole": "RPA",
+      "statusDate": "2025-12-31T00:00:00",
+      "contractDealDate": "2025-12-31T00:00:00",
+      "currency": "USD",
+      "notionalPrincipal": "1000000",
+      "initialExchangeDate": "2026-01-01T00:00:00",
+      "maturityDate": "2027-01-01T00:00:00",
+      "nominalInterestRate": "0.02",
+      "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+      "cycleOfInterestPayment": "P6ML0",
+      "dayCountConvention": "30E360"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "FIL"
+    },
+    {
+     "object": {
+      "contractType": "PAM",
+      "contractID": "leg2",
+      "contractRole": "RPA",
+      "statusDate": "2025-12-31T00:00:00",
+      "contractDealDate": "2025-12-31T00:00:00",
+      "currency": "USD",
+      "notionalPrincipal": "1000000",
+      "initialExchangeDate": "2026-01-01T00:00:00",
+      "maturityDate": "2027-01-01T00:00:00",
+      "nominalInterestRate": "0.06",
+      "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+      "cycleOfInterestPayment": "P6ML0",
+      "dayCountConvention": "30E360"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "SEL"
+    }
+   ]
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {
+    "IDX": {
+     "2026-01-01T00:00:00": "100",
+     "2026-04-01T00:00:00": "125"
+    }
+   },
+   "observedEvents": [],
+   "creditEvents": []
+  }
+ },
+ {
+  "name": "knock-out-seller-purchased",
+  "terms": {
+   "contractType": "BCS",
+   "contractID": "bcs01",
+   "contractRole": "SEL",
+   "currency": "USD",
+   "statusDate": "2025-12-31T00:00:00",
+   "contractDealDate": "2025-12-31T00:00:00",
+   "maturityDate": "2027-01-01T00:00:00",
+   "marketObjectCode": "IDX",
+   "boundaryValue": "80",
+   "boundaryDirection": "DECR",
+   "boundaryEffect": "OUT",
+   "boundaryLegInitiallyActive": "FIL",
+   "boundaryMonitoringAnchorDate": "2026-01-01T00:00:00",
+   "boundaryMonitoringCycle": "P3ML0",
+   "boundaryMonitoringEndDate": "2026-10-01T00:00:00",
+   "contractStructure": [
+    {
+     "object": {
+      "contractType": "PAM",
+      "contractID": "leg1",
+      "contractRole": "RPA",
+      "statusDate": "2025-12-31T00:00:00",
+      "contractDealDate": "2025-12-31T00:00:00",
+      "currency": "USD",
+      "notionalPrincipal": "1000000",
+      "initialExchangeDate": "2026-01-01T00:00:00",
+      "maturityDate": "2027-01-01T00:00:00",
+      "nominalInterestRate": "0.02",
+      "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+      "cycleOfInterestPayment": "P6ML0",
+      "dayCountConvention": "30E360"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "FIL"
+    },
+    {
+     "object": {
+      "contractType": "PAM",
+      "contractID": "leg2",
+      "contractRole": "RPA",
+      "statusDate": "2025-12-31T00:00:00",
+      "contractDealDate": "2025-12-31T00:00:00",
+      "currency": "USD",
+      "notionalPrincipal": "1000000",
+      "initialExchangeDate": "2026-01-01T00:00:00",
+      "maturityDate": "2027-01-01T00:00:00",
+      "nominalInterestRate": "0.06",
+      "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+      "cycleOfInterestPayment": "P6ML0",
+      "dayCountConvention": "30E360"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "SEL"
+    }
+   ],
+   "purchaseDate": "2026-02-01T00:00:00",
+   "priceAtPurchaseDate": "5000"
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {
+    "IDX": {
+     "2026-01-01T00:00:00": "100",
+     "2026-07-01T00:00:00": "75"
+    }
+   },
+   "observedEvents": [],
+   "creditEvents": []
+  }
+ },
+ {
+  "name": "knock-in-call",
+  "terms": {
+   "contractType": "BCS",
+   "contractID": "bcs02",
+   "contractRole": "BUY",
+   "currency": "USD",
+   "statusDate": "2025-01-01T00:00:00",
+   "contractDealDate": "2025-01-01T00:00:00",
+   "maturityDate": "2025-12-31T00:00:00",
+   "terminationDate": "2025-11-30T00:00:00",
+   "priceAtTerminationDate": "0",
+   "marketObjectCode": "EQ-ABC",
+   "boundaryValue": "105",
+   "boundaryDirection": "INCR",
+   "boundaryEffect": "INFIL",
+   "boundaryLegInitiallyActive": "Null",
+   "boundaryMonitoringAnchorDate": "2025-01-31T00:00:00",
+   "boundaryMonitoringCycle": "P1ML1",
+   "boundaryMonitoringEndDate": "2025-06-30T00:00:00",
+   "endOfMonthConvention": "EOM",
+   "contractStructure": [
+    {
+     "object": {
+      "contractType": "OPTNS",
+      "contractID": "call01",
+      "contractRole": "RPA",
+      "currency": "USD",
+      "statusDate": "2025-01-01T00:00:00",
+      "maturityDate": "2025-12-31T00:00:00",
+      "notionalPrincipal": "100",
+      "optionType": "C",
+      "optionStrike1": "100",
+      "exerciseDate": "2025-06-30T00:00:00",
+      "marketObjectCode": "EQ-ABC"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "FIL"
+    }
+   ]
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {
+    "EQ-ABC": {
+     "2025-01-01T00:00:00": "95",
+     "2025-03-31T00:00:00": "106",
+     "2025-06-30T00:00:00": "110"
+    }
+   },
+   "observedEvents": [],
+   "creditEvents": []
+  }
+ }
+]

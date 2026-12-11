@@ -3,46 +3,28 @@
 //!
 //! A LAX contract is a LAM whose principal redemption, interest payment and
 //! rate reset schedules may be array schedules: vector-valued anchors and
-//! cycles define consecutive schedule segments, each unrolled with the
-//! regular cycle machinery (paper §3.2: `S̃(s̃, c̃, T) = (S(s_0, c_0, s_1 -
-//! c_0), S(s_1, c_1, s_2 - c_1), ..., S(s_m, c_m, T))`). Each segment
-//! carries its own economics: the next principal redemption payment
-//! `ARPRNXT[i]` (dictionary `arrayNextPrincipalRedemptionPayment`, falling
-//! back to `PRNXT` and to the notional-over-elements default), and the
-//! increase/decrease direction `ARINCDEC[i]` (dictionary
-//! `arrayIncreaseDecrease`, defaulting to `DEC`).
+//! cycles define consecutive segments, each unrolled with the regular cycle
+//! machinery (`S̃(s̃, c̃, T) = (S(s_0, c_0, s_1 - c_0), ..., S(s_m, c_m, T))`).
+//! Each principal segment carries its own payment `ARPRNXT[i]` and direction
+//! `ARINCDEC[i]`:
 //!
-//! Segment semantics (paper §7.3, dictionary attribute descriptions):
+//! - `DEC` segments redeem linearly like LAM (`PR`, capped at the remaining
+//!   notional);
+//! - `INC` segments increase the principal: each element pays
+//!   `-sgn x Nsc x Prnxt` and grows the notional, reported as `PI`.
 //!
-//! - `DEC` segments redeem linearly like LAM: the redemption reduces the
-//!   notional, is capped at the remaining notional (the lam25 convention),
-//!   and the role-signed payoff is `sgn x Nsc x redemption`.
-//! - `INC` segments increase the principal (techspec LAX functions table,
-//!   `PI` row; actus-core schedules `PI` for `INC` segments): each schedule
-//!   element draws `ARPRNXT[i]`, paying `-sgn x Nsc x Prnxt` and growing the
-//!   notional by `sgn x Prnxt`. These events are reported as the testbed
-//!   event `PI` (lax16 to lax18), see SI-005 and SI-006 in
-//!   `docs/spec-interpretations.md`.
+//! Each rate segment applies `ARRATE[i]` by `ARFIXVAR[i]`: an `F` segment
+//! emits `RRF` setting the rate, a `V` segment emits `RR` adding it as a
+//! spread to the observation. Without a maturity date the maturity is the
+//! first principal element at which the notional reaches zero. Everything
+//! else (`IED`, `MD`, `IPCB`, `SC`, `PRD`/`TD`, the same-timestamp order,
+//! progressed contracts) mirrors [`crate::lam`].
 //!
-//! An array attribute without its cycle array makes every anchor a single
-//! schedule element (techspec LAX schedule; lax12, lax14, lax17). Without a
-//! maturity date the maturity is inferred from the array principal schedule:
-//! the first element at which the notional, grown by `INC` and reduced by
-//! `DEC` elements, reaches zero (techspec LAX states, `Md`; lax04 to lax18).
-//!
-//! The `IP` interest series runs on the array interest schedule
-//! (`ARIPANX`/`ARIPCL`) when present, otherwise on the scalar `IPANX`/`IPCL`
-//! schedule with the `IPCI` capitalization series exactly as in LAM, and
-//! otherwise on the principal redemption schedule dates plus maturity (the
-//! paper §7.4 alignment of interest with principal redemption). The `RR`
-//! rate reset series runs on the array rate schedule (`ARRRANX`/`ARRRCL`)
-//! when present, resolving `ARRATE[i]` per segment by `ARFIXVAR[i]` (#44) —
-//! an `F` segment emits `RRF` setting the fixed nominal rate, a `V` segment
-//! emits `RR` applying a market observation with the segment spread —
-//! and otherwise on the scalar `RRANX`/`RRCL` schedule with the `RRF`
-//! fixed-reset machinery of LAM. Everything else (IED, MD and its
-//! inference, the IPCB and SC series, PRD/TD handling, same-timestamp
-//! sequencing, progressed contracts) mirrors the LAM implementation.
+//! Spec readings (docs/spec-interpretations.md): `INC` segments, array
+//! defaults, the interest and rate schedules and maturity inference SI-005,
+//! SI-006 (superseding SI-002); prepayments SI-012 to SI-014; fees SI-021;
+//! default anchors SI-037; the LAM readings it inherits are listed in
+//! [`crate::lam`].
 
 use std::cell::Cell;
 
@@ -145,6 +127,7 @@ impl Slot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     InitialExchange,
+    FeePayment,
     PrincipalRedemption,
     PrincipalIncrease,
     InterestPayment,
@@ -179,6 +162,7 @@ impl Kind {
     fn event_type(self) -> EventType {
         match self {
             Kind::InitialExchange => EventType::InitialExchange,
+            Kind::FeePayment => EventType::FeePayment,
             Kind::PrincipalRedemption => EventType::PrincipalRedemption,
             Kind::PrincipalIncrease => EventType::PrincipalIncrease,
             Kind::InterestPayment => EventType::InterestPayment,
@@ -222,6 +206,8 @@ impl ContractEngine for LaxEngine {
         terms: &ContractTerms,
         risk: &dyn RiskFactorProvider,
     ) -> Result<Vec<ContractEvent>, EngineError> {
+        let resolved = fixed_income::with_default_anchors(terms)?;
+        let terms = resolved.as_ref();
         let ctx = Context::new(terms)?;
         fixed_income::evaluate_schedule(
             ctx.ied,
@@ -229,6 +215,7 @@ impl ContractEngine for LaxEngine {
             ctx.schedule(terms)?,
             risk,
             terms,
+            fixed_income::Fees::new(&ctx.conventions(), ctx.ied, ctx.sgn, terms)?,
             || progressed_initial(&ctx, terms),
             || initial_state(&ctx, terms),
             |state, slot| ctx.apply(state, slot, terms, risk),
@@ -419,6 +406,10 @@ impl Context {
             self.rate_reset_slots(terms, &mut slots)?;
         }
         self.scaling_index_slots(terms, &mut slots)?;
+        // The `FP` series (techspec PAM schedule row FP, SI-021).
+        for timing in fixed_income::fee_schedule(&self.conventions(), self.ied, terms)? {
+            slots.push(Slot::timed(Kind::FeePayment, timing));
+        }
         self.interest_calculation_base_slots(terms, &mut slots)?;
         slots.sort_by_key(|slot| (slot.calc, slot.kind.priority()));
         Ok(slots)
@@ -858,6 +849,7 @@ impl Context {
                     .ok_or(EngineError::MissingAttribute("nextResetRate"))?;
                 Decimal::ZERO
             }
+            Kind::FeePayment => fixed_income::apply_fee_payment(state, accrual, self.sgn, terms)?,
             Kind::ScalingIndexFixing => {
                 fixed_income::apply_scaling_index_fixing(state, accrual, slot.calc, terms, risk)?
             }

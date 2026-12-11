@@ -1,5 +1,5 @@
-//! Differential gates for the v0.3 feature slices (#10): one pinned,
-//! hash-locked corpus slice per closed v1 exclusion, evaluated by the
+//! Differential gates for the corpus feature slices: one pinned,
+//! hash-locked corpus slice per feature, evaluated by the
 //! engine and by the independent oracle and compared event by event.
 //!
 //! | Gate | Slice | Types | Cases |
@@ -10,14 +10,17 @@
 //! | progressed | `IED` < `SD` | PAM, LAM, NAM, ANN | 384 |
 //! | day counts | `AA`, `30E360ISDA`, `28E336` | PAM, LAM, NAM, ANN | 384 |
 //! | interest calculation base | `NT`, `NTIED`, `NTL` (`IPCBA`, `IPCBANX`/`IPCBCL`) | LAM, NAM, ANN | 384 |
+//! | fees | `FP`, `Feac` (`FER`, `FEB`, `FEANX`/`FECL`, `FEAC`) | PAM, LAM, NAM, ANN | 384 |
+//! | default anchors | `IPANX`, `PRANX`, `RRANX`, `SCANX`, `IPCBANX` omitted or past `MD` | PAM, LAM, NAM, ANN | 384 |
 //!
 //! The comparison is the one of `tests/differential.rs` (event types and
 //! times exactly; payoffs and states within `1e-5 + 1e-8 x magnitude`, see
-//! the `actus_conformance::oracle` numerical regime), extended to the
-//! scaling multipliers `NSC`/`ISC` and, for the amortizers, the interest
-//! calculation base `IPCB`. Each gate also proves that its feature is
-//! exercised: the slice must report the feature's events (or, for the day
-//! counts and progressed contracts, carry the feature on every case).
+//! `docs/differential-testing.md`), extended to the scaling multipliers
+//! `NSC`/`ISC`, the accrued fee `FEAC` and, for the amortizers, the
+//! interest calculation base `IPCB`. Each gate also proves that its feature
+//! is exercised: the slice must report the feature's events (or, for the day
+//! counts, progressed contracts and default anchors, carry the feature on
+//! enough cases).
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -42,6 +45,8 @@ fn pinned_hash(feature: Feature) -> u64 {
         Feature::Progressed => 0x3C65_D4B0_922E_00E3,
         Feature::DayCount => 0x8800_D776_37D8_DDFE,
         Feature::InterestCalculationBase => 0x2E4D_E869_7578_45C9,
+        Feature::Fees => 0xD08D_997A_8D25_7459,
+        Feature::DefaultAnchors => 0x1B99_975D_C40B_24D8,
     }
 }
 
@@ -152,6 +157,11 @@ fn gate(feature: Feature) -> BTreeMap<EventType, usize> {
                 engine.state.interest_scaling_multiplier,
                 oracle::rate_to_decimal(expected.interest_scaling),
             );
+            check(
+                "feeAccrued",
+                engine.state.fee_accrued,
+                oracle::money_to_decimal(expected.fee_accrued),
+            );
             if case.terms.contract_type != ContractType::Pam {
                 check(
                     "interestCalculationBase",
@@ -229,4 +239,91 @@ fn day_count_slice_agrees_with_the_independent_oracle() {
 fn interest_calculation_base_slice_agrees_with_the_independent_oracle() {
     let counts = gate(Feature::InterestCalculationBase);
     at_least(&counts, EventType::InterestCalculationBaseFixing, 150);
+}
+
+#[test]
+fn fee_slice_agrees_with_the_independent_oracle() {
+    let counts = gate(Feature::Fees);
+    at_least(&counts, EventType::FeePayment, 1_000);
+}
+
+#[test]
+fn default_anchor_slice_agrees_with_the_independent_oracle() {
+    let counts = gate(Feature::DefaultAnchors);
+    at_least(&counts, EventType::InterestPayment, 3_500);
+    at_least(&counts, EventType::PrincipalRedemption, 3_000);
+    at_least(&counts, EventType::RateResetVariable, 300);
+    let cases = corpus::generate_feature(
+        Feature::DefaultAnchors,
+        corpus::CORPUS_SEED,
+        corpus::FEATURE_CASES,
+    );
+    let omitted = |anchor: fn(&CorpusCase) -> bool| cases.iter().filter(|c| anchor(c)).count();
+    let interest = omitted(|c| {
+        c.terms.cycle_of_interest_payment.is_some()
+            && c.terms.cycle_anchor_date_of_interest_payment.is_none()
+    });
+    let redemption = omitted(|c| {
+        c.terms.cycle_of_principal_redemption.is_some()
+            && c.terms.cycle_anchor_date_of_principal_redemption.is_none()
+    });
+    let reset = omitted(|c| {
+        c.terms.cycle_of_rate_reset.is_some() && c.terms.cycle_anchor_date_of_rate_reset.is_none()
+    });
+    let scaling = omitted(|c| {
+        c.terms.cycle_of_scaling_index.is_some()
+            && c.terms.cycle_anchor_date_of_scaling_index.is_none()
+    });
+    let base = omitted(|c| {
+        c.terms.cycle_of_interest_calculation_base.is_some()
+            && c.terms
+                .cycle_anchor_date_of_interest_calculation_base
+                .is_none()
+    });
+    // Progressed past the first default roll: `IED + IPCL < SD`.
+    let progressed = omitted(|c| {
+        c.terms.cycle_anchor_date_of_interest_payment.is_none()
+            && c.terms.initial_exchange_date < c.terms.status_date
+            && c.terms
+                .initial_exchange_date
+                .zip(c.terms.cycle_of_interest_payment)
+                .is_some_and(|(ied, cycle)| {
+                    cycle.period() == actus_model::CyclePeriod::Month
+                        && ied + chrono::Duration::days(31 * i64::from(cycle.length()))
+                            < c.terms.status_date.expect("status date")
+                })
+    });
+    // An anchor (explicit or defaulted) at or past maturity (SI-038).
+    let late = omitted(|c| {
+        let maturity = c.terms.maturity_date.expect("maturity");
+        let five_years = c.terms.cycle_of_interest_payment.is_some_and(|cycle| {
+            cycle.period() == actus_model::CyclePeriod::Year && cycle.length() == 5
+        });
+        five_years && c.terms.cycle_anchor_date_of_interest_payment.is_none()
+            || [
+                c.terms.cycle_anchor_date_of_interest_payment,
+                c.terms.cycle_anchor_date_of_principal_redemption,
+                c.terms.cycle_anchor_date_of_rate_reset,
+                c.terms.cycle_anchor_date_of_scaling_index,
+                c.terms.cycle_anchor_date_of_interest_calculation_base,
+            ]
+            .iter()
+            .flatten()
+            .any(|anchor| *anchor >= maturity)
+    });
+    let found = [interest, redemption, reset, scaling, base, progressed, late];
+    for (name, count, minimum) in [
+        ("IPANX", interest, 180),
+        ("PRANX", redemption, 180),
+        ("RRANX", reset, 100),
+        ("SCANX", scaling, 50),
+        ("IPCBANX", base, 15),
+        ("progressed", progressed, 25),
+        ("past maturity", late, 90),
+    ] {
+        assert!(
+            count >= minimum,
+            "{name}: only {count} cases omit it: {found:?}"
+        );
+    }
 }

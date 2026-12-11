@@ -1,0 +1,208 @@
+[
+ {
+  "name": "premiums-no-default",
+  "terms": {
+   "contractType": "CDSWP",
+   "contractID": "cds01",
+   "contractRole": "BUY",
+   "currency": "USD",
+   "statusDate": "2024-12-31T00:00:00",
+   "maturityDate": "2026-01-01T00:00:00",
+   "notionalPrincipal": "10000000",
+   "creditEventTypeCovered": "DF",
+   "feeRate": "0.01",
+   "feeBasis": "N",
+   "cycleAnchorDateOfFee": "2025-01-01T00:00:00",
+   "cycleOfFee": "P3ML0",
+   "dayCountConvention": "30E360",
+   "contractStructure": [
+    {
+     "object": {
+      "contractType": "PAM",
+      "contractID": "bond01",
+      "statusDate": "2025-01-01T00:00:00",
+      "contractDealDate": "2025-01-01T00:00:00",
+      "currency": "USD",
+      "notionalPrincipal": "1000000",
+      "initialExchangeDate": "2025-01-01T00:00:00",
+      "maturityDate": "2026-01-01T00:00:00",
+      "nominalInterestRate": "0.04",
+      "cycleAnchorDateOfInterestPayment": "2025-01-01T00:00:00",
+      "cycleOfInterestPayment": "P6ML0",
+      "dayCountConvention": "30E360",
+      "contractRole": "RPA"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "COVE"
+    }
+   ]
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {},
+   "observedEvents": [],
+   "creditEvents": []
+  }
+ },
+ {
+  "name": "default-buyer",
+  "terms": {
+   "contractType": "CDSWP",
+   "contractID": "cds01",
+   "contractRole": "BUY",
+   "currency": "USD",
+   "statusDate": "2024-12-31T00:00:00",
+   "maturityDate": "2026-01-01T00:00:00",
+   "notionalPrincipal": "10000000",
+   "creditEventTypeCovered": "DF",
+   "feeRate": "0.01",
+   "feeBasis": "N",
+   "cycleAnchorDateOfFee": "2025-01-01T00:00:00",
+   "cycleOfFee": "P3ML0",
+   "dayCountConvention": "30E360",
+   "contractStructure": [
+    {
+     "object": {
+      "contractType": "PAM",
+      "contractID": "bond01",
+      "statusDate": "2025-01-01T00:00:00",
+      "contractDealDate": "2025-01-01T00:00:00",
+      "currency": "USD",
+      "notionalPrincipal": "1000000",
+      "initialExchangeDate": "2025-01-01T00:00:00",
+      "maturityDate": "2026-01-01T00:00:00",
+      "nominalInterestRate": "0.04",
+      "cycleAnchorDateOfInterestPayment": "2025-01-01T00:00:00",
+      "cycleOfInterestPayment": "P6ML0",
+      "dayCountConvention": "30E360",
+      "contractRole": "RPA"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "COVE"
+    }
+   ]
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {},
+   "observedEvents": [],
+   "creditEvents": [
+    {
+     "time": "2025-08-16T00:00:00",
+     "performance": "DF",
+     "contractId": "bond01"
+    }
+   ]
+  }
+ },
+ {
+  "name": "default-seller-coverage-delay",
+  "terms": {
+   "contractType": "CDSWP",
+   "contractID": "cds01",
+   "contractRole": "SEL",
+   "currency": "USD",
+   "statusDate": "2024-12-31T00:00:00",
+   "maturityDate": "2026-01-01T00:00:00",
+   "notionalPrincipal": "10000000",
+   "creditEventTypeCovered": "DF",
+   "feeRate": "0.01",
+   "feeBasis": "N",
+   "cycleAnchorDateOfFee": "2025-01-01T00:00:00",
+   "cycleOfFee": "P3ML0",
+   "dayCountConvention": "30E360",
+   "contractStructure": [
+    {
+     "object": {
+      "contractType": "PAM",
+      "contractID": "bond01",
+      "statusDate": "2025-01-01T00:00:00",
+      "contractDealDate": "2025-01-01T00:00:00",
+      "currency": "USD",
+      "notionalPrincipal": "1000000",
+      "initialExchangeDate": "2025-01-01T00:00:00",
+      "maturityDate": "2026-01-01T00:00:00",
+      "nominalInterestRate": "0.04",
+      "cycleAnchorDateOfInterestPayment": "2025-01-01T00:00:00",
+      "cycleOfInterestPayment": "P6ML0",
+      "dayCountConvention": "30E360",
+      "contractRole": "RPA"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "COVE"
+    }
+   ],
+   "coverageOfCreditEnhancement": "0.6",
+   "settlementPeriod": "P3D"
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {},
+   "observedEvents": [],
+   "creditEvents": [
+    {
+     "time": "2025-08-16T00:00:00",
+     "performance": "DF",
+     "contractId": "bond01"
+    }
+   ]
+  }
+ },
+ {
+  "name": "reference-exposure-absolute-premium",
+  "terms": {
+   "contractType": "CDSWP",
+   "contractID": "cds01",
+   "contractRole": "BUY",
+   "currency": "USD",
+   "statusDate": "2024-12-31T00:00:00",
+   "maturityDate": "2026-01-01T00:00:00",
+   "creditEventTypeCovered": "DF",
+   "feeRate": "2500",
+   "feeBasis": "A",
+   "cycleAnchorDateOfFee": "2025-01-01T00:00:00",
+   "cycleOfFee": "P3ML0",
+   "dayCountConvention": "30E360",
+   "contractStructure": [
+    {
+     "object": {
+      "contractType": "PAM",
+      "contractID": "bond01",
+      "statusDate": "2025-01-01T00:00:00",
+      "contractDealDate": "2025-01-01T00:00:00",
+      "currency": "USD",
+      "notionalPrincipal": "1000000",
+      "initialExchangeDate": "2025-01-01T00:00:00",
+      "maturityDate": "2026-01-01T00:00:00",
+      "nominalInterestRate": "0.04",
+      "cycleAnchorDateOfInterestPayment": "2025-01-01T00:00:00",
+      "cycleOfInterestPayment": "P6ML0",
+      "dayCountConvention": "30E360",
+      "contractRole": "RPA"
+     },
+     "referenceType": "CNT",
+     "referenceRole": "COVE"
+    }
+   ],
+   "guaranteedExposure": "NI",
+   "purchaseDate": "2025-02-01T00:00:00",
+   "priceAtPurchaseDate": "1000"
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {},
+   "observedEvents": [],
+   "creditEvents": [
+    {
+     "time": "2025-08-16T00:00:00",
+     "performance": "DF",
+     "contractId": "bond01"
+    }
+   ]
+  }
+ }
+]

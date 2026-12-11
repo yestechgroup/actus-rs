@@ -25,7 +25,7 @@
 //! the oracle (512 cases per type, 2048 in total), and
 //! `tests/differential_features.rs` gates one pinned 384-case slice per
 //! v0.3 feature (scaling, prepayment and penalty, purchase/termination,
-//! progressed contracts, day counts, interest calculation base). The
+//! progressed contracts, day counts, interest calculation base, fees). The
 //! `report` binary prints the per-case report for any registered type.
 
 #![forbid(unsafe_code)]

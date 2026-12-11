@@ -2,18 +2,88 @@
 
 All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
-will follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it
-publishes its first release. Until then everything is under `Unreleased`.
+follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (0.x:
+minor versions may break the API).
 
 ## [Unreleased]
 
-Everything since the crates were imported from `onboarding-os`.
+Milestone v0.4, Verification depth (#11).
+
+### Added
+
+- Sibling oracles (#11). `actus-conformance::sibling_oracle` reimplements
+  CSH, STK, SWPPV and SWAPS from the techspec on `i128` fixed point without
+  engine code (SWAPS legs run through the fixed-income oracle). Each
+  reproduces its official testbed. `sibling_corpus::generate` draws one pinned
+  384-case slice per type, gated against the engine under the oracle's
+  derived bound (`tests/differential_siblings.rs`).
+- Sibling oracles for COM, FXOUT, CAPFL, OPTNS and FUTUR (#11), each
+  reproducing its official testbed and gated against the engine on its own
+  pinned 384-case slice. CAPFL evaluates its underlying with the
+  fixed-income oracle.
+- The fixed-income oracle matures an ANN without `maturityDate` at its
+  `amortizationDate` (the lifetime `min(MD, AMD, ...)`), so the SWAPS
+  oracle reproduces all 11 SWAPS testbed cases; a third of the SWAPS slice's
+  ANN legs take that shape (slice re-pinned).
+- `actus_conformance::oracle_covered_types()`: the types any oracle covers.
+  CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS and FUTUR move to
+  verification tier A; BCS, CDSWP and MAR enter the tier table as tier C
+  (#11).
+- `docs/differential-testing.md`: a "Sibling oracles" section with the
+  per-type error bound, corpus coverage and exclusions.
+- `docs/spec-interpretations.md`: SI-040 to SI-045 (CSH analysis dates
+  before the status date, the SWPPV and SWAPS purchase window, SWAPS single
+  settlement merging, SWPPV interest elements at the initial exchange,
+  OPTNS and FUTUR terminations, CAPFL strikes).
+
+### Fixed
+
+- Found by the sibling oracles (#11):
+  - CSH reported `AD` events before its status date (SI-040).
+  - STK observed a dividend on the shifted date under a calculate-shift
+    convention (`CSF`, `CSMF`, `CSP`, `CSMP`); it now observes the unshifted
+    date (techspec section 3.4).
+  - SWPPV emitted interest and reset events on the unshifted date under a
+    calculate-shift convention, and emitted an interest event for a schedule
+    element at `IED` that the business day shift moved (SI-043).
+  - SWPPV and SWAPS reported events at the purchase date that precede `PRD`
+    in the sequence (SI-041).
+  - SWAPS under `deliverySettlement = S` merged congruent `RR`, `RRF`,
+    `IPCI` and `PRF` leg events; it now nets `IED`, `IP`, `PR` and `MD`
+    only (SI-042).
+  - OPTNS and FUTUR ignored `terminationDate`; `TD` now pays `sgn x PTD`
+    and ends the stream (SI-044).
+  - An OPTNS collar (`CP`) struck its put leg at `optionStrike1`; it now
+    uses `optionStrike2`.
+  - A zero settlement period in months or years (`P0M`, `P0Y`) added one
+    period in OPTNS, FUTUR, FXOUT, CEG and CEC.
+  - CAPFL completed a one-sided cap or floor with the underlying's own
+    strike; the capped run now takes the CAPFL strikes only (SI-045).
+
+## [0.3.0] - 2026-12-11
+
+Milestone v0.3, Spec completeness (#10). The first tagged release: everything
+since the crates were imported from `onboarding-os`. Highlights:
+
+- Engines for all 21 ACTUS dictionary v1.4 contract types. BCS, CDSWP and
+  MAR are preview readings (no techspec section or testbed; SI-030 to
+  SI-033).
+- 276/277 official testbed cases pass; the one failure (CEG guarantee14) is
+  a documented testbed defect.
+- The loan family covers observed events, prepayment and penalties,
+  scaling, fees, rate reset caps and floors, contract performance,
+  progressed contracts and the techspec's default cycle anchors, each
+  differentially tested against the independent oracle in its own pinned
+  corpus slice.
+- Every spec reading is recorded in `docs/spec-interpretations.md`
+  (SI-001 to SI-038); module docs are short and link to it.
 
 ### Added
 
 - Engines for 18 of the 21 ACTUS dictionary v1.4 contract types: PAM, LAM,
   LAX, NAM, ANN, CLM, UMP, CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS,
-  FUTUR, CEG and CEC. BCS, CDSWP and MAR have no engine yet.
+  FUTUR, CEG and CEC. BCS, CDSWP and MAR followed as preview engines (see
+  the end of this list).
 - `actus-wasm`: wasm-bindgen bindings for validation, evaluation and
   applicability metadata, tested natively and in a real wasm runtime.
 - `actus-web`: the ACTUS Explorer web visualizer (issue #1), with client unit
@@ -33,7 +103,7 @@ Everything since the crates were imported from `onboarding-os`.
   - `fuzz/`: cargo-fuzz targets `json_raw` and `terms_structured`, with a
     nightly CI job.
   - `crates/actus-testgen`: a structure-aware generator of extreme but
-    well-formed terms for all 18 engine types, with seed contracts in
+    well-formed terms for all 21 engine types, with seed contracts in
     `seeds/*.json`.
   - A stable "never panic, bounded time" property test
     (`tests/never_panics.rs`).
@@ -99,37 +169,48 @@ Everything since the crates were imported from `onboarding-os`.
   draws one 384-case slice per feature (PAM, LAM, NAM and ANN; LAM, NAM and
   ANN for the base), each gated against the engine under its own pinned
   hash (`tests/differential_features.rs`), also comparing `NSC`, `ISC` and
-  `IPCB`. The 2048-case corpus and its hash are unchanged. Fees stay
-  excluded: the fixed-income engines have no `FP` event.
+  `IPCB`. The 2048-case corpus and its hash are unchanged. A seventh slice
+  gates fees (`FP`, `Feac`), also comparing `FEAC`.
 - PAM and ANN schedule the `SC` series and start their scaling multipliers
   from `SCNT`/`SCIP`; PAM used `SCCDD`, an index level, as the multiplier.
   NAM and ANN lower the notional by the unscaled net redemption (SI-016).
 - `30E360ISDA` counts a month-end start date as day 30 in every month, not
   only in February (SI-019).
-- `docs/spec-interpretations.md`: SI-016 to SI-020 (scaling, elements
+- PAM, LAM, NAM, ANN and LAX charge fees (SI-021). They schedule the
+  `FP` series `S(FEANX, FECL, MD)`, accrue `Feac` in every transition on
+  `FEB = N` (`Y × Nt × FER`) or `FEB = A` (the elapsed share of `FER`),
+  pay `sgn × FER` or the accrued fee at `FP` and reset it there. A carried
+  `FEAC` starts the accrual. The shared fixed-income loop holds the
+  machinery (`fixed_income::Fees`); before, the fee terms were ignored.
+- `docs/spec-interpretations.md`: SI-016 to SI-021 (scaling, elements
   calculated at the maturity, progressed contracts, day counts, interest
-  calculation bases).
-- Sibling oracles (#11). `actus-conformance::sibling_oracle` reimplements
-  CSH, STK, SWPPV and SWAPS from the techspec on `i128` fixed point without
-  engine code (SWAPS legs run through the fixed-income oracle). Each
-  reproduces its official testbed. `sibling_corpus::generate` draws one pinned
-  384-case slice per type, gated against the engine under the oracle's
-  derived bound (`tests/differential_siblings.rs`).
-- Sibling oracles for COM, FXOUT, CAPFL, OPTNS and FUTUR (#11), each
-  reproducing its official testbed and gated against the engine on its own
-  pinned 384-case slice. CAPFL evaluates its underlying with the
-  fixed-income oracle.
-- The fixed-income oracle matures an ANN without `maturityDate` at its
-  `amortizationDate` (the lifetime `min(MD, AMD, ...)`), so the SWAPS
-  oracle reproduces all 11 SWAPS testbed cases; a third of the SWAPS slice's
-  ANN legs take that shape (slice re-pinned).
-- `actus_conformance::oracle_covered_types()`: the types any oracle covers.
-  CSH, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS and FUTUR move to
-  verification tier A.
-- `docs/spec-interpretations.md`: SI-040 to SI-045 (CSH analysis dates
-  before the status date, the SWPPV and SWAPS purchase window, SWAPS single
-  settlement merging, SWPPV interest elements at the initial exchange,
-  OPTNS and FUTUR terminations, CAPFL strikes).
+  calculation bases, fees).
+- Preview (tier C) engines for the last three dictionary types, so every
+  one of the 21 has an engine. None has a techspec section or testbed;
+  each is a documented reading with hand-computed unit tests:
+  - BCS (SI-030): boundary monitoring events `BDM` on the underlying, a
+    `BDC` at the first crossing, and the knock-in or knock-out switch
+    between the `FIL` and `SEL` legs, whose events pass through a
+    `PRD`/`TD`/`MD` window.
+  - CDSWP (SI-031): the CEG credit-event protection (`XD`, `STD` net of the
+    accrued premium) with the fee schedule as the premium the protection
+    buyer pays (`FP`).
+  - MAR (SI-032): initial and variation margin calls (`MR`) on the observed
+    value of the covered contracts, past a minimum transfer amount, on the
+    boundary monitoring schedule; `MD` returns the collateral.
+- `ContractTerms` gains the dictionary boundary terms `boundaryValue`,
+  `boundaryDirection`, `boundaryEffect`, `boundaryLegInitiallyActive`,
+  `boundaryMonitoringAnchorDate`, `boundaryMonitoringCycle` and
+  `boundaryMonitoringEndDate`, with the enums `BoundaryDirection`,
+  `BoundaryEffect` and `BoundaryLeg` (breaking for struct literals).
+- `actus_model::interpreted::tables`: the applicability the engines read,
+  with preview tables for CDSWP and MAR, whose dictionary matrix is empty
+  (SI-033). The WASM validator and the Explorer forms use it.
+- BCS keeps the dictionary rank of `XD` in `sequence_rank_for`, like OPTNS
+  and FUTUR.
+- The Explorer, the WASM default terms and the test generator cover BCS,
+  CDSWP and MAR, with hand-written seeds in
+  `crates/actus-testgen/seeds/{bcs,cdswp,mar}.json`.
 
 ### Changed
 
@@ -171,8 +252,32 @@ Everything since the crates were imported from `onboarding-os`.
   `// INVARIANT:` comment, and `tests/invariant_comments.rs` keeps it that
   way. `actus_web::serve` returns an error instead of panicking when the
   built assets are missing.
+- Module docs are short (purpose, techspec section, invariants, links) and
+  carry no change history (#21). The spec readings they held moved to
+  `docs/spec-interpretations.md`: new entries SI-022 to SI-029 (schedules,
+  business day shifts, same-timestamp order, reporting windows, maturity
+  inference, the amortizer `PR` rows, the `IP` series next to `IPCI`, the
+  ANN annuity) and SI-034 to SI-036 (CLM, CEC, SWAPS), and additions to
+  SI-003, SI-006 to SI-011 and SI-017. The oracle's error bound, its scope
+  and the corpus coverage moved to `docs/differential-testing.md`, and the
+  WASM JSON shapes to the functions they describe. The NAM and SWPPV module
+  docs no longer describe superseded behaviour (an uncapped NAM redemption,
+  a synthetic two-PAM SWPPV degenerate mode).
+- `actus_engine::evaluate`, `EngineRegistry`, the `actus-wasm` JSON entry
+  points (`evaluate_json`, `evaluate_json_with_risk`, `validate_json`,
+  `applicability_json`, `evaluate_terms`) and `ContractTerms` parsing carry
+  runnable doctests on a minimal PAM.
+- `crates/actus-engine/tests/module_doc_length.rs` fails when a module doc
+  under any crate's `src/` (outside `generated/`) exceeds 40 lines.
 
 ### Fixed
+
+- Three engine defects found by the first differential run (#10):
+  intermediate `IPCI` transitions under `SC*` conventions calculated on the
+  unshifted date, which also broke the `IP`/`IPCI` deduplication; a shifted
+  `IPCI` double-counted the accrued interest; and PAM, LAM and NAM reported
+  schedule elements shifted before `IED`, which ANN already hid (SI-023,
+  SI-025).
 
 - ACTUS Explorer default terms validate and evaluate for all 18 engine
   types (#42). LAX, UMP, STK, COM, FXOUT, SWPPV, CAPFL, OPTNS, FUTUR and
@@ -271,24 +376,20 @@ Everything since the crates were imported from `onboarding-os`.
   (#40).
 - The WASM scenario silently dropped a credit event's `contractId`, so
   CEG/CEC never triggered through the JSON API (#41).
-- Found by the sibling oracles (#11):
-  - CSH reported `AD` events before its status date (SI-040).
-  - STK observed a dividend on the shifted date under a calculate-shift
-    convention (`CSF`, `CSMF`, `CSP`, `CSMP`); it now observes the unshifted
-    date (techspec section 3.4).
-  - SWPPV emitted interest and reset events on the unshifted date under a
-    calculate-shift convention, and emitted an interest event for a schedule
-    element at `IED` that the business day shift moved (SI-043).
-  - SWPPV and SWAPS reported events at the purchase date that precede `PRD`
-    in the sequence (SI-041).
-  - SWAPS under `deliverySettlement = S` merged congruent `RR`, `RRF`,
-    `IPCI` and `PRF` leg events; it now nets `IED`, `IP`, `PR` and `MD`
-    only (SI-042).
-  - OPTNS and FUTUR ignored `terminationDate`; `TD` now pays `sgn x PTD`
-    and ends the stream (SI-044).
-  - An OPTNS collar (`CP`) struck its put leg at `optionStrike1`; it now
-    uses `optionStrike2`.
-  - A zero settlement period in months or years (`P0M`, `P0Y`) added one
-    period in OPTNS, FUTUR, FXOUT, CEG and CEC.
-  - CAPFL completed a one-sided cap or floor with the underlying's own
-    strike; the capped run now takes the CAPFL strikes only (SI-045).
+- Unset cycle anchors now take the techspec default `IED + cycle` (SI-037).
+  PAM, LAM, NAM, ANN and LAX default `IPANX`, `PRANX`, `RRANX`, `SCANX` and
+  `IPCBANX`: a PAM with `cycleOfInterestPayment` but no anchor lost its
+  interest, and the amortizers failed with "missing required attribute:
+  cycleAnchorDateOfPrincipalRedemption". UMP and the degenerate SWPPV roll
+  from `IED + cycle` instead of `IED`, and the SWPPV honours an `RRCL`
+  without `RRANX`. CEG and CDSWP default `FEANX` to `PRD + FECL`. A
+  differential slice of 384 cases that omit anchors pins the defaults
+  against the oracle.
+- A cycle anchor at or past its schedule end (explicit, or a default
+  `IED + cycle` beyond maturity) no longer reports events after `MD`.
+  `S(s, c, T)` with `s >= T` is now the schedule end `T` alone (SI-038):
+  a PAM whose interest cycle outlasts the contract pays its interest at
+  `MD` instead of a zero `IP` after it, and `PR`, `RR`, `SC`, `IPCB`, CLM
+  `IPCI`, STK dividends and CEG fees past maturity are no longer
+  scheduled. The default-anchor differential slice now covers such
+  anchors.

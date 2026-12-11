@@ -1,37 +1,29 @@
 //! CAPFL: Cap-Floor (paper §7.14, section 6 "Child Contract Observer").
 //!
 //! A cap-floor is optionality on interest rates: the underlying rate-bearing
-//! contract is evaluated twice — once as-is and once with the lifetime rate
-//! caps/floors applied — and the absolute difference of the interest
-//! payments is paid at each underlying `IP` date.
+//! contract is evaluated twice, once as-is and once with the strikes applied,
+//! and the absolute difference of the interest payments is paid at each
+//! underlying `IP` date.
 //!
-//! **Underlying** (child contract observer, paper §6): the `CTST` reference
-//! carrying the `UDL` role (else the first embedded contract object), or —
-//! when no `contractStructure` is present — an embedded PAM-like schedule
-//! built from the CAPFL terms themselves (`IED`/`MD`/`NT`/`IPNR`/`IPANX`/
-//! `IPCL` plus the reset schedule `RRANX`/`RRCL`, `RRMO`, `RRMLT`, `RRSP`,
-//! `RRNXT`).
+//! - **Underlying.** The `CTST` reference with the `UDL` role (else the first
+//!   embedded contract), or, without a `contractStructure`, a PAM-like
+//!   schedule built from the CAPFL terms themselves (`IED`/`MD`/`NT`/`IPNR`/
+//!   `IPANX`/`IPCL` and the reset terms `RRANX`/`RRCL`/`RRMO`/`RRMLT`/`RRSP`/
+//!   `RRNXT`).
+//! - **Capped run.** The underlying with the strikes as its life cap `RRLC`
+//!   and life floor `RRLF`: the parent's values, an unset one staying
+//!   undefined, the underlying's own pair only when the parent sets neither,
+//!   applied by its own rate reset transition (`common::reset_rate`). Both runs
+//!   share the schedule, which depends only on attribute presence, so the
+//!   streams pair positionally.
+//! - **Payoff.** `R(CNTRL) x |IP_uncapped - IP_capped|` at each `IP`;
+//!   unbreached periods pay zero.
 //!
-//! **Capped run** (techspec CAPFL schedule): the underlying is evaluated
-//! once without `RRLC`/`RRLF` and once with the strikes set as its life cap
-//! `RRLC` and life floor `RRLF`: the parent's values, a strike the parent
-//! leaves unset staying undefined (SI-045), and the underlying's own only
-//! when the parent carries neither. The underlying engine's
-//! own rate reset transition `Ipnr+ = min(max(Ipnr + Δr, RRLF), RRLC)`
-//! applies them (`common::reset_rate`, #43), after `RRMLT` and `RRSP` and
-//! together with any period cap or floor the underlying carries. Both runs
-//! share the schedule (it depends only on attribute *presence*, not values),
-//! so the event streams pair positionally.
+//! The stream is the `IP` events only, every state is zero, and the last `IP`
+//! reports the matured status.
 //!
-//! **Payoff convention**: at each underlying `IP` date the CAPFL holder
-//! receives `R(CNTRL) x |IP_uncapped - IP_capped|` — the absolute difference
-//! of the two runs' interest payments (paper §7.14 "takes the absolute
-//! difference"). Non-`IP` flows (principal exchanges, resets) are identical
-//! in both runs and contribute nothing. Unbreached periods pay zero. The
-//! stream is the `IP` events only: the techspec CAPFL schedule has no `MD`,
-//! and the cap or floor holds no principal or interest of its own, so every
-//! state is zero (all four testbed cases; SI-009). The last `IP` reports
-//! the matured status.
+//! Spec readings (docs/spec-interpretations.md): the stream and states SI-009;
+//! the capped run SI-011, its strikes SI-045; role sign SI-003.
 
 use actus_model::{
     ContractReferenceRole, ContractTerms, ContractType, DayCountConvention, EventType,

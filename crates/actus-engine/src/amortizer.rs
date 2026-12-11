@@ -15,9 +15,9 @@ use rust_decimal::Decimal;
 use actus_model::{ContractTerms, EventType};
 
 use crate::fixed_income::{
-    interest_calculation_base_schedule, interest_schedule, principal_redemption_schedule,
-    rate_reset_schedule, scaling_index_schedule, Conventions, Observation, ObservedKind, RateReset,
-    ScheduledEvent, Timing,
+    fee_schedule, interest_calculation_base_schedule, interest_schedule,
+    principal_redemption_schedule, rate_reset_schedule, scaling_index_schedule, Conventions,
+    Observation, ObservedKind, RateReset, ScheduledEvent, Timing,
 };
 use crate::EngineError;
 
@@ -78,6 +78,7 @@ impl Slot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     InitialExchange,
+    FeePayment,
     PrincipalRedemption,
     InterestPayment,
     InterestCapitalization,
@@ -109,6 +110,7 @@ impl Kind {
     fn event_type(self) -> EventType {
         match self {
             Kind::InitialExchange => EventType::InitialExchange,
+            Kind::FeePayment => EventType::FeePayment,
             Kind::PrincipalRedemption => EventType::PrincipalRedemption,
             Kind::InterestPayment => EventType::InterestPayment,
             Kind::InterestCapitalization => EventType::InterestCapitalization,
@@ -156,6 +158,8 @@ fn rate_reset_kind(reset: RateReset) -> Kind {
 ///   interest.
 /// - The `IPCB` series, defined only for `IPCB = NTL`, unrolled from
 ///   `IPCBANX` to maturity without the maturity element.
+/// - The `FP` fee series `S(FEANX, FECL, MD)` with the maturity element,
+///   defined only for a non-zero `FER` (see [`fee_schedule`], SI-021).
 pub(crate) fn schedule(
     c: &Conventions,
     ied: NaiveDateTime,
@@ -188,6 +192,9 @@ pub(crate) fn schedule(
     }
     for timing in scaling_index_schedule(c, terms)? {
         slots.push(Slot::timed(Kind::ScalingIndexFixing, timing));
+    }
+    for timing in fee_schedule(c, ied, terms)? {
+        slots.push(Slot::timed(Kind::FeePayment, timing));
     }
     for timing in interest_calculation_base_schedule(c, terms)? {
         slots.push(Slot::timed(Kind::InterestCalculationBaseFixing, timing));

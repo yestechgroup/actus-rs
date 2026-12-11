@@ -1,225 +1,38 @@
 //! Independent oracle for the ACTUS fixed-income family (PAM, LAM, NAM,
 //! ANN) for differential testing (techspec sections 7.1 "PAM: Principal At
 //! Maturity", 7.2 "LAM: Linear Amortizer", 7.4 "NAM: Negative Amortizer",
-//! 7.5 "ANN: Annuity" and the section 3 utilities of `docs/actus.md` /
+//! 7.5 "ANN: Annuity" and the section 3 utilities of
 //! `vendor/actus/techspecs/actus-techspecs.tex`).
 //!
-//! ## Independence rules
+//! Invariants:
 //!
-//! This module implements the state transition functions, payoff functions
-//! and schedule utilities directly from the specification text. It
-//! deliberately shares nothing with `crates/actus-engine`: no helper
-//! functions, no schedule, day count or state code, no `actus_engine`
-//! imports. The only shared vocabulary is the `actus-model` type layer
-//! (`ContractTerms`, `Cycle`, the dictionary enums and the dictionary event
-//! sequence numbers of `EventType::priority`), because both sides must
-//! consume the same terms and the same dictionary data to be comparable.
+//! - **Independence.** The schedule, state transition and payoff functions
+//!   are written from the specification text and share nothing with
+//!   `actus-engine`; the only shared vocabulary is the `actus-model` type
+//!   layer (`ContractTerms`, `Cycle`, the dictionary enums and
+//!   `EventType::priority`).
+//! - **Numerical regime.** Two's-complement fixed point on `i128` with
+//!   truncating division, different by construction from the engine's
+//!   `rust_decimal`: money at scale 1e-9, rates and year fractions at 1e-18.
+//!   Each operation loses at most one unit in the last place. Over the corpus
+//!   bounds (at most 46 periods, a 0.2 rate cap, about 200 events) the
+//!   accumulated error stays below `3.4e-6` currency units and about `1e-15`
+//!   relative, so the gates compare every numeric quantity within
+//!   `|engine - oracle| <= 1e-5 + 1e-8 x max(|engine|, |oracle|)`, and event
+//!   types and times exactly.
 //!
-//! ## Numerical regime (different by construction from the engine)
+//! `docs/differential-testing.md` derives the bound and lists the scope
+//! (not covered: `AD`/`CE`, maturity inference, zero-coupon terms,
+//! `fixingDays`).
 //!
-//! The engine evaluates in variable-scale `rust_decimal` arithmetic. The
-//! oracle uses hand-rolled two's-complement fixed point on `i128` with
-//! truncating division:
-//!
-//! - money (payoffs, `NT`, `IPAC`, `PDIED`, `PRNXT`): scale 1e-9 (nano
-//!   currency units, `MONEY_DIGITS = 9`);
-//! - interest rates (`IPNR`, observations, `RRMLT`, `RRSP`, `RRNXT`):
-//!   scale 1e-18 (`RATE_DIGITS = 18`);
-//! - year fractions: scale 1e-18 (`YEAR_DIGITS = 18`).
-//!
-//! Every rescale, product and quotient truncates toward zero, so each
-//! operation loses at most one unit in the last place of its result scale.
-//! A single event chain performs at most three truncating money-scale
-//! operations (year fraction, accrual product, state update), and the
-//! corpus bounds contracts at 46 monthly periods with a 0.2 rate cap, so
-//! the interest-on-interest compounding of state error grows by at most
-//! the product of per-period growth factors `1 + r x Y` — at most
-//! `(1 + 0.2 x 31/360)^46 < 2.2 < 3 = e^1` across the longest four-year
-//! chain, unchanged from the v1 bound. The corpus carries at most 96 events
-//! per contract (monthly cycles produce up to two events per period plus
-//! resets, fixings and boundary events), so the accumulated absolute error
-//! stays below `96 x 3 x 1e-9 x 3 = 8.7e-7` currency units; the
-//! differential gate uses an absolute floor of `1e-5` (more than ten times
-//! that bound, and six orders of magnitude below any formula-level error).
-//! The annuity amount function adds only rate-scale truncations (the
-//! growth factors `G_k` and their inverses at scale 1e-18), a relative
-//! error around `m x 1e-18` with at most 36 remaining payments. Relative
-//! to the compared magnitude the oracle error is at most about `1e-15`
-//! (a 1e-18 year-fraction/rate ulp amplified by the at-most-4-year
-//! accrual window) and the engine's 96-bit decimal error is below `1e-25`,
-//! so a relative term of `1e-8` sits more than six orders of magnitude
-//! above numerical noise while staying far below the smallest meaningful
-//! divergence (a single miscounted day is `2.7e-3` relative). The derived
-//! comparison bound is `|engine - oracle| <= 1e-5 + 1e-8 x max(|engine|,
-//! |oracle|)` per numeric quantity; times and event types compare exactly.
-//!
-//! The v0.3 feature slices keep that bound. The `SC` series adds at most
-//! one event per month (46 more per contract), and the observed
-//! prepayments, penalties, `PRD`/`TD` and `IPCB` fixings a few more, so a
-//! contract carries at most about 150 events. The scaling multipliers
-//! (rate scale, at most about 1.4) and the `PPEF = A` redemption ratio each
-//! add one truncating money-scale operation to the events that use them.
-//! The accumulated absolute error then stays below
-//! `150 x 4 x 1e-9 x 3 x 1.4 = 2.6e-6`, still under the `1e-5` floor. The
-//! `AA` year fraction sums at most five per-year pieces, each truncated at
-//! the 1e-18 year scale, so it adds nothing measurable to the relative
-//! error; `30E360ISDA` and `28E336` are exact day counts like `30E360`.
-//!
-//! ## Scope (v3, honest)
-//!
-//! Covered: the fixed-income event set of PAM, LAM, NAM and ANN — `IED`,
-//! `PR`, `PRF` (ANN, `PRNXT` attribute absent), `IP`, `IPCI`, `IPCB`
-//! (`NTL`), `RR` (with the `RRPF`/`RRPC` period and `RRLF`/`RRLC` life
-//! bounds), `RRF`, `SC`, `PRD`, `TD`, the observed `PP` with its `PY`
-//! penalty, and `MD` — with role signs, the section 3 schedule (stubs,
-//! `EOMC`, `BDC`, `NC`/`MF` calendars), the `A365`, `A360`, `AA`, `30E360`,
-//! `30E360ISDA` and `28E336` day counts, the `NT`, `NTIED` and `NTL`
-//! interest calculation bases, the scaling multipliers `NSC`/`ISC`,
-//! progressed contracts (`IED` < `SD`, starting from the states at `t0`),
-//! the LAM redemption machinery (`PRNXT` constant, capped at the remaining
-//! notional), the NAM net-redemption machinery, the `prepaymentEffect`
-//! readings of SI-014 and the ANN annuity amount function over the
-//! reference `PRF` fixing series.
-//!
-//! Not covered: fees (`FER` set and non-zero is rejected with an error: the
-//! fixed-income engines schedule no `FP` event and never accrue `Feac`, so
-//! there is nothing to compare yet), observed analysis dates (`AD`) and
-//! credit events (`CE`, SI-015), LAM/NAM maturity inference and the LAM
-//! `PRNXT` default (the maturity and redemption attributes are required),
-//! NAM without `PRNXT`, the ANN amortization date `AMD` together with a
-//! maturity (an ANN without `MD` matures at `AMD`, the end of its lifetime
-//! `min(MD, AMD, ...)`; otherwise the maturity is required and dimensions
-//! the annuity), zero-coupon terms
-//! (`IPNR` absent; the corpus always carries a rate), `fixingDays`, and
-//! settlement currency conversion.
-//!
-//! ## Spec readings where the text required interpretation
-//!
-//! - The section 3.1 stub rule ("else `t_n` is removed from the schedule")
-//!   is applied to the last cyclic roll, with the schedule end `T` always
-//!   terminating the schedule; removing the terminal date itself would end
-//!   the contract before `MD`. This is the reading the official testbeds
-//!   pin (lam09 long stub, lam19 short stub).
-//! - The RR schedule terminates at maturity. The terminal schedule element
-//!   is the maturity date itself; neither the reference implementation nor
-//!   the official testbeds emit an `RR` event at maturity, so the terminal
-//!   element is not part of the RR event series.
-//! - The `MD` payoff of `docs/actus.md` section 7.1 prints
-//!   `Nsc - N + Isc Ipac + Feac`; the LaTeX techspec (authoritative for
-//!   formula shape) reads `Nsc Nt + Isc Ipac + Feac` over the signed
-//!   notional state, which is what both the engine and the testbeds
-//!   implement and what this oracle implements.
-//! - The section 3.4 calculation-time rule is applied uniformly: `SC*`
-//!   conventions calculate on the shifted date, `CS*` conventions on the
-//!   unshifted date, for every event kind including `IPCI` (techspec
-//!   section "Business Day Shift Convention": "calculation of the event
-//!   happens after the shift"). The engine implements the same rule for
-//!   every series; its initial differential run calculated intermediate
-//!   `IPCI` transitions on the unshifted date under `SC*` and lost the
-//!   `IP`/`IPCI` schedule deduplication with it, an engine defect fixed
-//!   against section 3.4 rather than tolerated here.
-//! - The `IPCI` series terminates at `IPCED` alone when `IPCED` precedes
-//!   the interest anchor, the reading the official testbeds pin (lam22,
-//!   nam19, ann14 capitalize at `IPCED` alone).
-//! - Events emitted before the initial exchange date mutate the state but
-//!   are not reported (ann09: the 2012-12-31 fixing applies to the state
-//!   and stays out of the event stream); the v1 oracle reported from the
-//!   status date instead, which diverged from the engine only for
-//!   schedule elements whose preceding business day shift moved the
-//!   emission before the initial exchange.
-//! - The effective same-timestamp order places the ANN principal fixing
-//!   `PRF` after the same-timestamp rate reset (ann15, ann16: the fixing
-//!   recalculates `PRNXT` from the rate the reset has just set),
-//!   deviating from the v1.4 dictionary sequence 5 of `PRF`; every other
-//!   kind orders by its dictionary sequence.
-//! - The `RR` rate update applies `min`/`max` clamps (`RRLF`/`RRLC`/
-//!   `RRPF`/`RRPC`) that the v1.4 dictionary does not model as terms; with
-//!   the clamps absent the update degenerates to the observed rate times
-//!   `RRMLT` plus `RRSP`, matching the engine.
-//! - The LAM `PR` row keeps `PRNXT` constant and caps the next payment at
-//!   the remaining notional magnitude once the notional is exhausted
-//!   (lam25 pays a zero redemption after full redemption, lam26 keeps the
-//!   unscaled payment while notional remains). The reported `PRNXT` state
-//!   is the unsigned attribute form the LAM engine carries; NAM and ANN
-//!   report the role-signed dictionary state.
-//! - The NAM `PR` row nets the accrued interest: `NT+ = NT- - (PRNXT- -
-//!   IPAC+)`, never recalculates the payment (nam17's negative redemptions
-//!   are legitimate) and caps the redemption at the remaining notional
-//!   (ann13; no NAM fixture is affected).
-//! - The techspec NAM/ANN `IP` schedule row builds the series as
-//!   `(u, v)` with `v = S(PRANX, PRCL, MD)`; the official fixtures pin a
-//!   different machinery: nam19 emits no `IP` events during the
-//!   capitalization phase and `ann01` pays interest exactly at the
-//!   redemption dates plus maturity. This oracle implements the
-//!   fixture-pinned machinery (the `IP` series runs from the interest
-//!   anchor to maturity with the IPCI calculation dates removed), which
-//!   the engine implements equally. Where that machinery places IPCI
-//!   calculation dates on redemption dates (the corpus NAM shape,
-//!   `IPANX = PRANX` with `IPCED` two cycles past the anchor — a shape no
-//!   official fixture exercises), the `PR` netting of `IPAC` and the
-//!   `IPCI` capitalization of the same accrual both apply; the strict
-//!   `(u, v)` row would instead pay an `IP` event at every redemption
-//!   date and leave `IPCI` a no-op there. The ambiguity is unpinned by
-//!   the testbeds and documented on both sides; the engine keeps the
-//!   fixture-pinned machinery.
-//! - The ANN annuity amount (techspec section "Annuity Amount Function")
-//!   is implemented from the spec formula
-//!   `A = (n + a) x prod g_i / (1 + sum_i prod_{j>=i} g_j)` over the
-//!   remaining redemption schedule `u_1..u_m` with `g_i = 1 + r x Y(u_i,
-//!   u_i+1)`; the algebraically equivalent form
-//!   `A = (n + a) / (1 + sum_{k=1..m-1} 1/G_k)` with
-//!   `G_k = prod_{j=1..k} g_j` is what the reference implementation
-//!   computes and what this oracle implements. The fixture-pinned
-//!   refinements: the numerator scale is `|NT + IPAC + grown|` where
-//!   `grown` accrues the live state to the next redemption time (the
-//!   same-date `IP` pays the interest portion separately), the rate is the
-//!   one in effect at the fixing time (future resets are not
-//!   anticipated), a fixing before `IED` resolves the annuity from the
-//!   attribute values without growth (ann09), and fixings exist only when
-//!   the `PRNXT` attribute is absent (one the day before the first
-//!   redemption emission, ann23, and one per rate reset date, ann15 —
-//!   evaluated after the reset by the dictionary sequence). With the
-//!   attribute present the payment stays constant (every recalculation
-//!   fixture is `PRNXT`-less).
-//! - Scaling (SI-016): every type starts from the `SCNT`/`SCIP` multipliers
-//!   (default 1) and the `SC` row re-fixes them to `O(SCMO, t) / SCCDD`, the
-//!   ratio form the official lam25/lam26 fixtures pin; the techspec spells
-//!   the update `(O - SCIED) / SCIED` with states starting from an index
-//!   level. `PR` and `MD` payoffs carry `Nsc`, `IP` and `MD` carry `Isc`; the
-//!   NAM/ANN notional falls by the unscaled net redemption (`STF_PR_NAM`).
-//! - The `PR`, `SC` and `IPCB` series drop the element calculated at the
-//!   maturity, which `MD` calculates, including a roll an `SC*` shift moves
-//!   onto the maturity (SI-017).
-//! - Progressed contracts (SI-018) start from the terms as at `t0`: `Nt =
-//!   sgn NT`, `Ipnr = IPNR`, `Ipcb` as at `IED`, `Ipac` the carried value or
-//!   the accrual on `Ipcb` since the last `IP` calculation time before `t0`;
-//!   every slot calculated before `t0` is history and is skipped, `IED`
-//!   included.
-//! - `PRD`/`TD` follow the PAM rows with the literal role sign (SI-001):
-//!   `PRD` pays `-sgn (PPRD + Ipac)` and keeps the accrual in `Ipac`; `TD`
-//!   pays `sgn (PTD + Ipac)` and zeroes `Nt`, `Ipac` and `Ipcb` but keeps
-//!   `Ipnr` (pam12, pam20). Events before the purchase, and at the purchase
-//!   date before `PRD` in the sequence, apply but are not reported (lam02);
-//!   nothing after `TD` is reported.
-//! - Observed prepayments (SI-012 to SI-014): a `PP` pays `sgn` times the
-//!   observed amount capped at the outstanding notional, accrues first and
-//!   re-fixes `Ipcb` unless the base is `NTL`; none is replayed under
-//!   `PPEF = N`. Each brings a `PY` before it (sequence 6 before 7) unless
-//!   the penalty type is absent or `N`: `A` pays `sgn PYRT`, `R` pays
-//!   `Y(Sd, t) Nt PYRT` and `I` pays `Y(Sd, t) Nt max(0, Ipnr -
-//!   O(RRMO, t))`, the signed notional carrying the role. Under `PPEF = A`
-//!   LAM and NAM scale `Prnxt` by `|Nt+| / |Nt-|` and ANN re-dimensions the
-//!   annuity over the remaining schedule.
-//! - The interest calculation base (SI-020): `NT` follows the notional;
-//!   `NTIED` starts at `sgn IPCBA` and follows `PR` and `PP` but not
-//!   `IPCI`; `NTL` starts at `sgn IPCBA` and changes only at the `IPCB`
-//!   fixings (`Ipcb+ = Nt-`). The ANN annuity grows the accrual on the
-//!   notional whatever the base.
+//! Spec readings (docs/spec-interpretations.md), implemented independently
+//! of the engine: SI-001, SI-011 to SI-014, SI-016 to SI-025, SI-027 to
+//! SI-029, SI-037 and SI-038.
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Weekday};
 use rust_decimal::Decimal;
 
-use actus_model::enums::{PenaltyType, PrepaymentEffect};
+use actus_model::enums::{FeeBasis, PenaltyType, PrepaymentEffect};
 use actus_model::{
     BusinessDayConvention, Calendar, ContractRole, ContractTerms, ContractType, Cycle, CyclePeriod,
     DayCountConvention, EndOfMonthConvention, EventType, InterestCalculationBase, ScalingEffect,
@@ -236,7 +49,7 @@ const YEAR_ONE: i128 = 1_000_000_000_000_000_000;
 /// One oracle event: dictionary event type, emission time, payoff and the
 /// post-event `NT`/`IPNR`/`IPAC`/`PRNXT` states, all numerics in their fixed
 /// point scales. The returned stream is ordered by (event time, effective
-/// sequence rank — see [`sequence_rank`]) per the techspec section "Event
+/// sequence rank, see `sequence_rank`) per the techspec section "Event
 /// Sequence"; state transitions themselves are applied in schedule
 /// calculation order, so a reported event's post-event state can reflect
 /// transitions of same-window events that sort after it by emission time.
@@ -264,6 +77,8 @@ pub struct OracleEvent {
     pub notional_scaling: i128,
     /// Post-event interest scaling multiplier `ISC`, rate fixed point.
     pub interest_scaling: i128,
+    /// Post-event accrued fee `FEAC`, money fixed point, role-signed.
+    pub fee_accrued: i128,
 }
 
 /// Converts oracle money fixed point to `Decimal` for comparison and
@@ -488,15 +303,13 @@ fn evaluate_family(
             terms.contract_type
         ));
     }
-    if terms.fee_rate.is_some_and(|rate| !rate.is_zero()) {
-        return Err("oracle scope excludes fees (the engines schedule no FP)".to_string());
-    }
     let dcc = terms
         .day_count_convention
         .ok_or("dayCountConvention required")?;
     let ied = terms
         .initial_exchange_date
         .ok_or("initialExchangeDate required")?;
+    let terms = &with_schedule_starts(terms, ied);
     // The lifetime ends at `min(MD, AMD, ...)` (techspec section "Contract
     // Lifetime"): an ANN without `MD` matures at its amortization date.
     let maturity = match (terms.maturity_date, terms.amortization_date) {
@@ -657,6 +470,18 @@ fn evaluate_family(
             ));
         }
     }
+    let fee = FeeTerms::of(terms, sgn)?;
+    let fee_times: Vec<(NaiveDateTime, NaiveDateTime)> = if fee.scheduled {
+        fee_series(terms, ied, maturity, eomc, bdc, calendar)
+    } else {
+        Vec::new()
+    };
+    let fee_calcs: Vec<NaiveDateTime> = fee_times.iter().map(|(calc, _)| *calc).collect();
+    slots.extend(fee_times.iter().map(|(calc, emit)| Slot {
+        kind: Kind::Fee,
+        calc: *calc,
+        emit: *emit,
+    }));
     slots.sort_by_key(|slot| (slot.calc, sequence_rank(slot.kind.event_type())));
     // Observed prepayments (techspec PAM schedule rows PP and PY): none
     // under `PPEF = N`; each brings a penalty at the same time unless the
@@ -722,11 +547,34 @@ fn evaluate_family(
         notional_scaling: rate_of(terms.notional_scaling_multiplier.unwrap_or(Decimal::ONE))?,
         interest_scaling: rate_of(terms.interest_scaling_multiplier.unwrap_or(Decimal::ONE))?,
         status_date: t0,
+        fee_accrued: 0,
+        fee_period_start: ied,
     };
     if progressed {
         progressed_state(
             terms, &mut state, mode, sgn, t0, maturity, dcc, eomc, bdc, calendar,
         )?;
+    }
+    if fee.active {
+        // Techspec PAM states table, `Feac` row (SI-021): the period in
+        // progress at `t0` started at the last fee date before `t0`.
+        if let Some(last) = fee_calcs.iter().copied().filter(|time| *time < t0).max() {
+            state.fee_period_start = last;
+        }
+        state.fee_accrued = match fee.carried {
+            Some(carried) => carried,
+            None if !progressed => 0,
+            None => match fee.basis {
+                FeeMode::Absolute(amount) => {
+                    absolute_fee(amount, state.fee_period_start, t0, &fee_calcs, dcc)?.unwrap_or(0)
+                }
+                FeeMode::Notional(rate) => interest(
+                    year_fraction(state.fee_period_start, t0, dcc)?,
+                    rate,
+                    state.notional,
+                )?,
+            },
+        };
     }
     let mut events = Vec::new();
     for slot in slots {
@@ -737,6 +585,20 @@ fn evaluate_family(
         }
         let year = year_fraction(state.status_date, slot.calc, dcc)?;
         let accrual = interest(year, state.rate, state.base)?;
+        // The `Feac` line every STF row carries (SI-021), on the states
+        // before the event; `IED` and earlier carry the initial value.
+        let fee_before = state.fee_accrued;
+        if fee.active && slot.calc > ied {
+            state.fee_accrued = match fee.basis {
+                FeeMode::Notional(rate) => {
+                    checked_add(fee_before, interest(year, rate, state.notional)?)?
+                }
+                FeeMode::Absolute(amount) => {
+                    absolute_fee(amount, state.fee_period_start, slot.calc, &fee_calcs, dcc)?
+                        .unwrap_or(fee_before)
+                }
+            };
+        }
         let payoff = match slot.kind {
             Kind::InitialExchange => {
                 let notional = money_of(
@@ -905,6 +767,7 @@ fn evaluate_family(
                 state.notional = 0;
                 state.accrued = 0;
                 state.base = 0;
+                state.fee_accrued = 0;
                 payoff
             }
             Kind::Penalty => {
@@ -968,14 +831,31 @@ fn evaluate_family(
                 }
                 paid
             }
+            Kind::Fee => {
+                // Techspec PAM FP row: `sgn FER` (`FEB = A`) or
+                // `FER Y(Sd, t) Nt + Feac` (`FEB = N`, the sum the accrual
+                // above has just formed); `Feac` restarts at zero.
+                state.accrued = checked_add(state.accrued, accrual)?;
+                let payoff = match fee.basis {
+                    FeeMode::Absolute(amount) => amount,
+                    FeeMode::Notional(_) => state.fee_accrued,
+                };
+                state.fee_accrued = 0;
+                state.fee_period_start = slot.calc;
+                payoff
+            }
             Kind::Maturity => {
                 let payoff = checked_add(
-                    scaled(state.notional_scaling, state.notional)?,
-                    scaled(state.interest_scaling, state.accrued)?,
+                    checked_add(
+                        scaled(state.notional_scaling, state.notional)?,
+                        scaled(state.interest_scaling, state.accrued)?,
+                    )?,
+                    state.fee_accrued,
                 )?;
                 state.notional = 0;
                 state.accrued = 0;
                 state.base = 0;
+                state.fee_accrued = 0;
                 payoff
             }
         };
@@ -992,6 +872,7 @@ fn evaluate_family(
                 calculation_base: state.base,
                 notional_scaling: state.notional_scaling,
                 interest_scaling: state.interest_scaling,
+                fee_accrued: state.fee_accrued,
             });
         }
     }
@@ -1246,6 +1127,7 @@ enum Kind {
     Penalty,
     /// A prepayment of the given unsigned money amount.
     Prepayment(i128),
+    Fee,
     Maturity,
 }
 
@@ -1265,6 +1147,7 @@ impl Kind {
             Kind::Termination => EventType::Termination,
             Kind::Penalty => EventType::PenalytPayment,
             Kind::Prepayment(_) => EventType::PrincipalPrepayment,
+            Kind::Fee => EventType::FeePayment,
             Kind::Maturity => EventType::Maturity,
         }
     }
@@ -1281,6 +1164,161 @@ struct State {
     notional_scaling: i128,
     interest_scaling: i128,
     status_date: NaiveDateTime,
+    /// Accrued fee `Feac`, money fixed point, role-signed.
+    fee_accrued: i128,
+    /// Start of the fee period in progress: the last `FP` applied, else
+    /// `IED` (`t^FP-` of the techspec `FEB = A` accrual, SI-021).
+    fee_period_start: NaiveDateTime,
+}
+
+/// How `FER` reads (dictionary `feeBasis`).
+#[derive(Debug, Clone, Copy)]
+enum FeeMode {
+    /// `FEB = A`: the role-signed amount paid at every `FP`, money scale.
+    Absolute(i128),
+    /// `FEB = N` (also an absent basis, SI-021): the annual rate on the
+    /// notional, rate scale.
+    Notional(i128),
+}
+
+/// The fee attributes of one evaluation.
+struct FeeTerms {
+    /// `FER` is set: `Feac` exists and accrues.
+    active: bool,
+    /// `FER` is set and non-zero: the `FP` series is defined.
+    scheduled: bool,
+    basis: FeeMode,
+    /// The role-signed `FEAC` attribute.
+    carried: Option<i128>,
+}
+
+impl FeeTerms {
+    fn of(terms: &ContractTerms, sgn: i128) -> Result<FeeTerms, String> {
+        let rate = terms.fee_rate.unwrap_or(Decimal::ZERO);
+        let basis = if terms.fee_basis == Some(FeeBasis::AbsoluteValue) {
+            FeeMode::Absolute(sgn * money_of(rate)?)
+        } else {
+            FeeMode::Notional(rate_of(rate)?)
+        };
+        Ok(FeeTerms {
+            active: terms.fee_rate.is_some(),
+            scheduled: !rate.is_zero(),
+            basis,
+            carried: match terms.fee_accrued {
+                Some(carried) => Some(sgn * money_of(carried)?),
+                None => None,
+            },
+        })
+    }
+}
+
+/// The start `s` of a cyclic schedule row, per the techspec cases of the
+/// PAM rows `FP`, `IP`, `IPCI`, `RR`, `RRF`, `SC` and the LAM rows `PR` and
+/// `IPCB`: undefined when the anchor and the cycle are both undefined,
+/// `IED + cycle` when only the anchor is undefined, else the anchor
+/// (SI-037).
+fn schedule_start(
+    anchor: Option<NaiveDateTime>,
+    cycle: Option<&Cycle>,
+    ied: NaiveDateTime,
+    eomc: EndOfMonthConvention,
+) -> Option<NaiveDateTime> {
+    if anchor.is_some() {
+        return anchor;
+    }
+    cycle.map(|cycle| roll(ied, 1, cycle, eomc))
+}
+
+/// The terms with the schedule starts `s` of the `IP`/`IPCI`, `PR`,
+/// `RR`/`RRF`, `SC` and `IPCB` rows written into their anchors, so every
+/// row and the `t^-` rules of the `Md`, `Prnxt` and `Ipac` states read the
+/// same start ([`schedule_start`]).
+fn with_schedule_starts(terms: &ContractTerms, ied: NaiveDateTime) -> ContractTerms {
+    let eomc = terms
+        .end_of_month_convention
+        .unwrap_or(EndOfMonthConvention::Sd);
+    let start = |anchor, cycle: &Option<Cycle>| schedule_start(anchor, cycle.as_ref(), ied, eomc);
+    let mut out = terms.clone();
+    out.cycle_anchor_date_of_interest_payment = start(
+        terms.cycle_anchor_date_of_interest_payment,
+        &terms.cycle_of_interest_payment,
+    );
+    out.cycle_anchor_date_of_principal_redemption = start(
+        terms.cycle_anchor_date_of_principal_redemption,
+        &terms.cycle_of_principal_redemption,
+    );
+    out.cycle_anchor_date_of_rate_reset = start(
+        terms.cycle_anchor_date_of_rate_reset,
+        &terms.cycle_of_rate_reset,
+    );
+    out.cycle_anchor_date_of_scaling_index = start(
+        terms.cycle_anchor_date_of_scaling_index,
+        &terms.cycle_of_scaling_index,
+    );
+    out.cycle_anchor_date_of_interest_calculation_base = start(
+        terms.cycle_anchor_date_of_interest_calculation_base,
+        &terms.cycle_of_interest_calculation_base,
+    );
+    out
+}
+
+/// The `FP` series (techspec PAM schedule row FP): `S(s, FECL, MD)` with
+/// `s = FEANX`, else `IED + FECL`; `S(FEANX, -, MD) = (FEANX, MD)` without
+/// a cycle; empty without either. The maturity element is kept (it is
+/// paid before `MD`, sequence 2 < 19); elements outside `[IED, MD]` are
+/// dropped. Pairs of calculation and emission time.
+fn fee_series(
+    terms: &ContractTerms,
+    ied: NaiveDateTime,
+    maturity: NaiveDateTime,
+    eomc: EndOfMonthConvention,
+    bdc: BusinessDayConvention,
+    calendar: Calendar,
+) -> Vec<(NaiveDateTime, NaiveDateTime)> {
+    let start = schedule_start(
+        terms.cycle_anchor_date_of_fee,
+        terms.cycle_of_fee.as_ref(),
+        ied,
+        eomc,
+    );
+    let raw = match (start, terms.cycle_of_fee.as_ref()) {
+        (None, _) => Vec::new(),
+        (Some(anchor), Some(cycle)) => {
+            schedule_series(anchor, cycle, maturity, eomc, bdc, calendar)
+        }
+        (Some(anchor), None) => {
+            let mut pairs = vec![(anchor, shift(anchor, bdc, calendar))];
+            if anchor < maturity {
+                pairs.push((maturity, maturity));
+            }
+            pairs
+        }
+    };
+    raw.into_iter()
+        .map(|(unshifted, emit)| (calculation_time(bdc, unshifted, emit), emit))
+        .filter(|(calc, _)| *calc >= ied && *calc <= maturity)
+        .collect()
+}
+
+/// The `FEB = A` accrual `Y(start, t) / Y(start, next) x amount` with
+/// `next` the first fee time after `t`; `None` when no fee time follows
+/// `t` or the period has no length (the state then keeps its value).
+fn absolute_fee(
+    amount: i128,
+    start: NaiveDateTime,
+    t: NaiveDateTime,
+    fee_times: &[NaiveDateTime],
+    dcc: DayCountConvention,
+) -> Result<Option<i128>, String> {
+    let Some(next) = fee_times.iter().copied().filter(|time| *time > t).min() else {
+        return Ok(None);
+    };
+    let period = year_fraction(start, next, dcc)?;
+    if period == 0 {
+        return Ok(None);
+    }
+    let elapsed = year_fraction(start, t, dcc)?;
+    Ok(Some(checked_div(checked_mul(amount, elapsed)?, period)?))
 }
 
 /// Appends the `IPCI` and `IP` series (techspec schedule rows IPCI/IP, PAM
@@ -1424,7 +1462,9 @@ pub(crate) fn schedule_series(
     calendar: Calendar,
 ) -> Vec<(NaiveDateTime, NaiveDateTime)> {
     if termination <= anchor {
-        return vec![(anchor, anchor)];
+        // `S(s, c, T)` is defined for `s < T`, with `T` its last element:
+        // an anchor at or past `T` leaves `T` alone (SI-038).
+        return vec![(termination, termination)];
     }
     let mut rolled = vec![anchor];
     let mut index: u64 = 0;
@@ -2036,6 +2076,56 @@ mod tests {
         let md = event_of(&events, EventType::Maturity, "2030-04-01T00:00:00");
         assert_eq!(md.payoff, 800_000_000_000);
         assert_eq!(md.notional, 0);
+    }
+
+    #[test]
+    fn lam_notional_fee_accrues_on_the_amortizing_notional() {
+        let mut terms = amortizing_terms(ContractType::Lam, "2030-04-01T00:00:00");
+        terms.next_principal_redemption_payment = Some(dec("100"));
+        terms.fee_rate = Some(dec("0.06"));
+        terms.fee_basis = Some(FeeBasis::NominalValue);
+        terms.cycle_of_fee = Some(cycle_of(2, CyclePeriod::Month, 0));
+        let events = evaluate_lam(&terms, &[]).expect("lam evaluation");
+        // FP at IED + 2M and at maturity: 6 % on 1000 for 31 days and on
+        // 900 for 28 days (3372 / 365), then on 800 for 31 days.
+        let fp = event_of(&events, EventType::FeePayment, "2030-03-01T00:00:00");
+        assert!((fp.payoff - 9_238_356_164).abs() <= 2, "{fp:?}");
+        assert_eq!(fp.fee_accrued, 0);
+        let pr = event_of(
+            &events,
+            EventType::PrincipalRedemption,
+            "2030-02-01T00:00:00",
+        );
+        assert!((pr.fee_accrued - 5_095_890_410).abs() <= 2, "{pr:?}");
+        let last = event_of(&events, EventType::FeePayment, "2030-04-01T00:00:00");
+        assert!((last.payoff - 4_076_712_328).abs() <= 2, "{last:?}");
+        let md = event_of(&events, EventType::Maturity, "2030-04-01T00:00:00");
+        assert_eq!(md.payoff, 800_000_000_000);
+    }
+
+    #[test]
+    fn pam_absolute_fee_pays_the_signed_amount_and_accrues_pro_rata() {
+        let mut terms = dec_oracle_terms(ContractType::Pam);
+        terms.contract_role = Some(ContractRole::Rpl);
+        terms.maturity_date = Some(t("2030-07-01T00:00:00"));
+        terms.cycle_anchor_date_of_interest_payment = Some(t("2030-04-01T00:00:00"));
+        terms.cycle_of_interest_payment = Some(cycle_of(3, CyclePeriod::Month, 0));
+        terms.fee_rate = Some(dec("5"));
+        terms.fee_basis = Some(FeeBasis::AbsoluteValue);
+        terms.cycle_anchor_date_of_fee = Some(t("2030-02-01T00:00:00"));
+        terms.cycle_of_fee = Some(cycle_of(3, CyclePeriod::Month, 1));
+        let events = evaluate_pam(&terms, &[]).expect("pam evaluation");
+        let fees: Vec<&OracleEvent> = events
+            .iter()
+            .filter(|event| event.event_type == EventType::FeePayment)
+            .collect();
+        assert_eq!(fees.len(), 3, "02-01, 05-01 and the short stub at MD");
+        assert!(fees.iter().all(|fee| fee.payoff == -5_000_000_000));
+        // 59 of the 89 days from 2030-02-01 to 2030-05-01.
+        let ip = event_of(&events, EventType::InterestPayment, "2030-04-01T00:00:00");
+        assert!((ip.fee_accrued + 3_314_606_741).abs() <= 2, "{ip:?}");
+        let md = event_of(&events, EventType::Maturity, "2030-07-01T00:00:00");
+        assert_eq!(md.payoff, -1_000_000_000_000);
     }
 
     #[test]

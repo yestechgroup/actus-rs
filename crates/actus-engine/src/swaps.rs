@@ -1,37 +1,28 @@
 //! SWAPS: Swap (ACTUS techspec sections 4 "Contract Composition", 6 "Child
 //! Contract Observer" and 7.13 "SWAPS: Swap").
 //!
-//! A SWAPS contract combines two child contracts — the first leg
+//! A SWAPS contract combines two child contracts, the first leg
 //! (`CTST^FirstLeg_Contract`) and the second leg (`CTST^SecondLeg_Contract`)
-//! referenced through the `contractStructure` attribute — and evaluates them
-//! through the child contract observer `U_ev`: each leg's event stream is
-//! produced by the leg's own contract engine, with the parent's contract
-//! role propagated into the child evaluation (techspec Example 14: a parent
-//! `CNTRL=PFL` evaluates the first leg with `CNTRL=RPL`). Per dictionary
-//! Table 1 the `RFL` (receive first leg) parent carries sign `+1` and
-//! evaluates the first leg as `RPA` / second leg as `RPL`; `PFL` (pay first
-//! leg) carries `-1` and flips the assignment.
+//! referenced through `contractStructure`, and evaluates them through the
+//! child contract observer `U_ev`: each leg runs through its own engine, with
+//! the parent's role propagated into the child (`RFL` `+1` runs the first leg
+//! as `RPA`, the second as `RPL`; `PFL` `-1` flips them).
 //!
-//! The merged parent stream follows the settlement mode `DS` resolved
-//! against the official testbed:
+//! The merged stream follows the settlement mode `DS`:
 //!
-//! - `D` (cash / pay-as-you-go settlement, swaps01 to swaps10): the leg
-//!   events pass through unmerged — congruent events (same time and event
-//!   type) stay separate rows, each carrying its leg's post-event state.
-//! - `S` (single-settlement mode, swaps11): congruent `IED`, `IP`, `PR` and
-//!   `MD` events merge into aggregate events `z_m^tau` (techspec 7.13;
-//!   other congruent events, such as same-day resets, stay leg events,
-//!   SI-042). The aggregate payoff sums
-//!   the leg payoffs, the aggregate notional state sums the leg notionals,
-//!   and the interest-bearing states (`IPNR`, `IPAC`) collapse to the
-//!   parent's own (unset, hence zero) values: the parent swap carries no
-//!   interest state of its own.
+//! - `D` (cash, pay as you go): leg events pass through unmerged, each with
+//!   its leg's post-event state;
+//! - `S` (single settlement): congruent `IED`, `IP`, `PR` and `MD` events
+//!   (same time and type) merge into aggregate events summing payoffs and
+//!   notionals, with the parent's own, zero, interest states
+//!   (`swaps::merge_congruent`); other congruent events stay leg events.
 //!
-//! Parent-level purchase and termination (swaps09, swaps10) act as an
-//! observation window around the leg streams: leg events before `PRD`
-//! (and those at its time that precede it in the sequence, SI-041)
-//! respectively after `TD` are not observed, the parent `PRD`/`TD` event is
-//! emitted once with the role-signed price as payoff and a zeroed state.
+//! A parent `PRD`/`TD` is an observation window around the leg streams (leg
+//! events at the `PRD` time that precede it in the sequence are outside it)
+//! and is emitted once with the role-signed price and a zeroed state.
+//!
+//! Spec readings (docs/spec-interpretations.md): leg roles, settlement modes
+//! and the parent window SI-036, SI-025, SI-041, SI-042; role sign SI-003.
 
 use rust_decimal::Decimal;
 

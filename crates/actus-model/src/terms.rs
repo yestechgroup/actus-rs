@@ -7,9 +7,10 @@
 
 use crate::cycle::Cycle;
 use crate::enums::{
-    ArrayFixVar, ArrayIncDec, BusinessDayConvention, Calendar, ContractPerformance,
-    ContractReferenceRole, ContractReferenceType, ContractRole, CreditEventType, CyclePoint,
-    DayCountConvention, DeliverySettlement, EndOfMonthConvention, FeeBasis, GuaranteedExposure,
+    ArrayFixVar, ArrayIncDec, BoundaryDirection, BoundaryEffect, BoundaryLeg,
+    BusinessDayConvention, Calendar, ContractPerformance, ContractReferenceRole,
+    ContractReferenceType, ContractRole, CreditEventType, CyclePoint, DayCountConvention,
+    DeliverySettlement, EndOfMonthConvention, FeeBasis, GuaranteedExposure,
     InterestCalculationBase, OptionExerciseType, OptionType, PenaltyType, PrepaymentEffect,
     ScalingEffect,
 };
@@ -24,6 +25,36 @@ use serde::{Deserialize, Serialize};
 /// Field docs map each attribute to its dictionary acronym; `fixingDays` is
 /// carried by the testbeds but missing from dictionary v1.4 (see the crate
 /// documentation for the full gap list).
+///
+/// Terms deserialize from a testbed or wire `terms` object: camelCase keys,
+/// decimals as strings or numbers, timestamps as `YYYY-MM-DDTHH:MM:SS`,
+/// cycles in the ACTUS notation and enums as dictionary tokens.
+///
+/// ```
+/// use actus_model::{ContractRole, ContractTerms, ContractType, Cycle, DayCountConvention};
+/// use rust_decimal::Decimal;
+///
+/// let terms: ContractTerms = serde_json::from_str(r#"{
+///     "contractType": "PAM", "contractID": "pam-1", "contractRole": "RPA",
+///     "statusDate": "2025-12-31T00:00:00",
+///     "initialExchangeDate": "2026-01-01T00:00:00",
+///     "maturityDate": "2027-01-01T00:00:00",
+///     "notionalPrincipal": "1000", "nominalInterestRate": 0.05,
+///     "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+///     "cycleOfInterestPayment": "P6ML0",
+///     "dayCountConvention": "30E360", "currency": "USD"
+/// }"#)?;
+///
+/// assert_eq!(terms.contract_type, ContractType::Pam);
+/// assert_eq!(terms.contract_role, Some(ContractRole::Rpa));
+/// assert_eq!(terms.notional_principal, Some(Decimal::from(1000)));
+/// assert_eq!(terms.nominal_interest_rate, Some(Decimal::new(5, 2)));
+/// assert_eq!(terms.cycle_of_interest_payment, Some("P6ML0".parse::<Cycle>()?));
+/// assert_eq!(terms.day_count_convention, Some(DayCountConvention::ThirtyE360));
+/// // Attributes the object leaves out are `None`.
+/// assert_eq!(terms.purchase_date, None);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContractTerms {
     /// ACTUS attribute `CT` — Contract Type (required).
@@ -902,6 +933,64 @@ pub struct ContractTerms {
         skip_serializing_if = "Option::is_none"
     )]
     pub cycle_point_of_rate_reset: Option<CyclePoint>,
+    /// ACTUS attribute `BV` — Boundary Value (`BCS`): the underlying value
+    /// whose crossing triggers the boundary effect. The `MAR` reading uses
+    /// it as the minimum transfer amount of a margin call (SI-032).
+    #[serde(
+        rename = "boundaryValue",
+        default,
+        deserialize_with = "decimal_option::deserialize",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub boundary_value: Option<Decimal>,
+    /// ACTUS attribute `BDR` — Boundary Direction (`BCS`).
+    #[serde(
+        rename = "boundaryDirection",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub boundary_direction: Option<BoundaryDirection>,
+    /// ACTUS attribute `BEF` — Boundary Effect (`BCS`).
+    #[serde(
+        rename = "boundaryEffect",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub boundary_effect: Option<BoundaryEffect>,
+    /// ACTUS attribute `BLIA` — Boundary Leg Initially Active (`BCS`,
+    /// dictionary default: no active leg).
+    #[serde(
+        rename = "boundaryLegInitiallyActive",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub boundary_leg_initially_active: Option<BoundaryLeg>,
+    /// ACTUS attribute `BMANX` — Boundary Monitoring Anchor Date (`BCS`;
+    /// the `MAR` margining schedule anchor, SI-032).
+    #[serde(
+        rename = "boundaryMonitoringAnchorDate",
+        default,
+        deserialize_with = "timestamp_option::deserialize",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub boundary_monitoring_anchor_date: Option<NaiveDateTime>,
+    /// ACTUS attribute `BMCL` — Boundary Monitoring Cycle (`BCS`; the `MAR`
+    /// margining cycle, SI-032).
+    #[serde(
+        rename = "boundaryMonitoringCycle",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub boundary_monitoring_cycle: Option<Cycle>,
+    /// ACTUS attribute `BMED` — Boundary Monitoring End Date (`BCS`; the
+    /// last `MAR` margining date, SI-032).
+    #[serde(
+        rename = "boundaryMonitoringEndDate",
+        default,
+        deserialize_with = "timestamp_option::deserialize",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub boundary_monitoring_end_date: Option<NaiveDateTime>,
 }
 
 /// One entry of the `contractStructure` attribute `CTS` (dictionary
@@ -1175,6 +1264,13 @@ impl ContractTerms {
             cycle_of_optionality: None,
             cycle_point_of_interest_payment: None,
             cycle_point_of_rate_reset: None,
+            boundary_value: None,
+            boundary_direction: None,
+            boundary_effect: None,
+            boundary_leg_initially_active: None,
+            boundary_monitoring_anchor_date: None,
+            boundary_monitoring_cycle: None,
+            boundary_monitoring_end_date: None,
         }
     }
 
@@ -1183,7 +1279,7 @@ impl ContractTerms {
     /// Builders use this against the generated applicability tables to enforce
     /// required and applicable sets.
     #[must_use]
-    pub fn presence(&self) -> [(&'static str, bool); 108] {
+    pub fn presence(&self) -> [(&'static str, bool); 115] {
         [
             ("contractType", true),
             ("contractID", self.contract_id.is_some()),
@@ -1417,6 +1513,25 @@ impl ContractTerms {
             (
                 "cyclePointOfRateReset",
                 self.cycle_point_of_rate_reset.is_some(),
+            ),
+            ("boundaryValue", self.boundary_value.is_some()),
+            ("boundaryDirection", self.boundary_direction.is_some()),
+            ("boundaryEffect", self.boundary_effect.is_some()),
+            (
+                "boundaryLegInitiallyActive",
+                self.boundary_leg_initially_active.is_some(),
+            ),
+            (
+                "boundaryMonitoringAnchorDate",
+                self.boundary_monitoring_anchor_date.is_some(),
+            ),
+            (
+                "boundaryMonitoringCycle",
+                self.boundary_monitoring_cycle.is_some(),
+            ),
+            (
+                "boundaryMonitoringEndDate",
+                self.boundary_monitoring_end_date.is_some(),
             ),
         ]
     }
@@ -1777,6 +1892,41 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    /// The `BCS` boundary terms (dictionary group "Boundary") deserialize,
+    /// count in the presence list and round-trip.
+    #[test]
+    fn boundary_terms_deserialize_and_round_trip() {
+        use crate::enums::{BoundaryDirection, BoundaryEffect, BoundaryLeg};
+        let terms: ContractTerms = serde_json::from_value(serde_json::json!({
+            "contractType": "BCS",
+            "boundaryValue": "120",
+            "boundaryDirection": "INCR",
+            "boundaryEffect": "INSEL",
+            "boundaryLegInitiallyActive": "Null",
+            "boundaryMonitoringAnchorDate": "2026-01-01",
+            "boundaryMonitoringCycle": "P1ML0",
+            "boundaryMonitoringEndDate": "2026-12-01T00:00:00"
+        }))
+        .expect("boundary terms parse");
+        assert_eq!(terms.boundary_value, Some(Decimal::from(120)));
+        assert_eq!(terms.boundary_direction, Some(BoundaryDirection::FromBelow));
+        assert_eq!(
+            terms.boundary_effect,
+            Some(BoundaryEffect::KnockInSecondLeg)
+        );
+        assert_eq!(terms.boundary_leg_initially_active, Some(BoundaryLeg::Null));
+        assert_eq!(
+            terms.boundary_monitoring_cycle,
+            Some(Cycle::parse("P1ML0").unwrap())
+        );
+        let set = terms.presence().into_iter().filter(|(_, s)| *s).count();
+        // contractType plus the seven boundary terms.
+        assert_eq!(set, 8);
+        let wire = serde_json::to_value(&terms).expect("wire");
+        let back: ContractTerms = serde_json::from_value(wire).expect("round trip");
+        assert_eq!(back, terms);
     }
 
     #[test]

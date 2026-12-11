@@ -31,8 +31,41 @@ pub trait ContractEngine {
 /// Registration-based dispatch: engines are looked up by
 /// [`ContractEngine::contract_type`], evaluated, and their events sorted.
 /// Evaluation is deterministic because registration order is fixed and the
-/// final event order comes from [`sort_events`], never from iteration order
-/// of hashed containers.
+/// final event order comes from [`sort_events`](crate::event::sort_events),
+/// never from iteration order of hashed containers.
+///
+/// ```
+/// use actus_engine::risk::StateProvider;
+/// use actus_engine::EngineRegistry;
+/// use actus_model::{ContractTerms, EventType};
+/// use rust_decimal::Decimal;
+///
+/// let terms: ContractTerms = serde_json::from_str(r#"{
+///     "contractType": "PAM", "contractID": "pam-1", "contractRole": "RPA",
+///     "statusDate": "2025-12-31T00:00:00",
+///     "initialExchangeDate": "2026-01-01T00:00:00",
+///     "maturityDate": "2027-01-01T00:00:00",
+///     "contractDealDate": "2025-12-01T00:00:00",
+///     "notionalPrincipal": "1000", "nominalInterestRate": "0.05",
+///     "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+///     "cycleOfInterestPayment": "P6ML0",
+///     "dayCountConvention": "30E360", "currency": "USD"
+/// }"#)?;
+///
+/// let registry = EngineRegistry::with_all_engines();
+/// let events = registry.evaluate(&terms, &StateProvider::new())?;
+///
+/// // The lender pays out the notional, receives half-yearly interest, and
+/// // gets the notional back at maturity.
+/// let flows: Vec<_> = events.iter().map(|e| (e.event_type, e.payoff)).collect();
+/// assert_eq!(flows, [
+///     (EventType::InitialExchange, Decimal::from(-1000)),
+///     (EventType::InterestPayment, Decimal::from(25)),
+///     (EventType::InterestPayment, Decimal::from(25)),
+///     (EventType::Maturity, Decimal::from(1000)),
+/// ]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Default)]
 pub struct EngineRegistry {
     engines: Vec<Box<dyn ContractEngine>>,
@@ -44,8 +77,9 @@ impl EngineRegistry {
         Self::default()
     }
 
-    /// A registry with every contract type engine of this crate (18 of the
-    /// 21 dictionary types; BCS, CDSWP and MAR have no engine yet).
+    /// A registry with every contract type engine of this crate: all 21
+    /// dictionary types. BCS, CDSWP and MAR are preview (tier C) readings
+    /// without a techspec section or testbed (SI-030 to SI-033).
     ///
     /// This is the registry [`evaluate`] uses, and the one the conformance
     /// harness and the WASM bindings use.
@@ -70,6 +104,9 @@ impl EngineRegistry {
         registry.register(Box::new(crate::futur::FuturEngine));
         registry.register(Box::new(crate::ceg::CegEngine));
         registry.register(Box::new(crate::cec::CecEngine));
+        registry.register(Box::new(crate::bcs::BcsEngine));
+        registry.register(Box::new(crate::cdswp::CdswpEngine));
+        registry.register(Box::new(crate::mar::MarEngine));
         registry
     }
 
@@ -101,10 +138,45 @@ impl EngineRegistry {
 /// Evaluates a contract with every engine of this crate
 /// ([`EngineRegistry::with_all_engines`]).
 ///
+/// The risk factor provider supplies market observations and observed
+/// events; [`StateProvider::new`](crate::risk::StateProvider::new) supplies
+/// none, which is enough for a fixed-rate contract.
+///
+/// ```
+/// use actus_engine::risk::StateProvider;
+/// use actus_engine::state::ContractStatus;
+/// use actus_model::{ContractTerms, EventType};
+///
+/// let terms: ContractTerms = serde_json::from_str(r#"{
+///     "contractType": "PAM", "contractID": "pam-1", "contractRole": "RPA",
+///     "statusDate": "2025-12-31T00:00:00",
+///     "initialExchangeDate": "2026-01-01T00:00:00",
+///     "maturityDate": "2027-01-01T00:00:00",
+///     "contractDealDate": "2025-12-01T00:00:00",
+///     "notionalPrincipal": "1000", "nominalInterestRate": "0.05",
+///     "cycleAnchorDateOfInterestPayment": "2026-07-01T00:00:00",
+///     "cycleOfInterestPayment": "P6ML0",
+///     "dayCountConvention": "30E360", "currency": "USD"
+/// }"#)?;
+///
+/// let events = actus_engine::evaluate(&terms, &StateProvider::new())?;
+///
+/// assert_eq!(events.len(), 4);
+/// let md = events.last().expect("a maturity event");
+/// assert_eq!(md.event_type, EventType::Maturity);
+/// assert_eq!(md.time.to_string(), "2027-01-01 00:00:00");
+/// assert_eq!(md.payoff.to_string(), "1000");
+/// // The post-event state: the notional is repaid and the contract matured.
+/// assert!(md.state.notional_principal.is_zero());
+/// assert_eq!(md.state.contract_status, ContractStatus::Matured);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
 /// # Errors
-/// [`EngineError::UnsupportedContractType`] for a type without an engine
-/// (BCS, CDSWP, MAR), otherwise whatever the type's engine reports (for
-/// example [`EngineError::MissingAttribute`]).
+/// Whatever the type's engine reports (for example
+/// [`EngineError::MissingAttribute`]). Every dictionary type has an engine,
+/// so [`EngineError::UnsupportedContractType`] only arises from registries
+/// built without some engines.
 pub fn evaluate(
     terms: &ContractTerms,
     risk: &dyn RiskFactorProvider,
@@ -155,12 +227,14 @@ mod tests {
         }
     }
 
+    /// BCS, CDSWP and MAR were the last types without an engine; with
+    /// empty terms their preview engines report the missing structure.
     #[test]
-    fn types_without_an_engine_are_reported_as_unsupported() {
+    fn preview_types_reach_their_engines() {
         for contract_type in [ContractType::Bcs, ContractType::Cdswp, ContractType::Mar] {
             let err = evaluate(&terms_of(contract_type), &StateProviderStub).unwrap_err();
             assert!(
-                matches!(err, EngineError::UnsupportedContractType(t) if t == contract_type),
+                matches!(err, EngineError::MissingAttribute("contractStructure")),
                 "{contract_type:?}: {err}"
             );
         }
@@ -185,7 +259,8 @@ mod tests {
             assert_eq!(unsupported, !registered, "{contract_type:?}");
             reached += usize::from(registered);
         }
-        assert_eq!(reached, 18, "one engine per supported type");
+        assert_eq!(reached, 21, "one engine per dictionary type");
+        assert_eq!(reached, ContractType::ALL.len());
     }
 
     #[test]

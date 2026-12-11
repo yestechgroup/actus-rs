@@ -5,31 +5,25 @@
 //! interest on the constant notional. The event schedule covers `IED`, the
 //! `IPCI` capitalization series while `IPCED` is in the future, the `IP`
 //! interest series anchored at `IPANX`, the `RR` rate reset series anchored
-//! at `RRANX`, the `SC` scaling index series anchored at `SCANX` (SI-016),
-//! the purchase/termination pair `PRD`/`TD` and `MD`.
+//! at `RRANX`, the `SC` scaling index series anchored at `SCANX`, the `FP` fee
+//! series anchored at `FEANX`, the purchase/termination pair `PRD`/`TD` and
+//! `MD`.
 //!
-//! Conventions implemented here, resolved against the official testbed:
+//! Invariants:
 //!
-//! - Contract role sign: `RPA` carries sign `+1`, `RPL` sign `-1`; the
-//!   notional state `NT` is signed (`sgn x NT`), the `IED` payoff is
-//!   `-sgn x (NT + PDIED)` and `IP` payoffs are `IPAC + Y x IPNR x NT`, so a
-//!   lender (RPA) pays out principal and receives interest (testbed pam01,
-//!   pam03).
-//! - `CS*` business day conventions calculate payoffs and accrual anchors on
-//!   the unshifted schedule and emit events at the shifted dates; `SC*`
-//!   conventions shift first and calculate on the shifted dates (pam06 to
-//!   pam11).
-//! - Every state transition advances the accrual anchor `SD` to the event
-//!   calculation time, so a same-timestamp `IP` before `RR` (dictionary event
-//!   sequence) accrues with the pre-reset rate and the reset applies to the
-//!   next accrual period (pam21 to pam24).
-//! - `TD` zeroes `NT`/`IPAC` but keeps `IPNR`, and suppresses all events
-//!   after it (pam12, pam20); the techspec's `TD` row resets `IPNR`, which
-//!   the reference implementation does not do.
-//! - When `PRD` is set, events before the purchase date are not observed
-//!   (pam12, pam20); when `IED` lies before the status date the contract is
-//!   evaluated progressed from `t0` with the states-at-t0 initialisation
-//!   (pam13).
+//! - the notional state is role-signed (`Nt = sgn x NT`; `RPA` `+1`, `RPL`
+//!   `-1`), so a lender pays out the principal at `IED` and receives the
+//!   interest;
+//! - every state transition accrues up to its calculation time and advances
+//!   the accrual anchor `Sd`;
+//! - events before `IED` or `PRD` apply to the state but are not reported, and
+//!   nothing after `TD` is.
+//!
+//! Spec readings (docs/spec-interpretations.md): role sign and `PRD`/`TD`
+//! payoffs SI-001, SI-003, SI-004; schedules SI-017, SI-022, SI-023, SI-028;
+//! same-timestamp order SI-024; reporting windows SI-025; observed events
+//! SI-012 to SI-015; scaling SI-016; progressed contracts SI-018; day counts
+//! SI-019; fees SI-021; default anchors SI-037.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
@@ -108,6 +102,7 @@ impl Slot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     InitialExchange,
+    FeePayment,
     InterestPayment,
     InterestCapitalization,
     RateReset,
@@ -137,6 +132,7 @@ impl Kind {
     fn event_type(self) -> EventType {
         match self {
             Kind::InitialExchange => EventType::InitialExchange,
+            Kind::FeePayment => EventType::FeePayment,
             Kind::InterestPayment => EventType::InterestPayment,
             Kind::InterestCapitalization => EventType::InterestCapitalization,
             Kind::RateReset => EventType::RateResetVariable,
@@ -176,6 +172,8 @@ impl ContractEngine for PamEngine {
         terms: &ContractTerms,
         risk: &dyn RiskFactorProvider,
     ) -> Result<Vec<ContractEvent>, EngineError> {
+        let resolved = fixed_income::with_default_anchors(terms)?;
+        let terms = resolved.as_ref();
         let ctx = Context::new(terms)?;
         fixed_income::evaluate_schedule(
             ctx.ied,
@@ -183,6 +181,7 @@ impl ContractEngine for PamEngine {
             ctx.schedule(terms)?,
             risk,
             terms,
+            fixed_income::Fees::new(&ctx.conventions(), ctx.ied, ctx.sgn, terms)?,
             || progressed_initial(&ctx, terms),
             || Ok(initial_state(terms)),
             |state, slot| ctx.apply(state, slot, terms, risk),
@@ -279,6 +278,10 @@ impl Context {
         // The `SC` series (techspec PAM schedule row SC, SI-016).
         for timing in scaling_index_schedule(&self.conventions(), terms)? {
             slots.push(Slot::timed(Kind::ScalingIndexFixing, timing));
+        }
+        // The `FP` series (techspec PAM schedule row FP, SI-021).
+        for timing in fixed_income::fee_schedule(&self.conventions(), self.ied, terms)? {
+            slots.push(Slot::timed(Kind::FeePayment, timing));
         }
         slots.sort_by_key(|slot| (slot.calc, slot.kind.priority()));
         Ok(slots)
@@ -394,6 +397,7 @@ impl Context {
                     .ok_or(EngineError::MissingAttribute("nextResetRate"))?;
                 Decimal::ZERO
             }
+            Kind::FeePayment => fixed_income::apply_fee_payment(state, accrual, self.sgn, terms)?,
             Kind::ScalingIndexFixing => {
                 fixed_income::apply_scaling_index_fixing(state, accrual, slot.calc, terms, risk)?
             }

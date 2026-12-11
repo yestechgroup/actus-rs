@@ -6,27 +6,22 @@
 //! contract type, a seed contract and a sequence of mutations. Every choice is
 //! a pure function of the bytes, so a failing input replays exactly.
 //!
-//! **Seeds.** Every official testbed case of `vendor/actus/tests/*.json`,
-//! the ACTUS Explorer default terms of each of the 18 engine types
+//! **Seeds.** Every official testbed case of `vendor/actus/tests/*.json`, the
+//! ACTUS Explorer default terms of each of the 21 engine types
 //! ([`actus_wasm::specs::default_terms_json`]), and the hand-written seeds in
-//! `seeds/*.json`. The hand-written seeds come from each engine's unit tests
-//! and come with a scenario. They give the ten types without a testbed
-//! (whose Explorer defaults mostly fail to evaluate) realistic starting
-//! shapes, and every one of them evaluates to a non-empty event stream (see
-//! the `hand_written_seeds_evaluate` test).
+//! `seeds/*.json`. The hand-written seeds come from each engine's unit tests,
+//! with a scenario, and give the thirteen types without a testbed realistic
+//! starting shapes; each evaluates to a non-empty event stream (the
+//! `hand_written_seeds_evaluate` test).
 //!
-//! **Mutations.** A mutation sets, replaces or removes one attribute, either
-//! at the top level or inside a `contractStructure` child. New values follow
-//! the attribute's declared dictionary type, with extreme values favoured:
-//!
-//! - decimals near `Decimal::MAX`, `1e-28`, zero and negatives;
-//! - dates from year 1 to 9999, leap days and month ends;
-//! - cycles of length 1 up to `u32::MAX`, every period and stub;
-//! - arrays from empty up to 64 elements.
-//!
-//! Enum values are mostly taken from the dictionary's `allowedValues`. A few
-//! mutations deliberately produce the wrong JSON type, to exercise
-//! rejection.
+//! **Mutations.** A mutation sets, replaces or removes one attribute, at the
+//! top level or inside a `contractStructure` child. New values follow the
+//! attribute's dictionary type, favouring extremes: decimals near
+//! `Decimal::MAX`, `1e-28`, zero and negatives; dates from year 1 to 9999, leap
+//! days and month ends; cycles of length 1 up to `u32::MAX`, every period and
+//! stub; arrays of up to 64 elements. Enum values mostly come from the
+//! dictionary's `allowedValues`; a few mutations deliberately produce the wrong
+//! JSON type, to exercise rejection.
 //!
 //! **Scenario.** A risk-factor scenario is generated alongside the terms:
 //! series for every market object code and currency pair the terms mention,
@@ -162,7 +157,7 @@ fn dictionary() -> &'static BTreeMap<String, AttributeDef> {
 }
 
 /// The contract types with an engine, in a fixed order.
-pub const ENGINE_TYPES: [ContractType; 18] = [
+pub const ENGINE_TYPES: [ContractType; 21] = [
     ContractType::Pam,
     ContractType::Lam,
     ContractType::Lax,
@@ -181,6 +176,9 @@ pub const ENGINE_TYPES: [ContractType; 18] = [
     ContractType::Futur,
     ContractType::Ceg,
     ContractType::Cec,
+    ContractType::Bcs,
+    ContractType::Cdswp,
+    ContractType::Mar,
 ];
 
 const TESTBEDS: [(&str, &str); 8] = [
@@ -218,14 +216,17 @@ const TESTBEDS: [(&str, &str); 8] = [
     ),
 ];
 
-const HAND_WRITTEN: [&str; 11] = [
+const HAND_WRITTEN: [&str; 14] = [
+    include_str!("../seeds/bcs.json"),
     include_str!("../seeds/capfl.json"),
+    include_str!("../seeds/cdswp.json"),
     include_str!("../seeds/cec.json"),
     include_str!("../seeds/ceg.json"),
     include_str!("../seeds/com.json"),
     include_str!("../seeds/futur.json"),
     include_str!("../seeds/fxout.json"),
     include_str!("../seeds/lax.json"),
+    include_str!("../seeds/mar.json"),
     include_str!("../seeds/optns.json"),
     include_str!("../seeds/stk.json"),
     include_str!("../seeds/swppv.json"),

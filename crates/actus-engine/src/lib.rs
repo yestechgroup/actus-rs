@@ -24,7 +24,10 @@
 //!
 //! Contract type modules: [`pam`], [`lam`], [`lax`], [`nam`], [`ann`],
 //! [`clm`], [`ump`], [`csh`], [`stk`], [`com`], [`fxout`], [`swppv`],
-//! [`swaps`], [`capfl`], [`optns`], [`futur`], [`ceg`], [`cec`].
+//! [`swaps`], [`capfl`], [`optns`], [`futur`], [`ceg`], [`cec`], and the
+//! preview (tier C) readings of the types neither the techspec nor the
+//! testbeds define: [`bcs`], [`cdswp`], [`mar`]
+//! (docs/spec-interpretations.md SI-030 to SI-033).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -33,7 +36,9 @@
 #![cfg_attr(not(test), deny(clippy::arithmetic_side_effects))]
 pub(crate) mod amortizer;
 pub mod ann;
+pub mod bcs;
 pub mod capfl;
+pub mod cdswp;
 pub mod cec;
 pub mod ceg;
 pub mod clm;
@@ -49,6 +54,7 @@ pub mod futur;
 pub mod fxout;
 pub mod lam;
 pub mod lax;
+pub mod mar;
 pub mod nam;
 pub(crate) mod num;
 pub mod optns;

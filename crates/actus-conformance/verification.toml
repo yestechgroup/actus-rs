@@ -118,10 +118,16 @@ tier = "B"
 testbeds = "cec:15/15"
 
 [BCS]
-tier = "none"
+tier = "C"
+issue = 11
+note = "preview reading SI-030"
 
 [CDSWP]
-tier = "none"
+tier = "C"
+issue = 11
+note = "preview reading SI-031"
 
 [MAR]
-tier = "none"
+tier = "C"
+issue = 11
+note = "preview reading SI-032"

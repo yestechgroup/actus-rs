@@ -10,9 +10,11 @@ SVG/div charts; no CSS frameworks or JS chart libraries.
 ## Features
 
 - **Contract explorer**: all 21 dictionary contract types in a searchable
-  sidebar; the 18 engine-backed types evaluate schedules; the three without
-  an engine (BCS, CDSWP, MAR) show the applicability-derived form with an
-  "engine not yet available" notice.
+  sidebar, each with an engine that evaluates its schedule. BCS, CDSWP and
+  MAR are preview (tier C) readings without a techspec section or testbed
+  (`docs/spec-interpretations.md` SI-030 to SI-033); their descriptions say
+  so, and the CDSWP and MAR forms follow the preview applicability tables
+  (`actus_model::interpreted`), since the dictionary has none.
 - **Applicability matrix**: 21 × 124 heatmap (`required` / base-required /
   applicable / not-applicable) with dictionary tooltips on the column
   headers; click a row to open that contract type.

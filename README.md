@@ -7,7 +7,7 @@ differential conformance harness against the official actusfrf testbeds.
 | Crate | Purpose |
 |-------|---------|
 | `actus-model` | Contract terms vocabulary generated from the ACTUS dictionary; vendored testbed vectors |
-| `actus-engine` | Schedule generation, state variables, event sequencing, day counts; contract types PAM, ANN, LAM, LAX, NAM, CEC, CLM, CSH, UMP, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, CEG |
+| `actus-engine` | Schedule generation, state variables, event sequencing, day counts; contract types PAM, ANN, LAM, LAX, NAM, CEC, CLM, CSH, UMP, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, CEG, and the preview types BCS, CDSWP, MAR |
 | `actus-conformance` | Deterministic seeded corpus, oracle, comparator; differential tests vs the actusfrf testbeds |
 | `actus-wasm` | wasm-bindgen bindings: JSON terms → evaluated event schedules, applicability metadata and validation for browsers |
 | `actus-web` | "ACTUS Explorer" web visualizer: WebUI (Microsoft SSR framework) frontend + axum server, driven by `actus-wasm` |
@@ -19,8 +19,8 @@ the actusfrf dictionary/techspecs/tests are vendored under `vendor/actus/`).
 
 ## Status: pre-1.0, under active development
 
-Engines exist for 18 of the 21 dictionary contract types (BCS, CDSWP and
-MAR have none yet), and `actus_engine::evaluate` dispatches to all of them.
+Engines exist for all 21 dictionary contract types, and
+`actus_engine::evaluate` dispatches to all of them.
 All 19 official actusfrf testbeds are vendored (277 cases). How thoroughly
 each type is checked is recorded in
 [`crates/actus-conformance/verification.toml`](crates/actus-conformance/verification.toml),
@@ -32,7 +32,11 @@ which CI holds against the testbeds (`tests/verification.rs`):
   one pinned 384-case slice each);
 - **B**: official testbed, passing except documented testbed defects;
 - **C**: no official testbed: a documented reading with hand-computed unit
-  tests.
+  tests. BCS, CDSWP and MAR are **preview** engines: the techspec has no
+  section for them, no testbed exists, and the dictionary defines terms for
+  BCS only. Each implements a documented reading
+  ([`docs/spec-interpretations.md`](docs/spec-interpretations.md) SI-030 to
+  SI-033) that may change when the standard defines the type.
 
 Every type with an engine is also covered by property tests (idempotence,
 monotone schedules, role-sign symmetry, principal conservation, cap/floor
@@ -59,9 +63,9 @@ and put/call parity) and never-panic fuzzing.
 | FUTUR | A | `futur` 14/14 | yes |  |
 | CEG | B | `ceg` 13/14 | — | testbed defect: ceg/guarantee14 (SI-010) |
 | CEC | B | `cec` 15/15 | — |  |
-| BCS | none | — | — | no engine |
-| CDSWP | none | — | — | no engine |
-| MAR | none | — | — | no engine |
+| BCS | C | — | — | #11; preview reading SI-030 |
+| CDSWP | C | — | — | #11; preview reading SI-031 |
+| MAR | C | — | — | #11; preview reading SI-032 |
 <!-- verification-tiers:end -->
 
 The testbed defects and every other spec reading are recorded with their

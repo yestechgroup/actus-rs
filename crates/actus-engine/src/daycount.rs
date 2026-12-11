@@ -491,4 +491,46 @@ mod tests {
             t("2013-12-31T00:00:00")
         );
     }
+
+    // Mutation-testing gaps (cargo-mutants, #11).
+
+    #[test]
+    fn leap_years_follow_the_gregorian_rule() {
+        assert!(is_leap_year(2024));
+        assert!(is_leap_year(2000));
+        assert!(!is_leap_year(1900));
+        assert!(!is_leap_year(2023));
+        assert!(!is_leap_year(2025));
+    }
+
+    #[test]
+    fn thirty_e_360_isda_counts_only_the_last_day_of_february_as_30() {
+        let yf = |a: &str, b: &str| {
+            day_count_fraction(t(a), t(b), DayCountConvention::ThirtyE360Isda).unwrap()
+        };
+        // 2023-02-28 is February's last day: D1 = 30, so one month is 30 days.
+        assert_eq!(
+            yf("2023-02-28T00:00:00", "2023-03-28T00:00:00"),
+            dec!(28) / dec!(360)
+        );
+        // ...and as an end date D2 = 30.
+        assert_eq!(
+            yf("2023-01-15T00:00:00", "2023-02-28T00:00:00"),
+            dec!(45) / dec!(360)
+        );
+        // 2024-02-28 is not the last day of a leap February.
+        assert_eq!(
+            yf("2024-02-28T00:00:00", "2024-03-28T00:00:00"),
+            dec!(30) / dec!(360)
+        );
+        // Mid-February is no month end; mid-March neither.
+        assert_eq!(
+            yf("2024-02-10T00:00:00", "2024-03-10T00:00:00"),
+            dec!(30) / dec!(360)
+        );
+        assert_eq!(
+            yf("2023-03-10T00:00:00", "2023-04-20T00:00:00"),
+            dec!(40) / dec!(360)
+        );
+    }
 }

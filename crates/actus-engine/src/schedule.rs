@@ -1,6 +1,7 @@
 //! Schedule generation primitives (ACTUS techspec sections "Schedule",
 //! "End Of Month Shift Convention", "Business Day Shift Convention" and
-//! "Business Day Calendar").
+//! "Business Day Calendar"). An anchor at or past the schedule end yields
+//! the end alone (SI-038).
 
 use chrono::{Datelike, Duration, Months, NaiveDate, NaiveDateTime, Weekday};
 
@@ -254,7 +255,7 @@ pub fn cycle_step(
 /// by one step).
 ///
 /// Month and year cycles subtract whole months while keeping the anchor's
-/// day of month (clamped to shorter months, mirroring [`add_cycle`]); day
+/// day of month (clamped to shorter months, mirroring `add_cycle`); day
 /// and week cycles subtract the corresponding number of days. With the End
 /// Of Month Shift Convention active for the anchor the result snaps to the
 /// previous month end, so an EOM schedule rolls `Jan 31 -> Feb 28 -> Jan 31`
@@ -316,11 +317,14 @@ pub fn cycle_back(
 ///    i.e. t_1..t_(n-1) per the techspec; the final schedule element
 ///    (`termination`) is not shifted.
 ///
-/// Degenerate input `termination <= anchor` yields `[anchor]`.
+/// Degenerate input `termination <= anchor` yields `[termination]`: the
+/// techspec defines `S(s, c, T)` for `s < T` only, with `T` the last element
+/// of every schedule, so an anchor at or past the end contributes no element
+/// after `T` (SI-038).
 ///
 /// # Errors
 /// [`EngineError::InvalidSchedule`] when the cycle rolls more than
-/// [`MAX_SCHEDULE_ROLLS`] times before `termination` (for example a daily
+/// `MAX_SCHEDULE_ROLLS` times before `termination` (for example a daily
 /// cycle over millennia), when a roll leaves the representable calendar, or
 /// when an overshooting cycle has an undefined stub indicator.
 pub fn generate_schedule(
@@ -332,7 +336,7 @@ pub fn generate_schedule(
     cal: Calendar,
 ) -> Result<Vec<NaiveDateTime>, EngineError> {
     if termination <= anchor {
-        return Ok(vec![anchor]);
+        return Ok(vec![termination]);
     }
     let snap_to_month_end = snaps_to_month_end(anchor, cycle, eomc);
     let mut rolled = vec![anchor];
@@ -462,6 +466,14 @@ pub fn array_series(
             Some(next) => cycle_back(*next, cycle, eomc)?,
             None => end,
         };
+        if termination <= *anchor {
+            // A segment shorter than its cycle is its anchor alone; an
+            // anchor past the schedule end contributes nothing (SI-038).
+            if *anchor <= end {
+                unshifted.push(*anchor);
+            }
+            continue;
+        }
         unshifted.extend(generate_schedule(
             *anchor,
             cycle,
@@ -973,7 +985,7 @@ mod tests {
     }
 
     #[test]
-    fn degenerate_termination_yields_anchor_only() {
+    fn degenerate_termination_yields_the_termination_only() {
         let equal = generate_schedule(
             t("2013-01-01T00:00:00"),
             &cycle(1, CyclePeriod::Month, 0),
@@ -994,7 +1006,7 @@ mod tests {
             Calendar::Nc,
         )
         .unwrap();
-        assert_eq!(inverted, d(&["2013-01-01T00:00:00"]));
+        assert_eq!(inverted, d(&["2012-01-01T00:00:00"]));
     }
 
     #[test]
@@ -1265,6 +1277,88 @@ mod tests {
         assert_eq!(
             series.last().map(|(calc, emit)| (*calc, *emit)),
             Some((t("2026-04-30T00:00:00"), t("2026-04-30T00:00:00")))
+        );
+    }
+
+    // Mutation-testing gaps (cargo-mutants, #11).
+
+    #[test]
+    fn week_cycles_step_back_by_seven_days_per_week() {
+        let two_weeks = cycle(2, CyclePeriod::Week, 0);
+        assert_eq!(
+            cycle_back(
+                t("2026-01-15T00:00:00"),
+                &two_weeks,
+                EndOfMonthConvention::Sd
+            )
+            .unwrap(),
+            t("2026-01-01T00:00:00")
+        );
+    }
+
+    #[test]
+    fn schedule_roll_limit_is_exactly_max_schedule_rolls() {
+        let daily = cycle(1, CyclePeriod::Day, 1);
+        let anchor = t("1800-01-01T00:00:00");
+        let limit = i64::try_from(MAX_SCHEDULE_ROLLS).unwrap();
+        let at_limit = anchor + Duration::days(limit + 1);
+        let schedule = generate_schedule(
+            anchor,
+            &daily,
+            at_limit,
+            EndOfMonthConvention::Sd,
+            BusinessDayConvention::Nos,
+            Calendar::Nc,
+        )
+        .expect("exactly MAX_SCHEDULE_ROLLS interior elements are allowed");
+        assert_eq!(
+            schedule.len(),
+            usize::try_from(MAX_SCHEDULE_ROLLS).unwrap() + 2
+        );
+        assert!(generate_schedule(
+            anchor,
+            &daily,
+            at_limit + Duration::days(1),
+            EndOfMonthConvention::Sd,
+            BusinessDayConvention::Nos,
+            Calendar::Nc,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn long_stub_keeps_the_anchor_when_the_first_roll_overshoots() {
+        let yearly_long = cycle(1, CyclePeriod::Year, 0);
+        let schedule = generate_schedule(
+            t("2026-01-01T00:00:00"),
+            &yearly_long,
+            t("2026-06-01T00:00:00"),
+            EndOfMonthConvention::Sd,
+            BusinessDayConvention::Nos,
+            Calendar::Nc,
+        )
+        .unwrap();
+        assert_eq!(schedule, d(&["2026-01-01T00:00:00", "2026-06-01T00:00:00"]));
+    }
+
+    #[test]
+    fn array_series_never_shifts_its_final_element() {
+        // 2026-01-03 and 2026-01-10 are Saturdays.
+        let series = array_series(
+            &d(&["2026-01-03T00:00:00", "2026-01-10T00:00:00"]),
+            &[],
+            t("2026-01-10T00:00:00"),
+            EndOfMonthConvention::Sd,
+            BusinessDayConvention::Scf,
+            Calendar::Mf,
+        )
+        .unwrap();
+        assert_eq!(
+            series,
+            vec![
+                (t("2026-01-03T00:00:00"), t("2026-01-05T00:00:00")),
+                (t("2026-01-10T00:00:00"), t("2026-01-10T00:00:00")),
+            ]
         );
     }
 }

@@ -5,64 +5,9 @@
 //! `tests/differential_siblings.rs`. The fixed-income corpus of
 //! [`crate::corpus`] and its pinned hashes are unaffected.
 //!
-//! ## Coverage
-//!
-//! - CSH: every dictionary contract role and an unset one; zero to six
-//!   observed analysis dates around the status date — before it, on it,
-//!   after it, at `23:59:59`, repeated — and occasionally an observed event
-//!   of another type, which the CSH schedule ignores.
-//! - STK: every dictionary contract role and an unset one; the quantity
-//!   absent or up to 1000 units; a purchase (`PRD`/`PPRD`, sometimes at
-//!   `23:59:59`) and a termination (`TD`/`PTD`) alone, paired or absent;
-//!   the dividend schedule with month and year cycles (both stubs, `EOM`
-//!   and `SD` on month-end anchors) or the anchor alone, the `NC` and `MF`
-//!   calendars with every business day convention; the dividend per unit
-//!   from `marketObjectCodeOfDividends`, the techspec `CID-DV` series, the
-//!   fixed `DVNP`, or nothing; the analysis horizon on or off the cycle.
-//! - SWPPV: the roles `RF`, `PF`, `RFL`, `PFL` and unset; `DS` `D`, `S` and
-//!   unset; the six day counts, both end-of-month conventions, every
-//!   business day convention on the `MF` calendar; the interest schedule
-//!   anchored at `IED`, after it or absent (`IED + IPCL`), with month and
-//!   year cycles and both stubs; floating resets with and without a cycle,
-//!   with `RRMLT`/`RRSP`, or none; a purchase and a termination, a third of
-//!   them on an interest date.
-//! - SWAPS: PAM, LAM, NAM and ANN legs from the fixed-income builders on
-//!   shared dates, fixed or floating each (the second leg on its own rate
-//!   series), a third of the ANN legs maturing at `amortizationDate`
-//!   without `maturityDate`; the roles `RFL`, `PFL` and unset; `DS` `D`,
-//!   `S` and unset; a parent purchase or termination, a third of them on a
-//!   first-leg interest date.
-//! - COM: every role, the quantity absent or set, a purchase and a
-//!   termination before, at or after the status date (some at
-//!   `23:59:59`), and a unit, `marketValueObserved` and dividend terms the
-//!   COM schedule ignores.
-//! - OPTNS and FUTUR: every role; calls, puts and collars (`CP` with
-//!   `OPS2`) or a futures price; the underlying by `contractStructure` or
-//!   `marketObjectCode`; settlement periods of days (with a stub suffix),
-//!   weeks and months, zero included; every business day convention;
-//!   maturities at month ends and `23:59:59`; an exercise already recorded
-//!   at the status date (`exerciseDate`/`exerciseAmount`) or ahead of it;
-//!   a purchase and a termination before the maturity.
-//! - FXOUT: every role, four second currencies, `DS` `D`, `S` and unset,
-//!   settlement periods as for OPTNS, a purchase and a termination before
-//!   the maturity, the status date at the maturity, and the fx rate
-//!   observed at the maturity or earlier.
-//! - CAPFL: PAM, LAM, NAM and ANN underlyings from the fixed-income
-//!   builders (fixed or floating), a cap, a floor or both, a quarter of the
-//!   underlyings carrying strikes of their own (SI-045).
-//!
-//! ## Exclusions
-//!
-//! The scope limits of each oracle: STK carries no `initialExchangeDate`
-//! and no observed termination price; SWPPV is never progressed, always
-//! carries `IPNR2`, `IPCL` and, when floating, `RRANX`, and an anchor-alone
-//! reset sits on a business day (a single schedule time is not shifted);
-//! the SWAPS legs stay inside the fixed-income corpus shapes (an ANN leg
-//! carries `amortizationDate` only without `maturityDate`). COM, OPTNS, FUTUR and FXOUT carry no
-//! `initialExchangeDate` (an engine extension); OPTNS and FUTUR are
-//! European and cash-settled; an exercise recorded before the status date
-//! always carries its amount; FXOUT terminates only before its maturity;
-//! CAPFL carries no `PRD`/`TD` and its underlying shares its status date.
+//! Each builder draws the roles, conventions and main features of its type
+//! within its oracle's scope; `docs/differential-testing.md` ("Sibling
+//! oracles") lists the coverage and the exclusions per type.
 
 use chrono::{Datelike, Duration, NaiveDateTime};
 use rust_decimal::Decimal;

@@ -1,28 +1,15 @@
 //! Differential gate: the pinned randomized fixed-income corpus (PAM, LAM,
 //! NAM, ANN — 512 cases each, 2048 in total), evaluated by the engine and by
 //! the independent in-Rust oracle, compared event by event. A second gate
-//! replays the floating cases with rate reset caps and floors (#43, SI-011).
+//! replays the floating cases with rate reset caps and floors (SI-011).
 //!
 //! Event types and times must match exactly; payoffs and the `NT`/`IPNR`/
-//! `IPAC`/`PRNXT` states must agree within the tolerance derived from the
-//! oracle's fixed point regime (see `actus_conformance::oracle` module docs:
-//! `|engine - oracle| <= 1e-5 + 1e-8 x max(|engine|, |oracle|)`). Any
-//! mismatch panics with the case id, the event index and both values.
-//! Nothing is tolerated away: the gate carries no divergence list. Three
-//! discrepancies the corpus exposed have been resolved rather than
-//! tolerated: intermediate `IPCI` transitions calculated on the unshifted
-//! schedule date under `SC*` conventions (against `docs/actus.md` section
-//! 3.4), which also broke the `IP`/`IPCI` schedule deduplication, and a
-//! shifted `IPCI` double-count of the accrued interest — both fixed as
-//! engine defects — and the emission of schedule elements whose preceding
-//! business day shift moved them before the initial exchange date, which
-//! the ANN implementation suppressed per the ann09 reading while PAM, LAM
-//! and NAM reported them; the engine now suppresses them uniformly, with
-//! the official testbeds still green. The one remaining shape the corpus
-//! exercises that no official fixture pins (NAM capitalization dates
-//! landing on redemption dates) is a documented spec ambiguity both sides
-//! resolve through the fixture-pinned replacement machinery; see the
-//! oracle module docs.
+//! `IPAC`/`PRNXT` states must agree within
+//! `|engine - oracle| <= 1e-5 + 1e-8 x max(|engine|, |oracle|)`, the bound
+//! derived in `docs/differential-testing.md`. Any mismatch panics with the
+//! case id, the event index and both values. Nothing is tolerated away: the
+//! gate carries no divergence list. The one corpus shape no official fixture
+//! pins (NAM capitalization dates on redemption dates) is SI-028.
 
 use std::str::FromStr;
 

@@ -17,8 +17,8 @@
 //!   SI-009: one role sign, not the techspec's `sgn` times a signed `Nt`);
 //!   otherwise one net `IP` paying `R x (Ipac1 - Ipac2)` (SI-009 keeps an
 //!   unset `DS` net).
-//! - Rate resets: `S(RRANX, RRCL, MD)` without its terminal maturity
-//!   element, or `RRANX` alone without a cycle; `Ipnr = RRMLT x O(RRMO, t)
+//! - Rate resets: `S(s, RRCL, MD)` with `s = RRANX`, else `IED + RRCL`
+//!   (SI-037), without its terminal maturity element, or `RRANX` alone; `Ipnr = RRMLT x O(RRMO, t)
 //!   + RRSP` observed at the calculation time.
 //! - Section 3.4: events emit on the shifted date and calculate (accrue,
 //!   observe) on the shifted date under `SC*`, the unshifted one under
@@ -35,7 +35,8 @@
 //!
 //! Not covered: progressed contracts (`IED` at or before `t0`), a missing
 //! `IPNR2` (the engine falls back to `RRNXT`, an observation or `IPNR`), a
-//! missing `IPCL`, resets without `RRANX`, and rate caps and floors.
+//! missing `IPCL`, resets on the interest dates without a reset schedule,
+//! and rate caps and floors.
 
 use chrono::NaiveDateTime;
 
@@ -47,7 +48,7 @@ use actus_model::{
 use super::{normalized, status_date, Observations, SiblingEvent};
 use crate::oracle::{
     calculation_time, checked_add, checked_div, checked_mul, checked_sub, interest, money_of,
-    rate_of, schedule_series, year_fraction, RATE_ONE,
+    rate_of, roll, schedule_series, year_fraction, RATE_ONE,
 };
 
 /// One scheduled slot: kind, emission and calculation time, and the
@@ -136,10 +137,11 @@ pub fn evaluate(
     let cycle = terms
         .cycle_of_interest_payment
         .ok_or("SWPPV oracle scope requires cycleOfInterestPayment")?;
+    // `s = IPANX`, else `IED + IPCL` (SI-037).
     let anchor = terms
         .cycle_anchor_date_of_interest_payment
         .map(normalized)
-        .unwrap_or(ied);
+        .unwrap_or_else(|| roll(ied, 1, &cycle, eomc));
     let mut last_calc = None;
     for (unshifted, emit) in schedule_series(anchor, &cycle, maturity, eomc, bdc, calendar) {
         let calc = calculation_time(bdc, unshifted, emit);
@@ -155,7 +157,16 @@ pub fn evaluate(
         }
     }
 
-    if let Some(anchor) = terms.cycle_anchor_date_of_rate_reset.map(normalized) {
+    // `s = RRANX`, else `IED + RRCL` (SI-037).
+    let reset_anchor = terms
+        .cycle_anchor_date_of_rate_reset
+        .map(normalized)
+        .or_else(|| {
+            terms
+                .cycle_of_rate_reset
+                .map(|cycle| roll(ied, 1, &cycle, eomc))
+        });
+    if let Some(anchor) = reset_anchor {
         let resets = match terms.cycle_of_rate_reset {
             Some(cycle) => {
                 let mut series = schedule_series(anchor, &cycle, maturity, eomc, bdc, calendar);

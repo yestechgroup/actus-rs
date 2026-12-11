@@ -5,64 +5,23 @@
 //! ([`swaps`]), OPTNS and FUTUR ([`optns`]), FXOUT ([`fxout`]) and CAPFL
 //! ([`capfl`]).
 //!
-//! ## Independence rules
+//! Invariants:
 //!
-//! The rules of [`crate::oracle`] apply unchanged: every state transition,
-//! payoff and schedule rule is implemented from the techspec text
-//! (`vendor/actus/techspecs/actus-techspecs.tex`, sections "CSH: Cash",
-//! "STK: Stock", "COM: Commodity", "FXOUT: Foreign Exchange Outright",
-//! "SWPPV: Plain Vanilla Interest Rate Swap", "SWAPS: Swap", "CAPFL:
-//! Cap-Floor", "OPTNS: Option" and "FUTUR: Future") and the documented
-//! readings of `docs/spec-interpretations.md`. No
-//! code is shared with `crates/actus-engine` and nothing imports
-//! `actus_engine`. The siblings do share the fixed-point arithmetic and the
-//! section 3 schedule, business day and year fraction utilities of
-//! [`crate::oracle`], and SWAPS and CAPFL evaluate their legs and
-//! underlying with the fixed-income oracle itself: both are oracle code, independent of the engine, and
-//! already gated against it.
+//! - **Independence.** Every schedule, state transition and payoff rule is
+//!   written from the techspec sections of its type and the readings of
+//!   `docs/spec-interpretations.md`; nothing imports `actus_engine`. The
+//!   siblings share the fixed point arithmetic and the section 3 utilities
+//!   of [`crate::oracle`], and SWAPS and CAPFL evaluate their legs and
+//!   underlying with the fixed-income oracle itself.
+//! - **Numerical regime.** The fixed point scales of [`crate::oracle`]
+//!   (money 1e-9, rates, quantities and year fractions 1e-18, truncating).
+//!   Every sibling error stays far below the absolute floor of the
+//!   fixed-income bound, so the gates (`tests/differential_siblings.rs`)
+//!   keep it: `|engine - oracle| <= 1e-5 + 1e-8 x max(|engine|, |oracle|)`
+//!   per numeric quantity, event types and times exactly.
 //!
-//! ## Numerical regime and comparison bound
-//!
-//! The siblings use the fixed point scales of [`crate::oracle`]: money at
-//! 1e-9, rates, quantities and year fractions at 1e-18, every operation
-//! truncating toward zero.
-//!
-//! - CSH performs no arithmetic beyond the role sign: its results are exact
-//!   conversions of the terms (at most 1e-9 below a terms value with more
-//!   than nine decimals; the corpus carries two).
-//! - STK multiplies one per-unit amount by the quantity `QT` (one
-//!   truncating money-scale product per event), so each payoff is within
-//!   one money ulp, `1e-9`, of the exact value.
-//! - SWPPV accrues each leg as `Y x r x NT` per event (three truncating
-//!   operations, as the fixed-income `interest`), and an interest payment
-//!   pays the sum of at most the accruals since the last payment. The
-//!   corpus bounds a contract at 48 months, monthly interest and resets and
-//!   one purchase or termination, so at most about 150 slots, and the
-//!   accrual between two payments sums at most three pieces: the payoff
-//!   error stays below `3 x 3 x 1e-9 = 9e-9`, and the rates are exact
-//!   affine maps of the observations (`RRMLT x O + RRSP`, one rate-scale
-//!   truncation). No state compounds: a swap's notional is constant.
-//! - SWAPS re-uses the leg oracle and its bound unchanged; the merge of
-//!   congruent events in single settlement only adds two leg values
-//!   (exact).
-//! - COM is the STK stream without dividends: one product per payoff.
-//! - OPTNS and FUTUR subtract a strike or futures price from one
-//!   observation (exact at money scale, the corpus prices carry at most
-//!   two decimals) and multiply by the role sign: exact.
-//! - FXOUT multiplies the observed rate by `NT2` (one truncating product,
-//!   within `1e-9`) and subtracts it from `NT`.
-//! - CAPFL takes the difference of two fixed-income oracle runs of its
-//!   underlying, so its error is at most the sum of the two runs' errors,
-//!   each within the fixed-income bound's absolute floor by the
-//!   [`crate::oracle`] derivation.
-//!
-//! Every sibling error therefore stays far below the absolute floor of the
-//! fixed-income bound, and the gates (`tests/differential_siblings.rs`)
-//! keep that bound: `|engine - oracle| <= 1e-5 + 1e-8 x max(|engine|,
-//! |oracle|)` per numeric quantity, with event types and times compared
-//! exactly. The relative term covers the engine's 96-bit decimal rounding
-//! as in [`crate::oracle`]; a single miscounted day in an accrual (2.7e-3
-//! relative) or a wrong sign stays far outside it.
+//! `docs/differential-testing.md` ("Sibling oracles") derives the bound per
+//! type and lists the corpus coverage and scope.
 
 pub mod capfl;
 pub mod com;
