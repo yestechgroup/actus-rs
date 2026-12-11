@@ -29,6 +29,29 @@ exclude_re = [
     # snapping it too gives the same dates.
     "replace month_has_less_than_31_days -> bool with true",
     "replace < with <= in month_has_less_than_31_days",
+    # The role sign is ±1, so `x * sgn` and `x / sgn` agree.
+    "fixed_income.rs:.*replace \\* with / in Fees::accrue",
+    "fixed_income.rs:.*replace \\* with / in Fees::initialise",
+    # `Feac` at t0 under `FEB = A`: the first transition after the status
+    # date recomputes the same share from the same last payment
+    # (`Fees::accrue`), and nothing reads `Feac` before it.
+    "fixed_income.rs:.*replace \\* with \\+ in Fees::initialise",
+    # The share's next payment `p > t`: at a payment date the `FP` sorts
+    # first (dictionary sequence), pays the flat `FER` and moves the last
+    # payment to `t`, so `p >= t` only reaches a zero-length period, which
+    # yields no share either way.
+    "fixed_income.rs:.*replace > with >= in Fees::elapsed_share",
+    # The scheduled slots are already sorted by the same key; re-sorting
+    # them (a stable sort) changes nothing.
+    "fixed_income.rs:.*replace > with >= in merge_observed",
+    # `IED == SD`: the progressed start state is replaced at `IED`, which is
+    # still evaluated, and its fee accrual from `IED` to `SD` is zero.
+    "fixed_income.rs:.*replace < with <= in evaluate_schedule",
+    # `IPANX == IED`: the accrual from the anchor is over a zero-length period.
+    "fixed_income.rs:.*replace < with <= in initial_accrued",
+    # The pre-IED redemption amount: `IED` sets it again and no event is
+    # evaluated before `IED`; the sign is ±1 besides.
+    "nam.rs:.*replace \\* with [+/] in initial_state",
 ]
 
 # The workspace tests (the conformance testbeds and the differential
