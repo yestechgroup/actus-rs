@@ -468,6 +468,30 @@ mod tests {
         );
     }
 
+    /// The margining end date caps the schedule: with `BMED` on 04-30 the
+    /// June rise to 1,030,000 is never called, so only the February call
+    /// (+25,000) and the April return (-17,000) remain; a negative minimum
+    /// transfer amount reads as its absolute value.
+    #[test]
+    fn the_margining_end_date_caps_the_schedule() {
+        let mut agreement = golden();
+        agreement.boundary_monitoring_end_date = Some(t("2026-04-30T00:00:00"));
+        agreement.boundary_value = Some(dec!(-10000));
+        let risk = values(&[
+            ("2026-02-28T00:00:00", dec!(1025000)),
+            ("2026-04-30T00:00:00", dec!(1008000)),
+            ("2026-06-30T00:00:00", dec!(1030000)),
+        ]);
+        let events = MarEngine.evaluate(&agreement, &risk).expect("events");
+        let calls: Vec<Decimal> = events
+            .iter()
+            .filter(|e| e.event_type == EventType::MarginCall)
+            .map(|e| e.payoff)
+            .collect();
+        assert_eq!(calls, vec![dec!(50000), dec!(25000), dec!(-17000)]);
+        assert_eq!(events.last().expect("MD").payoff, dec!(-58000));
+    }
+
     #[test]
     fn missing_terms_are_reported() {
         let error = MarEngine

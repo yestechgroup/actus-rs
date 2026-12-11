@@ -1060,11 +1060,11 @@ column and no margining term.
   balance. The secured party (`RPA`, `+1`) receives margin as the covered
   value rises; the poster (`RPL`, `−1`) mirrors it.
 
-**Evidence.** Taxonomy and event dictionary text only. Seven hand-computed
+**Evidence.** Taxonomy and event dictionary text only. Eight hand-computed
 unit tests in `mar.rs` (variation margin past the minimum transfer, the
 poster mirror, the first-valuation reference with coverage, initial margin
-as history, several covered values with the covered maturity, missing
-terms, invalid references) and the seeds
+as history, several covered values with the covered maturity, the
+margining end date, missing terms, invalid references) and the seeds
 `crates/actus-testgen/seeds/mar.json`.
 
 ## SI-033: Preview applicability tables for CDSWP and MAR
