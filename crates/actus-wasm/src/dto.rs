@@ -53,6 +53,14 @@ pub struct EventDto {
     pub contract_performance: String,
     /// Post-event non-performing date `NPD`, `null` while performing.
     pub non_performing_date: Option<String>,
+    /// The asset a non-cash leg delivers (SI-058), e.g. the shares a SAFE
+    /// converts into; omitted for cash-only events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_asset: Option<String>,
+    /// The role-signed quantity of `deliveredAsset` (positive: received);
+    /// omitted for cash-only events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_quantity: Option<String>,
 }
 
 /// Result of evaluating one contract: the full event sequence plus the
@@ -435,6 +443,8 @@ pub fn event_dto(e: &ContractEvent) -> EventDto {
             .state
             .non_performing_date
             .map(|date| date.format(TIMESTAMP_FORMAT).to_string()),
+        delivered_asset: e.delivery.as_ref().map(|d| d.asset.clone()),
+        delivered_quantity: e.delivery.as_ref().map(|d| d.quantity.to_string()),
     }
 }
 

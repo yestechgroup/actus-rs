@@ -210,6 +210,7 @@ impl ContractEngine for UmpEngine {
                 _ => false,
             };
             events.push(ContractEvent {
+                delivery: None,
                 event_type: slot.kind.event_type(),
                 time: slot.time,
                 payoff,

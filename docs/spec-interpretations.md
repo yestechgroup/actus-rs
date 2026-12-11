@@ -2703,3 +2703,134 @@ on a 1M notional against 3% funding: gross +100,000 and −100,000 against
 and a zero-coupon funding leg; observation gaps; invalid terms). Property
 `a_total_return_swap_pays_the_index_growth`. Seeds:
 `crates/actus-testgen/seeds/trswp.json`.
+
+## SI-058: Non-standard vocabulary and non-cash event legs
+
+**Status.** Extension, tier C. Nothing here is ACTUS: the instruments,
+terms and events below are this crate's, kept apart from the dictionary.
+
+**Missing spec.** ACTUS covers neither venture instruments (SAFE, the
+equity-convertible note) nor their terms (valuation cap, discount,
+capitalization), and a `ContractEvent` carries one cash payoff only: there
+is no way to say that an event delivers shares or an underlying.
+
+**Readings considered.**
+1. *Where the vocabulary lives.* (a) Add the instruments as preview
+   readings of taxonomy entries: none exists, and `convertibleNote` is
+   already BNDCP (SI-051). (b) Keep them in crate-local extension files
+   that the generator appends after the dictionary, flagged so that no
+   caller can mistake them for ACTUS. (b) is chosen. The testbed-attested
+   event extensions (`extensions/event-types.json`, SI-005) stay a
+   separate list: no testbed carries the new events.
+2. *Non-cash legs.* (a) Spawn a child position (an STK) per conversion.
+   (b) Carry an optional delivered asset and quantity on the event itself.
+   (b) is chosen: it composes with the existing role sign and parent
+   composition, and a position can be built from it downstream.
+
+**Chosen.**
+- `crates/actus-model/extensions/contract-types.json` (SAFE, ECN, with
+  their own applicability tables), `extensions/terms.json`
+  (`valuationCap` VCAP, `discountRate` DSCR, `capitalization` CAPZ,
+  `postMoney` PMNY) and `extensions/non-standard-event-types.json` (`CNV`
+  conversion, `LIQ` liquidity event, `DIS` dissolution, sequence 21). The
+  generator rejects any collision with a dictionary or testbed acronym or
+  identifier. Generated code lists them in `ContractType::NON_STANDARD`,
+  `EventType::NON_STANDARD` and `attribute::NON_STANDARD` (not in
+  `attribute::ALL`), with `is_standard()` on each; the types are named
+  `<name> (Non-standard)` in the family `Non-standard`.
+- `ContractEvent::delivery: Option<Delivery>` (`asset`, role-signed
+  `quantity`); the WASM event DTO carries `deliveredAsset` and
+  `deliveredQuantity` only when set, and the Explorer shows the leg next to
+  the payoff and labels every non-standard type, term and event so.
+- OPTNS and FUTUR with `deliverySettlement = D` use it: `STD` delivers one
+  unit of the underlying per exercised leg (`+sgn` for a call or a future,
+  `−sgn` for a put) against the cash leg `sgn · (Xa − units · S)`, i.e. the
+  strike or the futures price; an unexercised option settles nothing. It
+  needs the underlying observed at the exercise date. Every testbed case
+  settles in cash (`S`), so no testbed result changes.
+
+**Evidence.** `non_standard_vocabulary_is_kept_apart_from_the_dictionary`
+in `crates/actus-model/tests/dictionary.rs`; physical delivery unit tests
+in `optns.rs` and `futur.rs`; the Explorer tests `safe_terms_convert_at_an_observed_round`
+(actus-wasm) and `delivered_legs_show_next_to_the_payoff` (actus-web,
+mirrored in `view.test.ts`).
+
+## SI-059: SAFE, a non-standard reading of the simple agreement for future equity
+
+**Status.** Non-standard, tier C (SI-058).
+
+**Missing spec.** ACTUS does not define the SAFE. The reading follows the
+post-money SAFE in common use: the investor pays at signing, nothing
+accrues or matures, and the investment converts at the next priced round,
+pays out at a liquidity event, or is returned at a dissolution.
+
+**Readings considered.**
+1. *Triggers.* The round, the liquidity event and the dissolution happen
+   outside the contract, so they are observed events (`CNV`, `LIQ`, `DIS`),
+   their payoff the price per share. The first one after `IED` ends the
+   SAFE.
+2. *Cap price.* Post-money (the default, `postMoney`): the company
+   capitalization at the cap includes the SAFE's own shares, so the cap
+   price is `(VCAP − NT) / CAPZ` with `CAPZ` the other fully diluted
+   shares. Pre-money: `VCAP / CAPZ`.
+3. *Liquidity.* The investor takes the larger of the purchase amount and
+   the as-converted value at the cap price (the discount does not apply);
+   without a cap it is the purchase amount.
+
+**Chosen.** `crates/actus-engine/src/safe.rs` and the shared
+`conversion.rs`:
+- `IED` pays `−sgn · NT` (`RPA` is the investor, `+1`).
+- `CNV` at round price `p` pays 0 and delivers `sgn · NT / c` shares of
+  `marketObjectCode` (default `EQUITY`), with
+  `c = min(cap price, p · (1 − DSCR))` over the terms given (`c = p`
+  without either).
+- `LIQ` at price `p` pays `sgn · max(NT, NT / cap price · p)`; `DIS` pays
+  `sgn · NT`. The state after any of them is terminated with a zero
+  notional.
+- Rejected: a discount outside `[0, 1)`, a non-positive cap or
+  capitalization, a cap without a capitalization, a post-money cap not
+  above the investment, a non-positive observed price.
+- Not modelled: most-favoured-nation terms, pro-rata rights, the seniority
+  of a dissolution payout.
+
+**Evidence.** Unit tests in `safe.rs` (1M at a 10M post-money cap over 9M
+shares and 20% discount: a round at 1 delivers 1,250,000 shares, at 2 the
+cap gives 1,000,000; pre-money; no cap or discount; liquidity at 3 pays
+3M, at 0.5 pays 1M; dissolution; the company side; early and past
+triggers; invalid terms). Property
+`a_safe_converts_at_the_lower_of_cap_and_discounted_round_price`. Seeds:
+`crates/actus-testgen/seeds/safe.json`.
+
+## SI-060: ECN, a non-standard reading of the equity-convertible note
+
+**Status.** Non-standard, tier C (SI-058).
+
+**Missing spec.** ACTUS does not define the venture convertible note (a
+loan that converts into equity at a priced round). The dictionary's
+`convertibleNote` is BNDCP, read as a bond with call or put (SI-051), so
+this one is a separate, non-standard type.
+
+**Readings considered.**
+1. *Loan.* A PAM. Notes usually accrue simple interest paid with the
+   principal at maturity, so without an interest cycle the engine gives
+   the PAM one interest payment at `MD`.
+2. *Converting amount.* The notional plus the interest accrued to the
+   trigger (the state of the last PAM event, accrued forward), converted
+   with the SAFE machinery of SI-059: the post-money cap price deducts
+   this amount.
+3. *Trigger window.* After `IED` and strictly before `MD`; at maturity the
+   note is repaid (conversion at maturity is not modelled).
+
+**Chosen.** `crates/actus-engine/src/ecn.rs`: the PAM evaluated under `RPA`
+and signed by the parent role; at the first observed `CNV`, `LIQ` or `DIS`
+in the window its later events are dropped and one event settles the
+converting amount as in SI-059. A trigger at or before the status date
+drops the later events and reports nothing. A non-positive principal is
+rejected, as are the SAFE's invalid conversion terms.
+
+**Evidence.** Unit tests in `ecn.rs` (1M at 8% for two years: unconverted
+IED, IP 160,000, MD; converted after one year at a cap price of 1 into
+1,080,000 shares; liquidity at 2 pays 2,160,000; dissolution 1,080,000;
+the issuer side; late and past triggers). Property
+`a_convertible_note_is_its_loan_until_it_converts`. Seeds:
+`crates/actus-testgen/seeds/ecn.json`.

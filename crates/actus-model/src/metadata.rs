@@ -20,8 +20,12 @@ pub struct ContractTypeInfo {
     /// `Principal at Maturity (Released)`.
     pub name: String,
     /// Taxonomy family (`Basic`, `Combined`, `Credit Enhancement`), when
-    /// the dictionary declares one.
+    /// the dictionary declares one; `Non-standard` for the extensions.
     pub category: Option<String>,
+    /// Whether the type is in the ACTUS taxonomy; `false` for the
+    /// non-standard extensions of `extensions/contract-types.json`
+    /// (SI-058).
+    pub standard: bool,
 }
 
 /// Applicability tables of one contract type (attribute identifiers).
@@ -61,6 +65,7 @@ pub fn contract_types() -> Vec<ContractTypeInfo> {
             identifier: t.identifier().to_string(),
             name: t.name().to_string(),
             category: taxonomy_category(*t),
+            standard: t.is_standard(),
         })
         .collect()
 }

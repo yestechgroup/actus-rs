@@ -394,6 +394,7 @@ fn evaluate_native(
             });
         if reported {
             events.push(ContractEvent {
+                delivery: None,
                 event_type: kind.event_type(),
                 time: emit,
                 payoff,

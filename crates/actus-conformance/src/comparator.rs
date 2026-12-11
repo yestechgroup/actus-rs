@@ -171,6 +171,7 @@ mod tests {
 
     fn event(payoff: Decimal, notional: Decimal, rate: Decimal, accrued: Decimal) -> ContractEvent {
         ContractEvent {
+            delivery: None,
             event_type: EventType::InterestPayment,
             time: NaiveDateTime::parse_from_str("2013-02-01T00:00:00", "%Y-%m-%dT%H:%M:%S")
                 .unwrap(),

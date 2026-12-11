@@ -32,6 +32,10 @@ export interface EventDto {
   accruedInterest: string;
   contractPerformance: string;
   nonPerformingDate: string | null;
+  /** The asset a non-cash leg delivers (SI-058); absent for cash-only events. */
+  deliveredAsset?: string;
+  /** The role-signed delivered quantity; absent for cash-only events. */
+  deliveredQuantity?: string;
 }
 
 export interface EvaluationResult {
@@ -112,6 +116,9 @@ const EVENT_LABELS: Record<string, string> = {
   PY: 'Penalty',
   PI: 'Principal Increase',
   AD: 'Analysis Date',
+  CNV: 'Conversion (non-standard)',
+  LIQ: 'Liquidity Event (non-standard)',
+  DIS: 'Dissolution (non-standard)',
 };
 
 export function eventKind(eventType: string): string {
@@ -145,6 +152,14 @@ export function formatMoneyShort(value: number, signed: boolean): string {
   return `${sign}${text}`;
 }
 
+/** The non-cash leg of an event (SI-058) appended to its payoff text, e.g.
+ * ` · +1.25M ACME-PREF` for a SAFE conversion; empty for cash-only events.
+ * Mirrors `delivery_text` in state.rs. */
+export function deliveryText(event: EventDto): string {
+  if (event.deliveredAsset === undefined || event.deliveredQuantity === undefined) return '';
+  return ` \u00b7 ${formatMoneyShort(Number(event.deliveredQuantity) || 0, true)} ${event.deliveredAsset}`;
+}
+
 /** Epoch ms of an event timestamp. Event dates are naive UTC
  * (`YYYY-MM-DDTHH:MM:SS`, as rendered by the server in state.rs); without an
  * explicit offset `Date.parse` would read them in the browser's timezone,
@@ -167,7 +182,7 @@ export function buildEventViews(events: EventDto[]): EventView[] {
       dateText: event.eventDate,
       eventType: event.eventType,
       eventLabel: EVENT_LABELS[event.eventType] ?? event.eventType,
-      payoffText: formatMoneyShort(payoff, true),
+      payoffText: formatMoneyShort(payoff, true) + deliveryText(event),
       notionalText: formatMoneyShort(Number(event.notionalPrincipal) || 0, false),
       leftPct: left.toFixed(2),
       kind: eventKind(event.eventType),

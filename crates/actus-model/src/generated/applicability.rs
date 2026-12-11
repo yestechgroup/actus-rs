@@ -1576,6 +1576,88 @@ pub const BNDWR_BASE_REQUIRED: &[&str] = &[];
 /// `BNDWR` applicability: applicable of contract type `BNDWR`.
 pub const BNDWR_APPLICABLE: &[&str] = &[];
 
+/// `SAFE` applicability: required of contract type `SAFE`.
+pub const SAFE_REQUIRED: &[&str] = &[
+    "contractRole",
+    "currency",
+    "initialExchangeDate",
+    "notionalPrincipal",
+    "statusDate",
+];
+
+/// `SAFE` applicability: base required of contract type `SAFE`.
+pub const SAFE_BASE_REQUIRED: &[&str] = &[
+    "contractRole",
+    "currency",
+    "initialExchangeDate",
+    "notionalPrincipal",
+    "statusDate",
+];
+
+/// `SAFE` applicability: applicable of contract type `SAFE`.
+pub const SAFE_APPLICABLE: &[&str] = &[
+    "capitalization",
+    "contractDealDate",
+    "contractID",
+    "contractRole",
+    "contractType",
+    "counterpartyID",
+    "creatorID",
+    "currency",
+    "discountRate",
+    "initialExchangeDate",
+    "marketObjectCode",
+    "notionalPrincipal",
+    "postMoney",
+    "statusDate",
+    "valuationCap",
+];
+
+/// `ECN` applicability: required of contract type `ECN`.
+pub const ECN_REQUIRED: &[&str] = &[
+    "contractRole",
+    "currency",
+    "dayCountConvention",
+    "initialExchangeDate",
+    "maturityDate",
+    "nominalInterestRate",
+    "notionalPrincipal",
+    "statusDate",
+];
+
+/// `ECN` applicability: base required of contract type `ECN`.
+pub const ECN_BASE_REQUIRED: &[&str] = &[
+    "contractRole",
+    "currency",
+    "initialExchangeDate",
+    "maturityDate",
+    "nominalInterestRate",
+    "notionalPrincipal",
+    "statusDate",
+];
+
+/// `ECN` applicability: applicable of contract type `ECN`.
+pub const ECN_APPLICABLE: &[&str] = &[
+    "capitalization",
+    "contractDealDate",
+    "contractID",
+    "contractRole",
+    "contractType",
+    "counterpartyID",
+    "creatorID",
+    "currency",
+    "dayCountConvention",
+    "discountRate",
+    "initialExchangeDate",
+    "marketObjectCode",
+    "maturityDate",
+    "nominalInterestRate",
+    "notionalPrincipal",
+    "postMoney",
+    "statusDate",
+    "valuationCap",
+];
+
 /// Table lookup by contract type.
 #[must_use]
 pub fn tables(t: ContractType) -> Applicability {
@@ -1724,6 +1806,16 @@ pub fn tables(t: ContractType) -> Applicability {
             required: BNDWR_REQUIRED,
             base_required: BNDWR_BASE_REQUIRED,
             applicable: BNDWR_APPLICABLE,
+        },
+        ContractType::Safe => Applicability {
+            required: SAFE_REQUIRED,
+            base_required: SAFE_BASE_REQUIRED,
+            applicable: SAFE_APPLICABLE,
+        },
+        ContractType::Ecn => Applicability {
+            required: ECN_REQUIRED,
+            base_required: ECN_BASE_REQUIRED,
+            applicable: ECN_APPLICABLE,
         },
     }
 }

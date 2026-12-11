@@ -90,6 +90,7 @@ impl ContractEngine for CdswpEngine {
                     .price_at_purchase_date
                     .ok_or(EngineError::MissingAttribute("priceAtPurchaseDate"))?;
                 events.push(ContractEvent {
+                    delivery: None,
                     event_type: EventType::Purchase,
                     time: purchase,
                     payoff: (-ck(sign) * price).get()?,
@@ -106,6 +107,7 @@ impl ContractEngine for CdswpEngine {
                 continue;
             }
             events.push(ContractEvent {
+                delivery: None,
                 event_type: EventType::FeePayment,
                 time: premium.time,
                 payoff: (-ck(sign) * premium.amount).get()?,
@@ -120,6 +122,7 @@ impl ContractEngine for CdswpEngine {
                 let premium_accrued = accrued_fee(terms, &premiums, credit_event.time)?;
                 let settlement_time = settlement_date(terms, credit_event.time)?;
                 events.push(ContractEvent {
+                    delivery: None,
                     event_type: EventType::Exercise,
                     time: credit_event.time,
                     payoff: Decimal::ZERO,
@@ -127,6 +130,7 @@ impl ContractEngine for CdswpEngine {
                     state: event_state((ck(sign) * protected).get()?, credit_event.time),
                 });
                 events.push(ContractEvent {
+                    delivery: None,
                     event_type: EventType::Settlement,
                     time: settlement_time,
                     payoff: (ck(sign) * (ck(protected) - premium_accrued)).get()?,
@@ -139,6 +143,7 @@ impl ContractEngine for CdswpEngine {
                 });
             }
             None => events.push(ContractEvent {
+                delivery: None,
                 event_type: EventType::Maturity,
                 time: maturity,
                 payoff: Decimal::ZERO,

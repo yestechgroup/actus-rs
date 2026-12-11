@@ -207,6 +207,51 @@ pub mod string_option {
     }
 }
 
+/// Deserialize `Option<bool>` from a JSON boolean, a `"true"`/`"false"`
+/// string (any case) or null.
+pub mod bool_option {
+    use serde::de::{Deserializer, Visitor};
+    use std::fmt;
+
+    /// Serde `deserialize_with` entry point of [`bool_option`](self).
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<bool>, D::Error> {
+        struct BoolOptionVisitor;
+
+        impl<'de> Visitor<'de> for BoolOptionVisitor {
+            type Value = Option<bool>;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                write!(f, "a boolean, \"true\", \"false\" or null")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Option<bool>, E> {
+                Ok(Some(v))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Option<bool>, E> {
+                match v.trim().to_ascii_lowercase().as_str() {
+                    "true" => Ok(Some(true)),
+                    "false" => Ok(Some(false)),
+                    "" => Ok(None),
+                    _ => Err(E::custom(format!("expected a boolean, got `{v}`"))),
+                }
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Option<bool>, E> {
+                Ok(None)
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Option<bool>, E> {
+                Ok(None)
+            }
+        }
+
+        deserializer.deserialize_any(BoolOptionVisitor)
+    }
+}
+
 /// Deserialize `Option<Vec<String>>` from a JSON array of strings or null.
 pub mod string_vec_option {
     use serde::de::{Deserializer, Error as DeError, Visitor};

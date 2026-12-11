@@ -38,6 +38,11 @@
 //! - **Total return swap (TRSWP):** each return payment is
 //!   `Nt · (I_i / I_{i-1} - 1)`, and net settlement pays per date what gross
 //!   settlement pays.
+//! - **SAFE (non-standard):** a priced round converts the investment into
+//!   shares at the lower of the cap price and the discounted round price;
+//!   a liquidity event pays at least the investment.
+//! - **Equity-convertible note (ECN, non-standard):** it is its PAM up to
+//!   the trigger, then converts the notional plus the interest accrued.
 
 use std::collections::BTreeMap;
 
@@ -888,5 +893,101 @@ proptest! {
         };
         prop_assert_eq!(per_date(&net), per_date(&gross));
         prop_assert!(net.len() < gross.len());
+    }
+}
+
+fn observed(event_type: &str, time: &str, price: Decimal) -> String {
+    json!({
+        "rates": {},
+        "fxRates": {},
+        "unitPrices": {},
+        "observedEvents": [{"eventType": event_type, "time": time, "payoff": price.to_string()}],
+        "creditEvents": []
+    })
+    .to_string()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    #[test]
+    fn a_safe_converts_at_the_lower_of_cap_and_discounted_round_price(
+        round_cents in 10i64..1_000,
+        discount_pct in 0i64..50,
+        cap_millions in 2i64..50,
+        investor in any::<bool>(),
+    ) {
+        let sign = if investor { Decimal::ONE } else { -Decimal::ONE };
+        let round = Decimal::new(round_cents, 2);
+        let terms = json!({
+            "contractType": "SAFE",
+            "contractID": "safe",
+            "contractRole": if investor { "RPA" } else { "RPL" },
+            "statusDate": "2025-12-31T00:00:00",
+            "currency": "USD",
+            "notionalPrincipal": "1000000",
+            "initialExchangeDate": "2026-01-01T00:00:00",
+            "valuationCap": (cap_millions * 1_000_000).to_string(),
+            "capitalization": "10000000",
+            "discountRate": Decimal::new(discount_pct, 2).to_string(),
+        })
+        .to_string();
+        let events = evaluate(&terms, &observed("CNV", "2027-01-01T00:00:00", round))
+            .expect("SAFE evaluates");
+        prop_assert_eq!(events.len(), 2);
+        prop_assert_eq!(decimal(&events[0]["payoff"]), -sign * Decimal::from(1_000_000));
+        let cnv = &events[1];
+        prop_assert_eq!(decimal(&cnv["payoff"]), Decimal::ZERO);
+        let shares = sign * decimal(&cnv["deliveredQuantity"]);
+        let price = Decimal::from(1_000_000) / shares;
+        let cap_price =
+            Decimal::from(cap_millions * 1_000_000 - 1_000_000) / Decimal::from(10_000_000);
+        let discounted = round * (Decimal::ONE - Decimal::new(discount_pct, 2));
+        prop_assert!((price - cap_price.min(discounted)).abs() < Decimal::new(1, 12));
+
+        let liquidity = evaluate(&terms, &observed("LIQ", "2027-01-01T00:00:00", round))
+            .expect("SAFE evaluates");
+        prop_assert!(sign * decimal(&liquidity[1]["payoff"]) >= Decimal::from(1_000_000));
+    }
+
+    #[test]
+    fn a_convertible_note_is_its_loan_until_it_converts(
+        month in 1u32..24,
+        rate_bp in 100i64..1500,
+        holder in any::<bool>(),
+    ) {
+        let sign = if holder { Decimal::ONE } else { -Decimal::ONE };
+        let mut terms = json!({
+            "contractType": "ECN",
+            "contractID": "ecn",
+            "contractRole": if holder { "RPA" } else { "RPL" },
+            "statusDate": "2025-12-31T00:00:00",
+            "currency": "USD",
+            "notionalPrincipal": "1000000",
+            "nominalInterestRate": Decimal::new(rate_bp, 4).to_string(),
+            "dayCountConvention": "30E360",
+            "initialExchangeDate": "2026-01-01T00:00:00",
+            "maturityDate": "2028-01-01T00:00:00",
+        });
+        let at = format!("{}-{:02}-01T00:00:00", 2026 + (month / 12), month % 12 + 1);
+        let converted = evaluate(&terms.to_string(), &observed("CNV", &at, Decimal::ONE))
+            .expect("ECN evaluates");
+        terms["contractType"] = json!("PAM");
+        terms["cycleAnchorDateOfInterestPayment"] = json!("2028-01-01T00:00:00");
+        terms["cycleOfInterestPayment"] = json!("P1YL0");
+        let loan = evaluate(&terms.to_string(), "{}").expect("PAM evaluates");
+        let (cnv, before) = converted.split_last().expect("events");
+        let earlier: Vec<Value> = loan
+            .into_iter()
+            .filter(|e| e["eventDate"].as_str() <= Some(at.as_str()))
+            .collect();
+        prop_assert_eq!(triples(before, Decimal::ONE), triples(&earlier, Decimal::ONE));
+        prop_assert_eq!(&cnv["eventType"], "CNV");
+        // 30E360 from 2026-01-01 to the first of the trigger month: `month`
+        // twelfths of a year, converting at the round price 1.
+        let accrued = Decimal::from(1_000_000) * Decimal::new(rate_bp, 4) * Decimal::from(month)
+            / Decimal::from(12);
+        let shares = sign * decimal(&cnv["deliveredQuantity"]);
+        prop_assert!((shares - Decimal::from(1_000_000) - accrued).abs() < Decimal::new(1, 6));
     }
 }

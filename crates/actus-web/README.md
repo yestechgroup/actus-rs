@@ -16,11 +16,15 @@ SVG/div charts; no CSS frameworks or JS chart libraries.
   swap), in a searchable sidebar, each with an engine that evaluates its
   schedule. BCS, CDSWP, MAR and those eight are preview (tier C) readings
   without a techspec section or testbed (`docs/spec-interpretations.md`
-  SI-030 to SI-033, SI-051 to SI-057); their descriptions say so, and the forms of
+  SI-030 to SI-033, SI-051 to SI-057); their descriptions say so. SAFE and
+  ECN, in their own `Non-standard` group, are instruments ACTUS does not
+  define (SI-058 to SI-060): their non-standard terms and events are
+  labelled so, and a conversion's delivered shares show next to its payoff.
+  The forms of
   the types without dictionary terms follow the
   preview applicability tables (`actus_model::interpreted`), since the
   dictionary has none.
-- **Applicability matrix**: 29 × 124 heatmap (`required` / base-required /
+- **Applicability matrix**: 31 × 124 heatmap (`required` / base-required /
   applicable / not-applicable) with dictionary tooltips on the column
   headers; click a row to open that contract type.
 - **Live validation**: every edit runs the WASM `validate()` — inline

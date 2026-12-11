@@ -151,6 +151,7 @@ pub(crate) fn evaluate_position(
         }
         state.status_date = slot.time;
         events.push(ContractEvent {
+            delivery: None,
             event_type: slot.kind.event_type(),
             time: slot.time,
             payoff: slot.payoff,

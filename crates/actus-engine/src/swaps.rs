@@ -170,6 +170,7 @@ fn parent_event(
     terms: &ContractTerms,
 ) -> ContractEvent {
     ContractEvent {
+        delivery: None,
         event_type,
         time,
         payoff,

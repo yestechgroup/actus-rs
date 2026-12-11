@@ -67,6 +67,8 @@ fn type_descriptions(
         ("CLNTE", ("Credit Linked Note", "Preview: a note whose holder sells credit protection on a reference entity; a credit event cuts the note and pays only the unprotected share.", "Preview reading (tier C, SI-055): the dictionary taxonomy lists CLNTE without a status, terms, techspec section or testbed. The note (UDL) is a PAM, LAM, LAX, NAM, ANN, PBN, ANX or NAX; the reference entities are the COVE references (the form's is ref01). The first observed credit event of the covered type (default DF) after issue and before maturity ends the note: XD carries its state, STD pays (1 - CECV) x the notional after the settlement period, and the accrued coupon is forfeited. Without a credit event the stream is the note's.", vec!["IP", "XD", "STD", "MD"])),
         ("REP", ("Repurchase Agreement", "Preview: a cash loan against collateral, repurchased at maturity, with optional two-way margining on the collateral value.", "Preview reading (tier C, SI-056): the dictionary taxonomy lists REP as Planned, without terms, techspec section or testbed. The purchase price (NT) is paid at IED and returned at the repurchase date (MD) with the repo interest (IPNR). The collateral (COVI) is valued by its market object series; on the margining schedule (BMANX, BMCL) an MR settles CECV x (cash owed) - collateral value whenever it moves the margin held by at least BV, and the margin held is returned at maturity.", vec!["IED", "MR", "IP", "MD"])),
         ("TRSWP", ("Total Return Swap", "Preview: one party pays a funding rate, the other the total return of an asset (income and price change) on a notional.", "Preview reading (tier C, SI-057): the dictionary taxonomy lists TRSWP without a status, terms, techspec section or testbed. The funding leg (FIL) is a fixed-income contract paid by the total return receiver, without principal exchange. The asset (UDL) is a total return index: on each funding interest date and at maturity an IP pays NT x (I(t) / I(previous) - 1). deliverySettlement S nets same-day payments.", vec!["IP", "MD"])),
+        ("SAFE", ("Simple Agreement for Future Equity", "Non-standard: an investment that converts into shares at the next priced round, at the lower of the cap price and the discounted round price.", "Non-standard reading (tier C, SI-059): ACTUS does not define this instrument; SAFE and its terms VCAP, DSCR, CAPZ and PMNY are crate extensions, not dictionary vocabulary. IED pays the purchase amount (NT). The first observed CNV (round price per share), LIQ (price per share) or DIS ends it: CNV delivers NT / price shares of the MOC at min(cap price, round price x (1 - DSCR)), the cap price being (VCAP - NT) / CAPZ post-money or VCAP / CAPZ pre-money; LIQ pays max(NT, as-converted value); DIS returns NT. Add an observed CNV in the scenario to see the conversion.", vec!["IED", "CNV", "LIQ", "DIS"])),
+        ("ECN", ("Equity Convertible Note", "Non-standard: a loan with simple interest that converts into shares at a priced round before maturity, else repays principal and interest.", "Non-standard reading (tier C, SI-060): ACTUS does not define this instrument (BNDCP, the dictionary's convertibleNote, is a bond with call or put). A PAM whose interest is paid with the principal at MD; the first observed CNV, LIQ or DIS before MD converts or pays out the principal plus accrued interest, with the SAFE conversion terms (VCAP, DSCR, CAPZ, PMNY: crate extensions, not dictionary vocabulary).", vec!["IED", "CNV", "IP", "MD"])),
         ("CEG", ("Credit Enhancement Guarantee", "Guarantee contract covering credit events on one or more underlying contracts.", "Credit enhancement providing protection against credit events (CE) on covered contracts. Guarantor pays when covered contracts default. Exposure depends on coverage ratio (CECVR) and guarantee type (CEGE: NI=non-integrated, NO=notional).", vec!["IED", "FP", "MD"])),
     ]
     .into_iter()
@@ -115,6 +117,7 @@ fn sidebar_entry(entry: &TypeEntry) -> Value {
         "isBasic": entry.category == "Basic",
         "isCombined": entry.category == "Combined",
         "isCredit": entry.category == "Credit Enhancement",
+        "isNonStandard": entry.category == "Non-standard",
     })
 }
 
@@ -197,7 +200,7 @@ pub fn event_view(event: &EventDto, index: usize, total: usize, min: i64, range:
     json!({
         "dateText": event.event_date,
         "eventType": event.event_type,
-        "payoffText": format_money_short(payoff, true),
+        "payoffText": format!("{}{}", format_money_short(payoff, true), delivery_text(event)),
         "notionalText": format_money_short(event.notional_principal.parse().unwrap_or(0.0), false),
         "leftPct": format!("{left:.2}"),
         "kind": event_kind(&event.event_type),
@@ -205,6 +208,20 @@ pub fn event_view(event: &EventDto, index: usize, total: usize, min: i64, range:
         "sign": if payoff > 0.0 { "in" } else if payoff < 0.0 { "out" } else { "zero" },
         "isLast": index + 1 == total,
     })
+}
+
+/// The non-cash leg of an event (SI-058) appended to its payoff text, e.g.
+/// ` \u{b7} +1.25M ACME-PREF` for a SAFE conversion; empty for cash-only
+/// events. Mirrors `deliveryText` in `assets/src/view.ts`.
+#[must_use]
+pub fn delivery_text(event: &EventDto) -> String {
+    match (&event.delivered_asset, &event.delivered_quantity) {
+        (Some(asset), Some(quantity)) => format!(
+            " \u{b7} {} {asset}",
+            format_money_short(quantity.parse().unwrap_or(0.0), true)
+        ),
+        _ => String::new(),
+    }
 }
 
 /// The event type color family of the issue #1 prototype.
@@ -805,7 +822,7 @@ pub fn build_state(selected_acronym: &str) -> Value {
         .map(|e| json!({ "code": e.code, "attribute": e.attribute, "message": error_message(&e.code, &e.attribute) }))
         .collect();
 
-    let groups: Vec<Value> = ["Basic", "Combined", "Credit Enhancement"]
+    let groups: Vec<Value> = ["Basic", "Combined", "Credit Enhancement", "Non-standard"]
         .iter()
         .map(|category| {
             let types: Vec<Value> = entries
@@ -868,6 +885,7 @@ pub fn build_state(selected_acronym: &str) -> Value {
             "isBasic": selected_entry.category == "Basic",
             "isCombined": selected_entry.category == "Combined",
             "isCredit": selected_entry.category == "Credit Enhancement",
+            "isNonStandard": selected_entry.category == "Non-standard",
         },
         "matrix": matrix_view(selected_type.as_acronym()),
     })
@@ -932,8 +950,24 @@ mod tests {
             .as_str()
             .unwrap()
             .is_empty());
-        assert_eq!(state["matrix"]["rows"].as_array().unwrap().len(), 29);
+        assert_eq!(state["matrix"]["rows"].as_array().unwrap().len(), 31);
         assert_eq!(state["matrix"]["attrCount"].as_u64().unwrap(), 124);
+    }
+
+    /// SI-058: a non-cash leg shows next to the payoff, as in view.ts.
+    #[test]
+    fn delivered_legs_show_next_to_the_payoff() {
+        let raw = r#"{"eventDate": "2027-03-01T00:00:00", "eventType": "CNV", "payoff": "0",
+            "currency": "USD", "notionalPrincipal": "0", "nominalInterestRate": "0",
+            "accruedInterest": "0", "contractPerformance": "PF", "nonPerformingDate": null,
+            "deliveredAsset": "ACME-PREF", "deliveredQuantity": "1250000"}"#;
+        let mut event: EventDto = serde_json::from_str(raw).expect("event");
+        assert_eq!(
+            event_view(&event, 0, 1, 0, 0)["payoffText"],
+            "\u{2014} \u{b7} +1.25M ACME-PREF"
+        );
+        event.delivered_asset = None;
+        assert_eq!(delivery_text(&event), "");
     }
 
     #[test]

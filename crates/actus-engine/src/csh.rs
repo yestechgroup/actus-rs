@@ -72,6 +72,7 @@ impl ContractEngine for CshEngine {
         for time in analyses {
             state.status_date = time;
             events.push(ContractEvent {
+                delivery: None,
                 event_type: EventType::Monitoring,
                 time,
                 payoff: Decimal::ZERO,

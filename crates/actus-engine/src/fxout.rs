@@ -173,6 +173,7 @@ impl ContractEngine for FxoutEngine {
             };
             state.status_date = slot.time;
             events.push(ContractEvent {
+                delivery: None,
                 event_type: slot.kind.event_type(),
                 time: slot.time,
                 payoff,

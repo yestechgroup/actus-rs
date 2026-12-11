@@ -42,7 +42,9 @@ which CI holds against the testbeds (`tests/verification.rs`):
   documented reading
   ([`docs/spec-interpretations.md`](docs/spec-interpretations.md) SI-030 to
   SI-033, SI-051 to SI-057) that may change when the standard defines the
-  type.
+  type. SAFE and ECN are **non-standard** engines: ACTUS does not define
+  these instruments at all, and their types, terms and events are crate
+  extensions kept apart from the dictionary (SI-058 to SI-060).
 
 Every type with an engine is also covered by property tests (idempotence,
 monotone schedules, role-sign symmetry, principal conservation, cap/floor
@@ -80,6 +82,8 @@ and put/call parity) and never-panic fuzzing.
 | CLNTE | C | — | — | #11; preview reading SI-055 |
 | REP | C | — | — | #11; preview reading SI-056 |
 | TRSWP | C | — | — | #11; preview reading SI-057 |
+| SAFE | C | — | — | #72; non-standard reading SI-059 |
+| ECN | C | — | — | #72; non-standard reading SI-060 |
 <!-- verification-tiers:end -->
 
 The testbed defects and every other spec reading are recorded with their
