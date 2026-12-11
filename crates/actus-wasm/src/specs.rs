@@ -210,6 +210,7 @@ pub fn field_default(identifier: &str) -> Option<ParamSpec> {
         "currency2" => select(identifier, "Currency 2 (CUR2)", "EUR", &CURRENCY_OPTIONS),
         "dayCountConvention" => select(identifier, "Day Count (DCC)", "30E360", &DAY_COUNT_OPTIONS),
         "notionalPrincipal" => number(identifier, "Notional (NT)", "1000000", "1000"),
+        "notionalPrincipal2" => number(identifier, "Notional 2 (NT2)", "920000", "1000"),
         "nominalInterestRate" => number(identifier, "Interest Rate (IPNR)", "0.05", "0.001"),
         "nominalInterestRate2" => number(identifier, "Interest Rate 2 (IPNR2)", "0.025", "0.001"),
         "nextPrincipalRedemptionPayment" => {
@@ -217,6 +218,8 @@ pub fn field_default(identifier: &str) -> Option<ParamSpec> {
         }
         "premiumDiscountAtIED" => number(identifier, "Premium / Discount (PDIED)", "0", "1"),
         "feeRate" => number(identifier, "Fee Rate (FER)", "0.005", "0.001"),
+        "feeBasis" => select(identifier, "Fee Basis (FEB)", "N", &["N", "A"]),
+        "nextDividendPaymentAmount" => number(identifier, "Dividend Amount (DVNP)", "2.5", "0.1"),
         "penaltyRate" => number(identifier, "Penalty Rate (PTR)", "0.01", "0.001"),
         "rateMultiplier" => number(identifier, "Rate Multiplier (RRMLT)", "1", "0.1"),
         "rateSpread" => number(identifier, "Rate Spread (RRSP)", "0", "0.001"),
@@ -239,6 +242,9 @@ pub fn field_default(identifier: &str) -> Option<ParamSpec> {
         ),
         "optionType" => select(identifier, "Option Type (OPTP)", "C", &["C", "P"]),
         "optionStrike1" => number(identifier, "Strike Price (OPS1)", "100", "0.1"),
+        "optionExerciseType" => select(identifier, "Exercise Type (OPXT)", "E", &["E"]),
+        "optionExerciseEndDate" => date(identifier, "Exercise End Date (OPXED)", "2026-12-31"),
+        "exerciseAmount" => number(identifier, "Exercise Amount (XA)", "10", "0.1"),
         "futuresPrice" => number(identifier, "Forward Price (PFUT)", "100", "0.1"),
         "priceAtPurchaseDate" => number(identifier, "Purchase Price (PPRD)", "75.5", "0.1"),
         "priceAtTerminationDate" => number(identifier, "Termination Price (PPTD)", "80", "0.1"),
@@ -251,7 +257,7 @@ pub fn field_default(identifier: &str) -> Option<ParamSpec> {
         "maturityDate" => date(identifier, "Maturity (MD)", "2031-01-01"),
         "exerciseDate" => date(identifier, "Exercise Date (XD)", "2026-07-01"),
         "settlementDate" => date(identifier, "Settlement Date (STD)", "2026-07-01"),
-        "purchaseDate" => date(identifier, "Purchase Date (PRD)", "2026-01-01"),
+        "purchaseDate" => date(identifier, "Purchase Date (PRD)", "2026-01-15"),
         "terminationDate" => date(identifier, "Termination Date (TD)", "2026-07-01"),
         "capitalizationEndDate" => date(identifier, "Capitalization End (IPCED)", "2026-07-01"),
         "cycleAnchorDateOfInterestPayment" => {
@@ -263,6 +269,7 @@ pub fn field_default(identifier: &str) -> Option<ParamSpec> {
         "cycleAnchorDateOfRateReset" => date(identifier, "Rate Reset Anchor (RRANX)", ""),
         "cycleAnchorDateOfScalingIndex" => date(identifier, "Scaling Anchor (SCANX)", "2027-01-01"),
         "cycleAnchorDateOfFee" => date(identifier, "Fee Anchor (FEANX)", "2027-01-01"),
+        "cycleAnchorDateOfDividend" => date(identifier, "Dividend Anchor (DVANX)", "2026-04-01"),
         "cycleAnchorDateOfOptionality" => {
             date(identifier, "Optionality Anchor (OPANX)", "2027-01-01")
         }
@@ -271,7 +278,31 @@ pub fn field_default(identifier: &str) -> Option<ParamSpec> {
         "cycleOfRateReset" => cycle(identifier, "Rate Reset Cycle (RRCL)", ""),
         "cycleOfScalingIndex" => cycle(identifier, "Scaling Cycle (SCCL)", "P1YL0"),
         "cycleOfFee" => cycle(identifier, "Fee Cycle (FECL)", "P3ML0"),
+        "cycleOfDividend" => cycle(identifier, "Dividend Cycle (DVCL)", "P3ML0"),
         "cycleOfOptionality" => cycle(identifier, "Optionality Cycle (OPCL)", "P1YL0"),
+        // LAX array schedules: one segment per comma-separated value.
+        "arrayNextPrincipalRedemptionPayment" => spec(
+            identifier,
+            "Principal Payments (ARPRNXT)",
+            KIND_TEXT,
+            "100000",
+        ),
+        "arrayIncreaseDecrease" => select(
+            identifier,
+            "Increase / Decrease (ARINCDEC)",
+            "DEC",
+            &["DEC", "INC"],
+        ),
+        "arrayCycleOfPrincipalRedemption" => {
+            cycle(identifier, "Principal Cycles (ARPRCL)", "P1YL0")
+        }
+        "arrayCycleAnchorDateOfPrincipalRedemption" => {
+            date(identifier, "Principal Anchors (ARPRANX)", "2027-01-01")
+        }
+        "arrayCycleOfInterestPayment" => cycle(identifier, "Interest Cycles (ARIPCL)", "P1YL0"),
+        "arrayCycleAnchorDateOfInterestPayment" => {
+            date(identifier, "Interest Anchors (ARIPANX)", "2027-01-01")
+        }
         "xDayNotice" => date(identifier, "Notice Day (XDN)", "2026-04-01"),
         "prepaymentEffect" => select(identifier, "Prepayment Effect (PYE)", "N", &["N", "A", "M"]),
         _ => return None,
@@ -403,9 +434,199 @@ fn authored_order(acronym: ContractType) -> Option<Vec<&'static str>> {
             "statusDate",
         ]
         .to_vec(),
+        Lax => [
+            "contractRole",
+            "notionalPrincipal",
+            "nominalInterestRate",
+            "dayCountConvention",
+            "arrayNextPrincipalRedemptionPayment",
+            "arrayIncreaseDecrease",
+            "arrayCycleOfPrincipalRedemption",
+            "arrayCycleAnchorDateOfPrincipalRedemption",
+            "arrayCycleOfInterestPayment",
+            "arrayCycleAnchorDateOfInterestPayment",
+            "initialExchangeDate",
+            "maturityDate",
+            "currency",
+            "contractDealDate",
+            "statusDate",
+        ]
+        .to_vec(),
+        Ump => [
+            "contractRole",
+            "notionalPrincipal",
+            "nominalInterestRate",
+            "dayCountConvention",
+            "cycleOfInterestPayment",
+            "cycleAnchorDateOfInterestPayment",
+            "initialExchangeDate",
+            "currency",
+            "contractDealDate",
+            "statusDate",
+        ]
+        .to_vec(),
+        Stk => [
+            "contractRole",
+            "quantity",
+            "priceAtPurchaseDate",
+            "purchaseDate",
+            "nextDividendPaymentAmount",
+            "cycleOfDividend",
+            "cycleAnchorDateOfDividend",
+            "priceAtTerminationDate",
+            "terminationDate",
+            "currency",
+            "contractDealDate",
+            "statusDate",
+        ]
+        .to_vec(),
+        Com => [
+            "contractRole",
+            "quantity",
+            "unit",
+            "priceAtPurchaseDate",
+            "purchaseDate",
+            "priceAtTerminationDate",
+            "terminationDate",
+            "currency",
+            "contractDealDate",
+            "statusDate",
+        ]
+        .to_vec(),
+        Fxout => [
+            "contractRole",
+            "notionalPrincipal",
+            "currency",
+            "notionalPrincipal2",
+            "currency2",
+            "deliverySettlement",
+            "maturityDate",
+            "contractDealDate",
+            "statusDate",
+        ]
+        .to_vec(),
+        Swppv => [
+            "contractRole",
+            "notionalPrincipal",
+            "nominalInterestRate",
+            "nominalInterestRate2",
+            "marketObjectCodeOfRateReset",
+            "cycleAnchorDateOfRateReset",
+            "dayCountConvention",
+            "cycleOfInterestPayment",
+            "cycleAnchorDateOfInterestPayment",
+            "initialExchangeDate",
+            "maturityDate",
+            "currency",
+            "contractDealDate",
+            "statusDate",
+        ]
+        .to_vec(),
+        Capfl => [
+            "contractRole",
+            "lifeCap",
+            "lifeFloor",
+            "underlying.notionalPrincipal",
+            "underlying.nominalInterestRate",
+            "currency",
+            "contractDealDate",
+            "statusDate",
+        ]
+        .to_vec(),
+        Optns => [
+            "contractRole",
+            "optionType",
+            "optionStrike1",
+            "underlying.marketObjectCode",
+            "optionExerciseType",
+            "optionExerciseEndDate",
+            "exerciseAmount",
+            "maturityDate",
+            "currency",
+            "contractDealDate",
+            "statusDate",
+        ]
+        .to_vec(),
+        Futur => [
+            "contractRole",
+            "futuresPrice",
+            "underlying.marketObjectCode",
+            "exerciseAmount",
+            "maturityDate",
+            "currency",
+            "contractDealDate",
+            "statusDate",
+        ]
+        .to_vec(),
+        Ceg => [
+            "contractRole",
+            "covered.notionalPrincipal",
+            "covered.nominalInterestRate",
+            "coverageOfCreditEnhancement",
+            "creditEventTypeCovered",
+            "guaranteedExposure",
+            "feeRate",
+            "feeBasis",
+            "cycleOfFee",
+            "cycleAnchorDateOfFee",
+            "maturityDate",
+            "currency",
+            "contractDealDate",
+            "statusDate",
+        ]
+        .to_vec(),
         _ => return None,
     };
     Some(fields)
+}
+
+/// Whether the form builds the type's `contractStructure` from virtual
+/// `group.attribute` keys instead of offering it as a field.
+fn is_composed(contract_type: ContractType) -> bool {
+    matches!(
+        contract_type,
+        ContractType::Swaps
+            | ContractType::Capfl
+            | ContractType::Optns
+            | ContractType::Futur
+            | ContractType::Cec
+            | ContractType::Ceg
+    )
+}
+
+/// Per-type default values that differ from the shared [`field_default`]
+/// ones, so that each default contract evaluates to a meaningful stream.
+fn type_overrides(contract_type: ContractType) -> &'static [(&'static str, &'static str)] {
+    use ContractType::*;
+    match contract_type {
+        // The parent swap role: RFL receives the first (fixed) leg.
+        Swaps => &[("contractRole", "RFL")],
+        // No reset before maturity: the floating leg runs at IPNR2 until the
+        // user moves the anchor and supplies rate observations.
+        Swppv => &[
+            ("contractRole", "RFL"),
+            ("maturityDate", "2028-01-01"),
+            ("cycleAnchorDateOfRateReset", "2028-01-01"),
+        ],
+        // Events at the status date are not observed: start after it.
+        Ump => &[("initialExchangeDate", "2026-01-15")],
+        Fxout => &[
+            ("currency", "EUR"),
+            ("currency2", "USD"),
+            ("maturityDate", "2026-07-15"),
+        ],
+        Capfl => &[("lifeCap", "0.06"), ("lifeFloor", "0.02")],
+        Optns | Futur => &[
+            ("maturityDate", "2026-12-31"),
+            ("underlying.marketObjectCode", "EQ-ABC"),
+        ],
+        Ceg => &[
+            ("contractRole", "BUY"),
+            ("maturityDate", "2027-01-01"),
+            ("cycleAnchorDateOfFee", "2026-04-01"),
+        ],
+        _ => &[],
+    }
 }
 
 /// Identifiers the generic form offers in addition to the required
@@ -438,9 +659,7 @@ pub fn param_specs(contract_type: ContractType) -> Vec<ParamSpec> {
         // dictionary gaps without a curated default (rendered as text).
         // Composed contracts provide `contractStructure` virtually.
         for required in tables.base_required {
-            if (contract_type == ContractType::Swaps || contract_type == ContractType::Cec)
-                && *required == "contractStructure"
-            {
+            if is_composed(contract_type) && *required == "contractStructure" {
                 continue;
             }
             if !specs.iter().any(|s| s.key == *required) {
@@ -448,11 +667,10 @@ pub fn param_specs(contract_type: ContractType) -> Vec<ParamSpec> {
                 specs.push(field_default(required).unwrap_or(synthesized));
             }
         }
-        if contract_type == ContractType::Swaps {
-            // The parent swap role: RFL receives the first leg.
+        for (key, value) in type_overrides(contract_type) {
             for s in &mut specs {
-                if s.key == "contractRole" {
-                    s.value = "RFL".to_string();
+                if s.key == *key {
+                    s.value = (*value).to_string();
                 }
             }
         }
@@ -504,6 +722,9 @@ fn virtual_leg_label(key: &str) -> Option<String> {
         "leg1.nominalInterestRate" => "Leg 1 Fixed Rate".to_string(),
         "leg2.notionalPrincipal" => "Leg 2 Notional".to_string(),
         "leg2.nominalInterestRate" => "Leg 2 Floating Rate".to_string(),
+        "underlying.marketObjectCode" => "Underlying Market Object".to_string(),
+        "underlying.notionalPrincipal" => "Underlying Notional".to_string(),
+        "underlying.nominalInterestRate" => "Underlying Interest Rate".to_string(),
         "covered.notionalPrincipal" => "Covered Notional".to_string(),
         "covered.nominalInterestRate" => "Covered Interest Rate".to_string(),
         "collateral.quantity" => "Collateral Quantity".to_string(),
@@ -513,8 +734,10 @@ fn virtual_leg_label(key: &str) -> Option<String> {
 }
 
 /// Builds the contract terms JSON from form values: `{identifier: value}`
-/// with empty strings meaning "unset". Virtual composed-contract keys
-/// (`leg1.*`/`leg2.*` for `SWAPS`, `covered.*`/`collateral.*` for `CEC`)
+/// with empty strings meaning "unset". `array*` attributes become JSON
+/// arrays of their comma-separated values. Virtual composed-contract keys
+/// (`leg1.*`/`leg2.*` for `SWAPS`, `covered.*`/`collateral.*` for `CEC`,
+/// `underlying.*` for `CAPFL`, `OPTNS` and `FUTUR`, `covered.*` for `CEG`)
 /// are expanded into the `contractStructure` references.
 ///
 /// # Errors
@@ -533,11 +756,29 @@ pub fn terms_json(
         if value.is_empty() || key == "contractType" || key.contains('.') {
             continue;
         }
-        terms.insert(key.clone(), serde_json::Value::String(term_value(value)));
+        let value = if key.starts_with("array") {
+            // Array attributes: one element per comma-separated value.
+            serde_json::Value::Array(
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(|v| serde_json::Value::String(term_value(v)))
+                    .collect(),
+            )
+        } else {
+            serde_json::Value::String(term_value(value))
+        };
+        terms.insert(key.clone(), value);
     }
     match contract_type {
         ContractType::Swaps => apply_swaps_structure(&mut terms, values),
+        ContractType::Capfl => apply_capfl_structure(&mut terms, values),
+        ContractType::Optns | ContractType::Futur => {
+            apply_underlying_market_object(&mut terms, values)
+        }
         ContractType::Cec => apply_cec_structure(&mut terms, values),
+        ContractType::Ceg => apply_ceg_structure(&mut terms, values),
         _ => {}
     }
     serde_json::Value::Object(terms)
@@ -684,58 +925,117 @@ fn apply_swaps_structure(
         .or_insert(serde_json::Value::String("D".to_string()));
 }
 
-fn apply_cec_structure(
+/// OPTNS / FUTUR: the underlying is a market object (`MOC` reference with
+/// the `UDL` role) whose price is observed at exercise; without an
+/// observation the settlement falls back to `exerciseAmount`.
+fn apply_underlying_market_object(
     terms: &mut serde_json::Map<String, serde_json::Value>,
     values: &BTreeMap<String, String>,
 ) {
+    let mut object = serde_json::Map::new();
+    leg_insert(
+        &mut object,
+        "marketObjectCode",
+        virtual_value(values, "underlying.marketObjectCode"),
+    );
+    terms.insert(
+        "contractStructure".to_string(),
+        serde_json::json!([{
+            "object": serde_json::Value::Object(object),
+            "referenceType": "MOC",
+            "referenceRole": "UDL",
+        }]),
+    );
+}
+
+/// CAPFL: the underlying (`UDL`) is a two-year annual-interest PAM on the
+/// `ADR-MKT` rate. Without a rate-reset schedule and market observations
+/// the cap and floor never bind, so the default pays zero on every `IP`.
+fn apply_capfl_structure(
+    terms: &mut serde_json::Map<String, serde_json::Value>,
+    values: &BTreeMap<String, String>,
+) {
+    let start = composed_start(terms);
+    let after = |months: u32| {
+        start
+            .date()
+            .checked_add_months(chrono::Months::new(months))
+            .unwrap_or(start.date())
+            .and_time(chrono::NaiveTime::MIN)
+            .format("%Y-%m-%dT%H:%M:%S")
+            .to_string()
+    };
+    let start_text = start.format("%Y-%m-%dT%H:%M:%S").to_string();
+    let first_year = after(12);
+    let maturity = after(24);
+    let mut underlying = leg_shared(terms, &["contractDealDate", "statusDate", "currency"]);
+    for (key, value) in [
+        ("contractType", "PAM"),
+        ("contractRole", "RPA"),
+        ("dayCountConvention", "30E360"),
+        ("initialExchangeDate", start_text.as_str()),
+        ("maturityDate", maturity.as_str()),
+        ("cycleAnchorDateOfInterestPayment", first_year.as_str()),
+        ("cycleOfInterestPayment", "P1YL0"),
+        ("marketObjectCodeOfRateReset", "ADR-MKT"),
+    ] {
+        underlying.insert(
+            key.to_string(),
+            serde_json::Value::String(value.to_string()),
+        );
+    }
+    for key in ["notionalPrincipal", "nominalInterestRate"] {
+        leg_insert(
+            &mut underlying,
+            key,
+            virtual_value(values, &format!("underlying.{key}")),
+        );
+    }
+    terms.insert(
+        "contractStructure".to_string(),
+        serde_json::Value::Array(vec![structure_reference(underlying, "UDL")]),
+    );
+}
+
+/// The composed contract's start: the later of deal and status date.
+fn composed_start(terms: &serde_json::Map<String, serde_json::Value>) -> chrono::NaiveDateTime {
     let parse = |key: &str| {
         terms
             .get(key)
             .and_then(|v| v.as_str())
             .and_then(|s| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok())
     };
-    let ied = parse("contractDealDate")
+    parse("contractDealDate")
         .into_iter()
         .chain(parse("statusDate"))
         .max()
-        .unwrap_or_else(|| DEFAULT_START.and_time(chrono::NaiveTime::MIN));
-    let maturity = ied
-        .date()
-        .checked_add_months(chrono::Months::new(12))
-        .unwrap_or(ied.date())
-        .and_time(chrono::NaiveTime::MIN);
-    let ied_text = ied.format("%Y-%m-%dT%H:%M:%S").to_string();
-    let maturity_text = maturity.format("%Y-%m-%dT%H:%M:%S").to_string();
+        .unwrap_or_else(|| DEFAULT_START.and_time(chrono::NaiveTime::MIN))
+}
 
+/// The covered PAM of a credit enhancement (`COVE` reference): a monthly
+/// interest loan from `ied_text` to `maturity_text`, driven by the
+/// `covered.*` form values.
+fn covered_pam(
+    terms: &serde_json::Map<String, serde_json::Value>,
+    values: &BTreeMap<String, String>,
+    ied_text: &str,
+    maturity_text: &str,
+) -> serde_json::Map<String, serde_json::Value> {
     let mut covered = leg_shared(terms, &["contractDealDate", "statusDate"]);
-    covered.insert(
-        "contractType".to_string(),
-        serde_json::Value::String("PAM".to_string()),
-    );
-    covered.insert(
-        "contractRole".to_string(),
-        serde_json::Value::String("RPA".to_string()),
-    );
-    covered.insert(
-        "dayCountConvention".to_string(),
-        serde_json::Value::String("30E360".to_string()),
-    );
-    covered.insert(
-        "initialExchangeDate".to_string(),
-        serde_json::Value::String(ied_text.clone()),
-    );
-    covered.insert(
-        "maturityDate".to_string(),
-        serde_json::Value::String(maturity_text.clone()),
-    );
-    covered.insert(
-        "cycleAnchorDateOfInterestPayment".to_string(),
-        serde_json::Value::String(ied_text),
-    );
-    covered.insert(
-        "cycleOfInterestPayment".to_string(),
-        serde_json::Value::String("P1ML0".to_string()),
-    );
+    for (key, value) in [
+        ("contractType", "PAM"),
+        ("contractRole", "RPA"),
+        ("dayCountConvention", "30E360"),
+        ("initialExchangeDate", ied_text),
+        ("maturityDate", maturity_text),
+        ("cycleAnchorDateOfInterestPayment", ied_text),
+        ("cycleOfInterestPayment", "P1ML0"),
+    ] {
+        covered.insert(
+            key.to_string(),
+            serde_json::Value::String(value.to_string()),
+        );
+    }
     leg_insert(
         &mut covered,
         "notionalPrincipal",
@@ -746,6 +1046,22 @@ fn apply_cec_structure(
         "nominalInterestRate",
         virtual_value(values, "covered.nominalInterestRate"),
     );
+    covered
+}
+
+fn apply_cec_structure(
+    terms: &mut serde_json::Map<String, serde_json::Value>,
+    values: &BTreeMap<String, String>,
+) {
+    let ied = composed_start(terms);
+    let maturity = ied
+        .date()
+        .checked_add_months(chrono::Months::new(12))
+        .unwrap_or(ied.date())
+        .and_time(chrono::NaiveTime::MIN);
+    let ied_text = ied.format("%Y-%m-%dT%H:%M:%S").to_string();
+    let maturity_text = maturity.format("%Y-%m-%dT%H:%M:%S").to_string();
+    let covered = covered_pam(terms, values, &ied_text, &maturity_text);
 
     let mut collateral = leg_shared(terms, &["contractDealDate", "statusDate"]);
     collateral.insert(
@@ -773,6 +1089,33 @@ fn apply_cec_structure(
             structure_reference(covered, "COVE"),
             structure_reference(collateral, "COVI"),
         ]),
+    );
+}
+
+/// CEG: one covered PAM (`COVE`) running from the guarantee's start to its
+/// maturity (12 months when unset).
+fn apply_ceg_structure(
+    terms: &mut serde_json::Map<String, serde_json::Value>,
+    values: &BTreeMap<String, String>,
+) {
+    let ied = composed_start(terms);
+    let maturity_text = terms
+        .get("maturityDate")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            ied.date()
+                .checked_add_months(chrono::Months::new(12))
+                .unwrap_or(ied.date())
+                .and_time(chrono::NaiveTime::MIN)
+                .format("%Y-%m-%dT%H:%M:%S")
+                .to_string()
+        });
+    let ied_text = ied.format("%Y-%m-%dT%H:%M:%S").to_string();
+    let covered = covered_pam(terms, values, &ied_text, &maturity_text);
+    terms.insert(
+        "contractStructure".to_string(),
+        serde_json::Value::Array(vec![structure_reference(covered, "COVE")]),
     );
 }
 
@@ -816,10 +1159,16 @@ mod tests {
         default_terms_json(t)
     }
 
+    /// The contract types without an engine (no dictionary schedule).
+    const NO_ENGINE: [ContractType; 3] =
+        [ContractType::Bcs, ContractType::Cdswp, ContractType::Mar];
+
     #[test]
     fn every_engine_type_default_terms_validate_and_evaluate() {
-        for acronym in ["PAM", "LAM", "NAM", "ANN", "CSH", "CLM", "SWAPS", "CEC"] {
-            let terms = terms_for(acronym);
+        let mut checked = 0;
+        for t in ContractType::ALL.iter().filter(|t| !NO_ENGINE.contains(t)) {
+            let acronym = t.as_acronym();
+            let terms = default_terms_json(*t);
             let raw = serde_json::to_string(&terms).unwrap();
             let report = dto::validate_json(&raw)
                 .unwrap_or_else(|e| panic!("{acronym} default terms must validate: {e}"));
@@ -833,15 +1182,28 @@ mod tests {
             let result = dto::evaluate_json(&raw)
                 .unwrap_or_else(|e| panic!("{acronym} default terms must evaluate: {e}"));
             let value: serde_json::Value = serde_json::from_str(&result).unwrap();
-            // CSH is a static cash position: without observed analysis
-            // dates its event stream is legitimately empty.
-            if acronym != "CSH" {
-                assert!(
-                    !value["events"].as_array().expect("events").is_empty(),
-                    "{acronym} must produce events"
-                );
-            }
+            let events: Vec<&str> = value["events"]
+                .as_array()
+                .expect("events")
+                .iter()
+                .map(|e| e["eventType"].as_str().expect("event type"))
+                .collect();
+            let minimum = match t {
+                // A static cash position: without observed analysis dates
+                // its event stream is legitimately empty.
+                ContractType::Csh => 0,
+                // Collateral settles (STD) only when the covered contract
+                // defaults; without a credit event only MD remains.
+                ContractType::Cec => 1,
+                _ => 2,
+            };
+            assert!(
+                events.len() >= minimum,
+                "{acronym} must produce at least {minimum} events, got {events:?}"
+            );
+            checked += 1;
         }
+        assert_eq!(checked, 18, "every engine type is covered");
     }
 
     #[test]
@@ -862,9 +1224,7 @@ mod tests {
             assert!(!specs.is_empty(), "{} has no form fields", t.as_acronym());
             for required in tables.base_required {
                 // Composed contracts provide `contractStructure` virtually.
-                if (*t == ContractType::Swaps || *t == ContractType::Cec)
-                    && *required == "contractStructure"
-                {
+                if is_composed(*t) && *required == "contractStructure" {
                     continue;
                 }
                 assert!(
@@ -898,6 +1258,37 @@ mod tests {
         assert_eq!(structure[1]["object"]["contractType"], "COM");
         assert_eq!(structure[1]["object"]["quantity"], "1000");
         assert_eq!(terms["coverageOfCreditEnhancement"], "1.2");
+    }
+
+    #[test]
+    fn ceg_terms_build_covered_structure() {
+        let terms = terms_for("CEG");
+        let structure = terms["contractStructure"].as_array().expect("covered");
+        assert_eq!(structure.len(), 1);
+        assert_eq!(structure[0]["referenceRole"], "COVE");
+        assert_eq!(structure[0]["object"]["contractType"], "PAM");
+        assert_eq!(structure[0]["object"]["notionalPrincipal"], "1000000");
+        assert_eq!(
+            structure[0]["object"]["maturityDate"],
+            terms["maturityDate"]
+        );
+        assert_eq!(terms["contractRole"], "BUY");
+    }
+
+    #[test]
+    fn array_values_become_json_arrays() {
+        let t: ContractType = "LAX".parse().unwrap();
+        let mut values = default_values(t);
+        values.insert(
+            "arrayCycleAnchorDateOfPrincipalRedemption".to_string(),
+            "2027-01-01, 2028-01-01".to_string(),
+        );
+        let terms = terms_json(t, &values);
+        assert_eq!(
+            terms["arrayCycleAnchorDateOfPrincipalRedemption"],
+            serde_json::json!(["2027-01-01T00:00:00", "2028-01-01T00:00:00"])
+        );
+        assert_eq!(terms["arrayIncreaseDecrease"], serde_json::json!(["DEC"]));
     }
 
     #[test]
