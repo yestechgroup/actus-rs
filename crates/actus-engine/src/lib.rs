@@ -28,7 +28,10 @@
 //! preview (tier C) readings of the types neither the techspec nor the
 //! testbeds define: [`bcs`], [`cdswp`], [`mar`], [`bndcp`], [`pbn`],
 //! [`anx`], [`nax`], [`bndwr`], [`clnte`], [`rep`], [`trswp`]
-//! (docs/spec-interpretations.md SI-030 to SI-033, SI-051 to SI-057).
+//! (docs/spec-interpretations.md SI-030 to SI-033, SI-051 to SI-057), and
+//! the non-standard instruments ACTUS does not define: [`safe`], [`ecn`]
+//! (SI-058 to SI-060), whose conversions deliver shares
+//! ([`ContractEvent::delivery`]).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -50,9 +53,11 @@ pub mod clnte;
 pub mod com;
 pub mod common;
 pub(crate) mod composition;
+pub(crate) mod conversion;
 pub(crate) mod credit_enhancement;
 pub mod csh;
 pub mod daycount;
+pub mod ecn;
 pub mod engine;
 pub mod event;
 pub(crate) mod fixed_income;
@@ -70,6 +75,7 @@ pub mod pbn;
 pub(crate) mod performance;
 pub mod rep;
 pub mod risk;
+pub mod safe;
 pub mod schedule;
 pub mod state;
 pub mod stk;
@@ -79,7 +85,7 @@ pub mod trswp;
 pub mod ump;
 
 pub use engine::{evaluate, ContractEngine, EngineRegistry};
-pub use event::{sort_events, sort_events_of, ContractEvent};
+pub use event::{sort_events, sort_events_of, ContractEvent, Delivery};
 pub use num::ArithmeticFailure;
 pub use risk::{ObservedCreditEvent, ObservedEvent, RiskFactorProvider, StateProvider};
 pub use state::{ContractState, ContractStatus};

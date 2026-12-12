@@ -124,6 +124,7 @@ impl ContractEngine for ClmEngine {
             }
             let payoff = ctx.apply(&mut state, slot, terms, risk, &mut settlement)?;
             events.push(ContractEvent {
+                delivery: None,
                 event_type: slot.kind.event_type(),
                 // An analysis date is reported at its observation time
                 // (SI-012); scheduled events at the normalised time.

@@ -991,6 +991,42 @@ pub struct ContractTerms {
         skip_serializing_if = "Option::is_none"
     )]
     pub boundary_monitoring_end_date: Option<NaiveDateTime>,
+    /// Non-standard attribute `VCAP` — Valuation Cap (SI-058; not in the
+    /// dictionary).
+    #[serde(
+        rename = "valuationCap",
+        default,
+        deserialize_with = "decimal_option::deserialize",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub valuation_cap: Option<Decimal>,
+    /// Non-standard attribute `DSCR` — Discount Rate on the priced round
+    /// (SI-058; not in the dictionary).
+    #[serde(
+        rename = "discountRate",
+        default,
+        deserialize_with = "decimal_option::deserialize",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub discount_rate: Option<Decimal>,
+    /// Non-standard attribute `CAPZ` — Capitalization: the shares the
+    /// valuation cap is divided into (SI-058; not in the dictionary).
+    #[serde(
+        rename = "capitalization",
+        default,
+        deserialize_with = "decimal_option::deserialize",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub capitalization: Option<Decimal>,
+    /// Non-standard attribute `PMNY` — whether the valuation cap is
+    /// post-money (default `true`; SI-058; not in the dictionary).
+    #[serde(
+        rename = "postMoney",
+        default,
+        deserialize_with = "crate::serde_helpers::bool_option::deserialize",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub post_money: Option<bool>,
 }
 
 /// One entry of the `contractStructure` attribute `CTS` (dictionary
@@ -1271,6 +1307,10 @@ impl ContractTerms {
             boundary_monitoring_anchor_date: None,
             boundary_monitoring_cycle: None,
             boundary_monitoring_end_date: None,
+            valuation_cap: None,
+            discount_rate: None,
+            capitalization: None,
+            post_money: None,
         }
     }
 
@@ -1279,7 +1319,7 @@ impl ContractTerms {
     /// Builders use this against the generated applicability tables to enforce
     /// required and applicable sets.
     #[must_use]
-    pub fn presence(&self) -> [(&'static str, bool); 115] {
+    pub fn presence(&self) -> [(&'static str, bool); 119] {
         [
             ("contractType", true),
             ("contractID", self.contract_id.is_some()),
@@ -1533,6 +1573,10 @@ impl ContractTerms {
                 "boundaryMonitoringEndDate",
                 self.boundary_monitoring_end_date.is_some(),
             ),
+            ("valuationCap", self.valuation_cap.is_some()),
+            ("discountRate", self.discount_rate.is_some()),
+            ("capitalization", self.capitalization.is_some()),
+            ("postMoney", self.post_money.is_some()),
         ]
     }
 }
@@ -1540,6 +1584,40 @@ impl ContractTerms {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SI-058: the non-standard terms deserialize like dictionary ones;
+    /// `postMoney` takes a boolean or a `"true"`/`"false"` string.
+    #[test]
+    fn non_standard_terms_deserialize() {
+        let parse = |post_money: serde_json::Value| {
+            serde_json::from_value::<ContractTerms>(serde_json::json!({
+                "contractType": "SAFE",
+                "valuationCap": "10000000",
+                "discountRate": 0.2,
+                "capitalization": "9000000",
+                "postMoney": post_money
+            }))
+        };
+        let terms = parse(serde_json::json!(true)).expect("terms");
+        assert_eq!(terms.valuation_cap, Some(Decimal::from(10_000_000)));
+        assert_eq!(terms.discount_rate, Some(Decimal::new(2, 1)));
+        assert_eq!(terms.capitalization, Some(Decimal::from(9_000_000)));
+        assert_eq!(terms.post_money, Some(true));
+        assert_eq!(
+            parse(serde_json::json!("FALSE")).expect("terms").post_money,
+            Some(false)
+        );
+        assert_eq!(
+            parse(serde_json::json!("")).expect("terms").post_money,
+            None
+        );
+        assert_eq!(
+            parse(serde_json::json!(null)).expect("terms").post_money,
+            None
+        );
+        assert!(parse(serde_json::json!("maybe")).is_err());
+        assert!(parse(serde_json::json!(1)).is_err());
+    }
 
     #[test]
     fn deserializes_from_minimal_camel_case_json() {

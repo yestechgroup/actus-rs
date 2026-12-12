@@ -218,6 +218,7 @@ app-shell .badge[data-kind="other"] { background: rgba(139, 92, 246, 0.18); colo
 app-shell .badge[data-tone="Basic"] { background: rgba(59, 130, 246, 0.18); color: var(--blue); }
 app-shell .badge[data-tone="Combined"] { background: rgba(139, 92, 246, 0.18); color: var(--accent-2); }
 app-shell .badge[data-tone="Credit Enhancement"] { background: rgba(239, 68, 68, 0.18); color: var(--red); }
+app-shell .badge[data-tone="Non-standard"] { background: rgba(245, 158, 11, 0.18); color: var(--kind-pr); }
 
 /* ---------- stats ---------- */
 

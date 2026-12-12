@@ -176,3 +176,13 @@ note = "preview reading SI-056"
 tier = "C"
 issue = 11
 note = "preview reading SI-057"
+
+[SAFE]
+tier = "C"
+issue = 72
+note = "non-standard reading SI-059"
+
+[ECN]
+tier = "C"
+issue = 72
+note = "non-standard reading SI-060"

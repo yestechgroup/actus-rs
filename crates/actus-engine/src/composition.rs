@@ -154,6 +154,7 @@ pub(crate) fn cut_events(
     let currency = terms.currency.clone().or(bond_terms.currency.clone());
     Ok([
         ContractEvent {
+            delivery: None,
             event_type: EventType::Exercise,
             time: at,
             payoff: Decimal::ZERO,
@@ -166,6 +167,7 @@ pub(crate) fn cut_events(
             },
         },
         ContractEvent {
+            delivery: None,
             event_type: EventType::Settlement,
             time: std,
             payoff: (ck(sign) * paid).get()?,
@@ -207,6 +209,9 @@ pub(crate) fn signed(
     event.payoff = (ck(sign) * event.payoff).get()?;
     event.state.notional_principal = (ck(sign) * event.state.notional_principal).get()?;
     event.state.accrued_interest = (ck(sign) * event.state.accrued_interest).get()?;
+    if let Some(delivery) = event.delivery.as_mut() {
+        delivery.quantity = (ck(sign) * delivery.quantity).get()?;
+    }
     Ok(event)
 }
 
@@ -224,6 +229,7 @@ pub(crate) fn apply_window(
             .ok_or(EngineError::MissingAttribute("priceAtPurchaseDate"))?;
         events.retain(|event| event.time >= prd);
         events.push(ContractEvent {
+            delivery: None,
             event_type: EventType::Purchase,
             time: prd,
             payoff: (-ck(sign) * price).get()?,
@@ -235,6 +241,7 @@ pub(crate) fn apply_window(
         let price = terms.price_at_termination_date.unwrap_or(Decimal::ZERO);
         events.retain(|event| event.time <= td);
         events.push(ContractEvent {
+            delivery: None,
             event_type: EventType::Termination,
             time: td,
             payoff: (ck(sign) * price).get()?,

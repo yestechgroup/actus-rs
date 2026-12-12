@@ -26,7 +26,8 @@ issues (it needs `gh` with write access).
 - **Every dictionary type has an engine.** All 21 ACTUS dictionary v1.4
   types, plus the taxonomy entries BNDCP, PBN, ANX, NAX, BNDWR, CLNTE, REP
   and TRSWP, which have no released status; BCS, CDSWP, MAR and these eight
-  are preview readings (SI-030 to SI-033, SI-051 to SI-057).
+  are preview readings (SI-030 to SI-033, SI-051 to SI-057), and SAFE and ECN
+  non-standard readings (SI-058 to SI-060).
 - **Real conformance.** All 19 official actusfrf testbeds are vendored and
   hash-pinned: **276/277 contracts and 4267/4267 events** pass; the one
   failure (CEG guarantee14) is a documented testbed defect.
@@ -38,7 +39,7 @@ issues (it needs `gh` with write access).
   calculation bases and the default cycle anchors.
 - **A second opinion for every testbed type.** Sibling oracles cover the
   other 14 testbed types, each reproducing its official testbed and gated
-  against the engine on its own pinned slice, so 18 of 29 types are tier A
+  against the engine on its own pinned slice, so 18 of 31 types are tier A
   in the README's verification table. Property tests (conservation,
   idempotence, monotone dates, cap/floor and put/call parity) and weekly
   mutation testing of the core (no surviving non-equivalent mutants) back

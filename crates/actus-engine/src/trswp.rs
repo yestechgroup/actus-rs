@@ -129,6 +129,7 @@ impl ContractEngine for TrswpEngine {
             }
             let growth = (ck(current) / base - Decimal::ONE).get()?;
             events.push(ContractEvent {
+                delivery: None,
                 event_type: EventType::InterestPayment,
                 time,
                 payoff: (ck(signed_notional) * growth).get()?,
@@ -137,6 +138,7 @@ impl ContractEngine for TrswpEngine {
             });
         }
         events.push(ContractEvent {
+            delivery: None,
             event_type: EventType::Maturity,
             time: maturity,
             payoff: Decimal::ZERO,

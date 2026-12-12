@@ -1,0 +1,29 @@
+{
+    "description": "Non-standard attributes: terms ACTUS dictionary v1.4 does not define, read by the non-standard contract types of extensions/contract-types.json. The generator lists them in attribute::NON_STANDARD, apart from attribute::ALL (the dictionary). See docs/spec-interpretations.md SI-058.",
+    "terms": {
+        "valuationCap": {
+            "acronym": "VCAP",
+            "name": "Valuation Cap",
+            "type": "Real",
+            "description": "The company valuation at which a SAFE or equity-convertible note converts at the latest: the cap price is the cap divided by the capitalization (pre-money), or the cap less the converting amount divided by the capitalization (post-money)."
+        },
+        "discountRate": {
+            "acronym": "DSCR",
+            "name": "Discount Rate",
+            "type": "Real",
+            "description": "The discount on the price per share of the priced round at which a SAFE or equity-convertible note converts, e.g. 0.2 for a 20% discount."
+        },
+        "capitalization": {
+            "acronym": "CAPZ",
+            "name": "Capitalization",
+            "type": "Real",
+            "description": "The fully diluted number of shares the valuation cap is divided into, excluding the shares this instrument converts into."
+        },
+        "postMoney": {
+            "acronym": "PMNY",
+            "name": "Post-Money Valuation Cap",
+            "type": "Boolean",
+            "description": "Whether the valuation cap is post-money (it includes the converting amount, the default) or pre-money."
+        }
+    }
+}

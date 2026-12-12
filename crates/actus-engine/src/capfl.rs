@@ -97,6 +97,7 @@ impl ContractEngine for CapflEngine {
             // (techspec CAPFL: no MD event, the testbed reports zero
             // states on every IP).
             events.push(ContractEvent {
+                delivery: None,
                 event_type: EventType::InterestPayment,
                 time: uncapped_event.time,
                 payoff: (ck(sign)

@@ -157,7 +157,7 @@ fn dictionary() -> &'static BTreeMap<String, AttributeDef> {
 }
 
 /// The contract types with an engine, in a fixed order.
-pub const ENGINE_TYPES: [ContractType; 29] = [
+pub const ENGINE_TYPES: [ContractType; 31] = [
     ContractType::Pam,
     ContractType::Lam,
     ContractType::Lax,
@@ -187,6 +187,8 @@ pub const ENGINE_TYPES: [ContractType; 29] = [
     ContractType::Clnte,
     ContractType::Rep,
     ContractType::Trswp,
+    ContractType::Safe,
+    ContractType::Ecn,
 ];
 
 const TESTBEDS: [(&str, &str); 8] = [
@@ -224,7 +226,7 @@ const TESTBEDS: [(&str, &str); 8] = [
     ),
 ];
 
-const HAND_WRITTEN: [&str; 22] = [
+const HAND_WRITTEN: [&str; 24] = [
     include_str!("../seeds/anx.json"),
     include_str!("../seeds/bcs.json"),
     include_str!("../seeds/bndcp.json"),
@@ -233,6 +235,7 @@ const HAND_WRITTEN: [&str; 22] = [
     include_str!("../seeds/cdswp.json"),
     include_str!("../seeds/clnte.json"),
     include_str!("../seeds/cec.json"),
+    include_str!("../seeds/ecn.json"),
     include_str!("../seeds/ceg.json"),
     include_str!("../seeds/com.json"),
     include_str!("../seeds/futur.json"),
@@ -243,6 +246,7 @@ const HAND_WRITTEN: [&str; 22] = [
     include_str!("../seeds/optns.json"),
     include_str!("../seeds/pbn.json"),
     include_str!("../seeds/rep.json"),
+    include_str!("../seeds/safe.json"),
     include_str!("../seeds/stk.json"),
     include_str!("../seeds/swppv.json"),
     include_str!("../seeds/trswp.json"),

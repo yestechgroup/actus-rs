@@ -50,8 +50,36 @@ minor versions may break the API).
   leg (`FIL`, any bond type, no principal exchange) against the growth of a
   total return index (`UDL`) on the funding leg's interest dates, gross or
   netted (`deliverySettlement = S`).
+- Non-standard vocabulary (C1 of #72, SI-058): crate-local extension files
+  for instruments, terms and events ACTUS does not define
+  (`extensions/contract-types.json`, `extensions/terms.json`,
+  `extensions/non-standard-event-types.json`). The generator appends them
+  after the dictionary and lists them in `ContractType::NON_STANDARD`,
+  `attribute::NON_STANDARD` (outside `attribute::ALL`) and
+  `EventType::NON_STANDARD`, each with `is_standard()`; their types are
+  named `(Non-standard)` and grouped apart in the Explorer.
+- Non-cash event legs (C3 of #72, SI-058): `ContractEvent::delivery`
+  (`Delivery { asset, quantity }`, role-signed), on the WASM event DTO as
+  `deliveredAsset` / `deliveredQuantity` and shown by the Explorer. OPTNS
+  and FUTUR now settle `deliverySettlement = D` physically: `STD` delivers
+  the underlying against the strike or futures price, where it used to
+  report an invalid transition.
+- SAFE, simple agreement for future equity, and ECN, equity-convertible
+  note, as non-standard engines (tier C, SI-059 and SI-060; step 3 of
+  #72), with the terms `valuationCap`, `discountRate`, `capitalization`
+  and `postMoney`. The SAFE investment, and the ECN loan with its accrued
+  interest, convert at the first observed `CNV` (a priced round) into
+  shares at the lower of the cap price and the discounted round price, pay
+  the better of cash and conversion at a `LIQ`, or are returned at a
+  `DIS`. The WASM forms, the Explorer, the property tests and the fuzz
+  seeds cover both.
 
 ### Changed
+
+- `ContractEvent` has a new public field, `delivery` (C3 of #72): code that
+  builds events with struct literals must set it (`None` for cash-only
+  events). `ContractTerms::presence` lists 119 attributes (the four
+  non-standard terms added).
 
 - One composition module for the composed types (C2 of #72):
   `composition.rs` builds the child registries (`registry` over

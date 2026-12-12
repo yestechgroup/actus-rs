@@ -26,6 +26,24 @@ pub struct ContractEvent {
     pub currency: Option<String>,
     /// Post-event contract state.
     pub state: ContractState,
+    /// The non-cash leg of the event, if any: an asset quantity delivered
+    /// alongside (or instead of) the cash payoff, e.g. the shares a SAFE
+    /// converts into (SI-058). `None` for cash-only events, which is every
+    /// event of the ACTUS contract types.
+    pub delivery: Option<Delivery>,
+}
+
+/// The non-cash leg of a [`ContractEvent`]: a quantity of an asset changing
+/// hands at the event (techspec has no such notion; SI-058).
+///
+/// The quantity is role-signed like the payoff: positive when the contract
+/// creator receives the asset, negative when it delivers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Delivery {
+    /// The delivered asset, e.g. the market object code of a share class.
+    pub asset: String,
+    /// The delivered quantity in units of the asset, role-signed.
+    pub quantity: Decimal,
 }
 
 /// Orders contract events into their deterministic evaluation sequence.
@@ -112,6 +130,7 @@ mod tests {
 
     fn event(event_type: EventType, time: NaiveDateTime, payoff: Decimal) -> ContractEvent {
         ContractEvent {
+            delivery: None,
             event_type,
             time,
             payoff,

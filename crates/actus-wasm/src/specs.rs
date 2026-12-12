@@ -207,6 +207,31 @@ pub fn field_default(identifier: &str) -> Option<ParamSpec> {
             "",
         ),
         "marketObjectCode" => spec(identifier, "Market Object Code (MOC)", KIND_TEXT, "GOLD"),
+        // Non-standard attributes (SI-058): labelled so, never as ACTUS terms.
+        "valuationCap" => number(
+            identifier,
+            "Valuation Cap (VCAP, non-standard)",
+            "10000000",
+            "100000",
+        ),
+        "discountRate" => number(
+            identifier,
+            "Discount Rate (DSCR, non-standard)",
+            "0.2",
+            "0.05",
+        ),
+        "capitalization" => number(
+            identifier,
+            "Capitalization in Shares (CAPZ, non-standard)",
+            "9000000",
+            "1000",
+        ),
+        "postMoney" => select(
+            identifier,
+            "Cap Basis (PMNY, non-standard)",
+            "true",
+            &["true", "false"],
+        ),
         "currency" => select(identifier, "Currency (CUR)", "USD", &CURRENCY_OPTIONS),
         "currency2" => select(identifier, "Currency 2 (CUR2)", "EUR", &CURRENCY_OPTIONS),
         "dayCountConvention" => select(identifier, "Day Count (DCC)", "30E360", &DAY_COUNT_OPTIONS),
@@ -750,6 +775,37 @@ fn authored_order(acronym: ContractType) -> Vec<&'static str> {
             "statusDate",
         ]
         .to_vec(),
+        Safe => [
+            "contractRole",
+            "notionalPrincipal",
+            "initialExchangeDate",
+            "valuationCap",
+            "postMoney",
+            "capitalization",
+            "discountRate",
+            "marketObjectCode",
+            "currency",
+            "contractDealDate",
+            "statusDate",
+        ]
+        .to_vec(),
+        Ecn => [
+            "contractRole",
+            "notionalPrincipal",
+            "nominalInterestRate",
+            "dayCountConvention",
+            "initialExchangeDate",
+            "maturityDate",
+            "valuationCap",
+            "postMoney",
+            "capitalization",
+            "discountRate",
+            "marketObjectCode",
+            "currency",
+            "contractDealDate",
+            "statusDate",
+        ]
+        .to_vec(),
         Bndwr => [
             "contractRole",
             "covered.notionalPrincipal",
@@ -869,6 +925,18 @@ fn type_overrides(contract_type: ContractType) -> &'static [(&'static str, &'sta
         ],
         // The holder loses 60% of the notional at a credit event.
         Clnte => &[("coverageOfCreditEnhancement", "0.6")],
+        // A 1M post-money SAFE with a cap price of 1 (10M cap, 9M shares)
+        // and a 20% discount; it converts at an observed CNV.
+        Safe => &[("marketObjectCode", "ACME-PREF")],
+        // A two-year 8% note: 1.08M after one year converts at a cap price
+        // of 1 (11.08M post-money cap, 10M shares).
+        Ecn => &[
+            ("nominalInterestRate", "0.08"),
+            ("maturityDate", "2028-01-01"),
+            ("valuationCap", "11080000"),
+            ("capitalization", "10000000"),
+            ("marketObjectCode", "ACME-PREF"),
+        ],
         // A payment below the 1,000,000 x 5% interest: the notional grows.
         Nax => &[("arrayNextPrincipalRedemptionPayment", "40000")],
         // 1,000 warrants on EQ-ABC expiring after one year; without a price
@@ -941,6 +1009,15 @@ fn type_labels(contract_type: ContractType) -> &'static [(&'static str, &'static
             "arrayNextPrincipalRedemptionPayment",
             "Fixed Payments (ARPRNXT)",
         )],
+        Safe => &[
+            ("notionalPrincipal", "Purchase Amount (NT)"),
+            ("initialExchangeDate", "Signing Date (IED)"),
+            ("marketObjectCode", "Shares Delivered (MOC)"),
+        ],
+        Ecn => &[
+            ("notionalPrincipal", "Principal (NT)"),
+            ("marketObjectCode", "Shares Delivered (MOC)"),
+        ],
         _ => &[],
     }
 }
@@ -959,6 +1036,10 @@ fn type_options(
                 ("B", "Bermudan (coupon dates)"),
                 ("A", "American"),
             ],
+        )],
+        ContractType::Safe | ContractType::Ecn => &[(
+            "postMoney",
+            &[("true", "Post-money"), ("false", "Pre-money")],
         )],
         _ => &[],
     }
@@ -1728,6 +1809,9 @@ mod tests {
                 // Collateral settles (STD) only when the covered contract
                 // defaults; without a credit event only MD remains.
                 ContractType::Cec => 1,
+                // A SAFE settles only at an observed CNV, LIQ or DIS:
+                // without one only the investment (IED) remains.
+                ContractType::Safe => 1,
                 _ => 2,
             };
             assert!(
@@ -1736,7 +1820,7 @@ mod tests {
             );
             checked += 1;
         }
-        assert_eq!(checked, 29, "every engine type is covered");
+        assert_eq!(checked, 31, "every engine type is covered");
     }
 
     /// Evaluates default form terms into `(eventType, payoff)` pairs.
@@ -1867,6 +1951,74 @@ mod tests {
         assert!(events.iter().filter(|e| e.0 == "IP").count() >= 12);
         assert!(events.iter().all(|e| e.0 != "IED"));
         assert_eq!(events.last().expect("events").0, "MD");
+    }
+
+    /// Evaluates default form terms under observed `events` into the wire
+    /// event objects.
+    fn evaluated_with(
+        terms: &serde_json::Value,
+        events: serde_json::Value,
+    ) -> Vec<serde_json::Value> {
+        let raw = serde_json::to_string(terms).unwrap();
+        let scenario = serde_json::json!({
+            "rates": {},
+            "fxRates": {},
+            "unitPrices": {},
+            "observedEvents": events,
+            "creditEvents": []
+        })
+        .to_string();
+        let result = dto::evaluate_json_with_risk(&raw, &scenario).expect("evaluates");
+        let value: serde_json::Value = serde_json::from_str(&result).unwrap();
+        value["events"].as_array().expect("events").clone()
+    }
+
+    /// The default SAFE form (non-standard, SI-059) invests 1M; an observed
+    /// round at 1 per share converts it at the 20% discount into 1.25M
+    /// ACME-PREF shares, reported as the delivered leg of `CNV`.
+    #[test]
+    fn safe_terms_convert_at_an_observed_round() {
+        let terms = terms_for("SAFE");
+        assert_eq!(terms["valuationCap"], "10000000");
+        assert_eq!(terms["postMoney"], "true");
+        let kinds: Vec<String> = evaluated(&terms).into_iter().map(|e| e.0).collect();
+        assert_eq!(kinds, ["IED"]);
+        let events = evaluated_with(
+            &terms,
+            serde_json::json!([{"eventType": "CNV", "time": "2027-03-01", "payoff": "1"}]),
+        );
+        let cnv = &events[1];
+        assert_eq!(cnv["eventType"], "CNV");
+        assert_eq!(cnv["payoff"], "0");
+        assert_eq!(cnv["deliveredAsset"], "ACME-PREF");
+        assert_eq!(cnv["deliveredQuantity"], "1250000");
+        assert!(events[0].get("deliveredAsset").is_none());
+        let labels: Vec<String> = param_specs(ContractType::Safe)
+            .into_iter()
+            .filter(|s| s.key == "valuationCap" || s.key == "postMoney")
+            .map(|s| s.label)
+            .collect();
+        assert!(
+            labels.iter().all(|l| l.contains("non-standard")),
+            "{labels:?}"
+        );
+    }
+
+    /// The default ECN form (non-standard, SI-060) repays 1M plus two years
+    /// of 8% interest; a liquidity event after one year pays the 1.08M as
+    /// converted at the cap price, times 2.
+    #[test]
+    fn ecn_terms_repay_or_pay_out() {
+        let terms = terms_for("ECN");
+        let kinds: Vec<String> = evaluated(&terms).into_iter().map(|e| e.0).collect();
+        assert_eq!(kinds, ["IED", "IP", "MD"]);
+        let events = evaluated_with(
+            &terms,
+            serde_json::json!([{"eventType": "LIQ", "time": "2027-01-01", "payoff": "2"}]),
+        );
+        let liq = events.last().expect("LIQ");
+        assert_eq!(liq["eventType"], "LIQ");
+        assert_eq!(liq["payoff"], "2160000");
     }
 
     /// The default CLNTE form holds the note (`UDL`) on the reference entity

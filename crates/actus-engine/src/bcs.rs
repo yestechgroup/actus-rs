@@ -147,6 +147,7 @@ impl ContractEngine for BcsEngine {
                 .ok_or(EngineError::MissingAttribute("priceAtPurchaseDate"))?;
             events.retain(|event| event.time >= prd);
             events.push(ContractEvent {
+                delivery: None,
                 payoff: (-ck(sign) * price).get()?,
                 ..parent_event(EventType::Purchase, prd, terms)
             });
@@ -158,6 +159,7 @@ impl ContractEngine for BcsEngine {
             (Some(td), md) if md.is_none_or(|md| td < md) => {
                 let price = terms.price_at_termination_date.unwrap_or(Decimal::ZERO);
                 events.push(ContractEvent {
+                    delivery: None,
                     event_type: EventType::Termination,
                     time: td,
                     payoff: (ck(sign) * price).get()?,
@@ -166,6 +168,7 @@ impl ContractEngine for BcsEngine {
                 });
             }
             (_, Some(md)) => events.push(ContractEvent {
+                delivery: None,
                 event_type: EventType::Maturity,
                 time: md,
                 payoff: Decimal::ZERO,
@@ -235,6 +238,7 @@ fn parent_event(
     terms: &ContractTerms,
 ) -> ContractEvent {
     ContractEvent {
+        delivery: None,
         event_type,
         time,
         payoff: Decimal::ZERO,

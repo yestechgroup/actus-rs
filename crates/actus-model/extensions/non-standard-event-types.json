@@ -1,0 +1,26 @@
+{
+    "description": "Non-standard event types: events ACTUS defines nowhere, emitted and observed by the non-standard contract types. Unlike extensions/event-types.json (testbed-attested), no testbed carries them. The generator appends them to EventType and lists them in EventType::NON_STANDARD. See docs/spec-interpretations.md SI-058.",
+    "eventTypes": [
+        {
+            "acronym": "CNV",
+            "identifier": "conversion",
+            "name": "Conversion",
+            "sequence": "21",
+            "description": "A priced equity round converts the instrument into shares. Observed with the round's price per share as its payoff; emitted with a zero cash payoff and the delivered shares."
+        },
+        {
+            "acronym": "LIQ",
+            "identifier": "liquidityEvent",
+            "name": "Liquidity Event",
+            "sequence": "21",
+            "description": "A change of control or IPO before conversion. Observed with the price per share as its payoff; emitted with the cash payout."
+        },
+        {
+            "acronym": "DIS",
+            "identifier": "dissolutionEvent",
+            "name": "Dissolution Event",
+            "sequence": "21",
+            "description": "The company winds up before conversion. Observed without a payoff; emitted with the amount returned."
+        }
+    ]
+}

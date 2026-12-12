@@ -139,6 +139,7 @@ impl ContractEngine for MarEngine {
         }
 
         events.push(ContractEvent {
+            delivery: None,
             event_type: EventType::Maturity,
             time: maturity,
             payoff: (-ck(sign) * balance).get()?,
@@ -159,6 +160,7 @@ pub(crate) fn margin_call(
     balance: Decimal,
 ) -> Result<ContractEvent, EngineError> {
     Ok(ContractEvent {
+        delivery: None,
         event_type: EventType::MarginCall,
         time,
         payoff: (ck(sign) * amount).get()?,

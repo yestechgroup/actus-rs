@@ -1,0 +1,94 @@
+[
+ {
+  "name": "safe-priced-round",
+  "terms": {
+   "contractType": "SAFE",
+   "contractID": "safe01",
+   "contractRole": "RPA",
+   "statusDate": "2025-12-31T00:00:00",
+   "contractDealDate": "2025-12-31T00:00:00",
+   "currency": "USD",
+   "notionalPrincipal": "1000000",
+   "initialExchangeDate": "2026-01-01T00:00:00",
+   "valuationCap": "10000000",
+   "capitalization": "9000000",
+   "discountRate": "0.2",
+   "postMoney": "true",
+   "marketObjectCode": "ACME-PREF"
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {},
+   "observedEvents": [
+    {
+     "eventType": "CNV",
+     "time": "2027-03-01T00:00:00",
+     "payoff": "1"
+    }
+   ],
+   "creditEvents": []
+  }
+ },
+ {
+  "name": "safe-liquidity-event",
+  "terms": {
+   "contractType": "SAFE",
+   "contractID": "safe01",
+   "contractRole": "RPL",
+   "statusDate": "2025-12-31T00:00:00",
+   "contractDealDate": "2025-12-31T00:00:00",
+   "currency": "USD",
+   "notionalPrincipal": "1000000",
+   "initialExchangeDate": "2026-01-01T00:00:00",
+   "valuationCap": "10000000",
+   "capitalization": "9000000",
+   "discountRate": "0.2",
+   "postMoney": "true",
+   "marketObjectCode": "ACME-PREF"
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {},
+   "observedEvents": [
+    {
+     "eventType": "LIQ",
+     "time": "2027-03-01T00:00:00",
+     "payoff": "3"
+    }
+   ],
+   "creditEvents": []
+  }
+ },
+ {
+  "name": "safe-pre-money-dissolution",
+  "terms": {
+   "contractType": "SAFE",
+   "contractID": "safe01",
+   "contractRole": "RPA",
+   "statusDate": "2025-12-31T00:00:00",
+   "contractDealDate": "2025-12-31T00:00:00",
+   "currency": "USD",
+   "notionalPrincipal": "1000000",
+   "initialExchangeDate": "2026-01-01T00:00:00",
+   "valuationCap": "10000000",
+   "capitalization": "10000000",
+   "discountRate": "0.2",
+   "postMoney": "false",
+   "marketObjectCode": "ACME-PREF"
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {},
+   "observedEvents": [
+    {
+     "eventType": "DIS",
+     "time": "2027-03-01T00:00:00"
+    }
+   ],
+   "creditEvents": []
+  }
+ }
+]

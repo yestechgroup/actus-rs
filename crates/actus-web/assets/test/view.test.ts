@@ -13,6 +13,7 @@ import {
   buildParamViews,
   buildStats,
   buildTimeline,
+  deliveryText,
   diffEventTypes,
   eventKind,
   formatMoneyShort,
@@ -88,6 +89,19 @@ describe('parseIsoPeriodDays', () => {
     for (const raw of [undefined, null, '', 'P', '10D', 'P10', 'P10X', 'P1DX', 'PT1H']) {
       expect(parseIsoPeriodDays(raw)).toBeNull();
     }
+  });
+});
+
+describe('deliveryText', () => {
+  it('appends the delivered leg of a non-cash event, like state.rs', () => {
+    const conversion = {
+      ...event('2027-03-01T00:00:00', 'CNV', '0'),
+      deliveredAsset: 'ACME-PREF',
+      deliveredQuantity: '1250000',
+    };
+    expect(deliveryText(conversion)).toBe(' \u00b7 +1.25M ACME-PREF');
+    expect(deliveryText(event('2026-01-01T00:00:00', 'IED', '-1000'))).toBe('');
+    expect(buildEventViews([conversion])[0].payoffText).toBe('\u2014 \u00b7 +1.25M ACME-PREF');
   });
 });
 

@@ -905,6 +905,7 @@ pub(crate) fn evaluate_schedule<S: ScheduledEvent>(
         let emit = slot.emit();
         if emit >= ied && observed(t0, emit, slot.sequence(), terms) {
             events.push(ContractEvent {
+                delivery: None,
                 event_type: slot.event_type(),
                 time: match origin {
                     Origin::Scheduled => normalize_timestamp(emit),

@@ -117,6 +117,8 @@ impl EngineRegistry {
         registry.register(Box::new(crate::clnte::ClnteEngine));
         registry.register(Box::new(crate::rep::RepEngine));
         registry.register(Box::new(crate::trswp::TrswpEngine));
+        registry.register(Box::new(crate::safe::SafeEngine));
+        registry.register(Box::new(crate::ecn::EcnEngine));
         registry
     }
 
@@ -240,6 +242,7 @@ mod tests {
 
     fn stub_event(event_type: EventType, time: &str, payoff: Decimal) -> ContractEvent {
         ContractEvent {
+            delivery: None,
             event_type,
             time: NaiveDateTime::parse_from_str(time, "%Y-%m-%dT%H:%M:%S").unwrap(),
             payoff,
@@ -290,8 +293,8 @@ mod tests {
             reached += usize::from(registered);
         }
         assert_eq!(
-            reached, 29,
-            "one engine per dictionary type, plus the five preview types"
+            reached, 31,
+            "one engine per taxonomy type and admitted preview type, plus the non-standard types"
         );
         assert_eq!(reached, ContractType::ALL.len());
     }

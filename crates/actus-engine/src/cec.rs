@@ -98,6 +98,7 @@ impl ContractEngine for CecEngine {
 
         Ok(vec![
             ContractEvent {
+                delivery: None,
                 event_type: EventType::Exercise,
                 time: trigger.time,
                 payoff: Decimal::ZERO,
@@ -105,6 +106,7 @@ impl ContractEngine for CecEngine {
                 state: event_state((ck(sign) * exposure).get()?, trigger.time),
             },
             ContractEvent {
+                delivery: None,
                 event_type: EventType::Settlement,
                 time: settlement_time,
                 payoff: (ck(sign) * collateral.min(exposure)).get()?,
@@ -148,6 +150,7 @@ fn covering_value(
 /// payoff `0.0`, `Nt(t+) = 0.0`).
 fn maturity_event(terms: &ContractTerms, maturity: NaiveDateTime) -> ContractEvent {
     ContractEvent {
+        delivery: None,
         event_type: EventType::Maturity,
         time: maturity,
         payoff: Decimal::ZERO,
