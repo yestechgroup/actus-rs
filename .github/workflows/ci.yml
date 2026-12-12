@@ -126,9 +126,12 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: explorer/package-lock.json
+      # Pinned: "latest" is looked up through the GitHub API and can fall
+      # back to an old release (0.9.1) that cannot read workspace-inherited
+      # package fields such as `license.workspace = true`.
       - uses: jetli/wasm-pack-action@v0.4.0
         with:
-          version: latest
+          version: v0.15.1
       - name: Build the wasm engine
         run: npm run wasm
       - name: Read the locked wasm-bindgen version
