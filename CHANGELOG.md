@@ -26,8 +26,8 @@ Milestone v0.8, ACTUS Explorer (#14), first part.
   type's parameter form with validation, a risk-factor scenario editor,
   timeline, calendar, cashflow and table views, the engine JSON, and the
   applicability matrix.
-- CI builds, tests and end-to-end tests the Explorer, and deploys it from
-  `main` to Cloudflare Workers static assets.
+- CI builds, tests and end-to-end tests the Explorer; Cloudflare Workers
+  Builds deploys it from `main` to Workers static assets.
 - `actus-wasm`: evaluated events also carry `feeAccrued`,
   `nextPrincipalRedemptionPayment`, `interestCalculationBaseAmount`,
   `notionalScalingMultiplier` and `interestScalingMultiplier`.
