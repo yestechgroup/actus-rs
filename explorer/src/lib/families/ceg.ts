@@ -6,6 +6,7 @@
 import { evaluate, num, parseTs, ts, type Terms } from '../engine';
 import { taxPath } from '../catalog';
 import { addD, addM, f0, f2, pcs, sf0, sf2, yearsSince, yrs } from '../format';
+import { pamLeg } from './kit';
 import { INT, PRI, type FamEvent, type FamTerms, type Family, type Narr } from './types';
 
 const LOAN_ID = 'okafor-joinery-loan';
@@ -20,21 +21,7 @@ export function ceg(t: FamTerms, c: Narr): Family {
   const d = Math.min(Number(t.def), years);
   const dq = d > 0 ? d * 4 : null;
   const start = addM(0);
-  const covered: Terms = {
-    contractType: 'PAM',
-    contractID: LOAN_ID,
-    contractRole: 'RPA',
-    currency: 'USD',
-    dayCountConvention: '30E360',
-    contractDealDate: ts(start),
-    statusDate: ts(addD(start, -1)),
-    initialExchangeDate: ts(start),
-    maturityDate: ts(addM(q * 3)),
-    notionalPrincipal: String(C),
-    nominalInterestRate: '0.06',
-    cycleOfInterestPayment: 'P3ML0',
-    cycleAnchorDateOfInterestPayment: ts(addM(3)),
-  };
+  const covered = pamLeg(LOAN_ID, { notional: C, rate: 0.06, months: q * 3, cycle: 3 });
   const terms: Terms = {
     contractType: 'CEG',
     contractID: 'explorer-guarantee',
