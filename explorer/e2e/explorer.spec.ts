@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { PRODUCTS } from '../src/lib/catalog';
 
 // Fails a test on any console error or uncaught exception.
 function watchErrors(page: Page): string[] {
@@ -13,6 +14,10 @@ test('discover lists the live products and the taxonomy', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
   await expect(page.locator('a[href="#/p/mortgage"]')).toBeVisible();
+  await expect(page.getByText('explorable here, across 6 kinds of product')).toBeVisible();
+  const plate = page.locator('div.blueprint', { hasText: 'implemented in the actus-rs engine' });
+  await expect(plate).toContainText(/31\s*implemented in the actus-rs engine/);
+  await expect(plate).toContainText(/31\s*explorable here/);
   await page.getByRole('button', { name: /^PAM/ }).first().click();
   await expect(page).toHaveURL(/#\/map\/PAM/);
   expect(errors).toEqual([]);
@@ -52,7 +57,7 @@ test('a permalink restores the terms', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Event schedule' })).toBeVisible();
 });
 
-for (const id of ['savings', 'stock', 'swap', 'fx', 'opt', 'ceg']) {
+for (const id of PRODUCTS.filter((p) => p.fam).map((p) => p.id)) {
   test(`family product ${id} renders from the engine`, async ({ page }) => {
     const errors = watchErrors(page);
     await page.goto(`/#/p/${id}`);

@@ -143,7 +143,7 @@
   <section style="margin-top:80px;display:flex;justify-content:space-between;align-items:flex-end;gap:24px;padding-bottom:14px;border-bottom:1px solid var(--color-divider)">
     <div>
       <h2 style="margin:0;font-size:36px">Explore a product</h2>
-      <p style="margin:6px 0 0;font-size:15px;color:var(--color-neutral-800)">Familiar products from each part of the map. Dashed cards are waiting for a validated preset.</p>
+      <p style="margin:6px 0 0;font-size:15px;color:var(--color-neutral-800)">Familiar products from each part of the map.{live.length < PRODUCTS.length ? ' Dashed cards are waiting for a validated preset.' : ' Each one opens its whole lifecycle, evaluated by the engine.'}</p>
     </div>
     <div style="display:flex;gap:18px;font-size:13px;flex:none">
       <span style="display:flex;gap:7px;align-items:center"><span style="width:12px;height:12px;background:var(--color-neutral-500)"></span>Interest and fees</span>

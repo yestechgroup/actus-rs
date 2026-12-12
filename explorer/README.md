@@ -4,9 +4,11 @@ A static single-page app that explains ACTUS contracts event by event. Every
 figure is computed by the actus-rs engine, compiled to WebAssembly
 (`crates/actus-wasm`) and run in the browser. There is no server.
 
-- **Explore**: a gallery of everyday products (mortgage, bullet loan, equal
-  principal loan, savings account, shares, interest rate swap, currency
-  forward, share option, loan guarantee) and the ACTUS taxonomy map.
+- **Explore**: a gallery of 31 everyday products, one for every contract
+  type the engine implements (mortgages and other loans, savings, cash,
+  bonds, shares and gold, swaps, forwards, futures, options, caps, credit
+  protection, collateral, margining, repos, and the non-standard SAFE and
+  convertible note), and the ACTUS taxonomy map.
 - **Lifecycle**: change the terms and step through each event: the
   cashflow, the contract state before and after, why the event happened, and
   the ACTUS payoff (POF) and state transition (STF) functions with the
@@ -25,7 +27,7 @@ any state can be shared.
 |------|------|
 | `src/lib/engine.ts` | Loads `actus-wasm` and types its JSON API |
 | `src/lib/loans.ts` | ANN, LAM and PAM loans: terms → engine → lifecycle steps |
-| `src/lib/families/` | One adapter per product family (UMP, STK, SWAPS, FXOUT, OPTNS, CEG): terms, engine evaluation and narration |
+| `src/lib/families/` | One adapter per contract type other than ANN, LAM and PAM: terms, engine evaluation and narration. `kit.ts` and `amortizer.ts` hold the shared pieces |
 | `src/lib/loanView.ts` | Loan charts and the event inspector |
 | `src/lib/advanced/` | The Advanced page: evaluation pipeline, views, type descriptions |
 | `src/lib/app.svelte.ts` | App state, playback and URL routing |
