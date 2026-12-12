@@ -7,7 +7,7 @@
 //! a pure function of the bytes, so a failing input replays exactly.
 //!
 //! **Seeds.** Every official testbed case of `vendor/actus/tests/*.json`, the
-//! ACTUS Explorer default terms of each of the 21 engine types
+//! ACTUS Explorer default terms of each of the 26 engine types
 //! ([`actus_wasm::specs::default_terms_json`]), and the hand-written seeds in
 //! `seeds/*.json`. The hand-written seeds come from each engine's unit tests,
 //! with a scenario, and give the thirteen types without a testbed realistic
@@ -157,7 +157,7 @@ fn dictionary() -> &'static BTreeMap<String, AttributeDef> {
 }
 
 /// The contract types with an engine, in a fixed order.
-pub const ENGINE_TYPES: [ContractType; 21] = [
+pub const ENGINE_TYPES: [ContractType; 26] = [
     ContractType::Pam,
     ContractType::Lam,
     ContractType::Lax,
@@ -179,6 +179,11 @@ pub const ENGINE_TYPES: [ContractType; 21] = [
     ContractType::Bcs,
     ContractType::Cdswp,
     ContractType::Mar,
+    ContractType::Bndcp,
+    ContractType::Pbn,
+    ContractType::Anx,
+    ContractType::Nax,
+    ContractType::Bndwr,
 ];
 
 const TESTBEDS: [(&str, &str); 8] = [
@@ -216,8 +221,11 @@ const TESTBEDS: [(&str, &str); 8] = [
     ),
 ];
 
-const HAND_WRITTEN: [&str; 14] = [
+const HAND_WRITTEN: [&str; 19] = [
+    include_str!("../seeds/anx.json"),
     include_str!("../seeds/bcs.json"),
+    include_str!("../seeds/bndcp.json"),
+    include_str!("../seeds/bndwr.json"),
     include_str!("../seeds/capfl.json"),
     include_str!("../seeds/cdswp.json"),
     include_str!("../seeds/cec.json"),
@@ -227,7 +235,9 @@ const HAND_WRITTEN: [&str; 14] = [
     include_str!("../seeds/fxout.json"),
     include_str!("../seeds/lax.json"),
     include_str!("../seeds/mar.json"),
+    include_str!("../seeds/nax.json"),
     include_str!("../seeds/optns.json"),
+    include_str!("../seeds/pbn.json"),
     include_str!("../seeds/stk.json"),
     include_str!("../seeds/swppv.json"),
     include_str!("../seeds/ump.json"),

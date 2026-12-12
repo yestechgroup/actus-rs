@@ -136,3 +136,28 @@ note = "preview reading SI-031"
 tier = "C"
 issue = 11
 note = "preview reading SI-032"
+
+[BNDCP]
+tier = "C"
+issue = 11
+note = "preview reading SI-051"
+
+[PBN]
+tier = "C"
+issue = 11
+note = "preview reading SI-052"
+
+[ANX]
+tier = "C"
+issue = 11
+note = "preview reading SI-053"
+
+[NAX]
+tier = "C"
+issue = 11
+note = "preview reading SI-053"
+
+[BNDWR]
+tier = "C"
+issue = 11
+note = "preview reading SI-054"

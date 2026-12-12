@@ -20,6 +20,15 @@
 //!   same contract fixed at `K`.
 //! - **Call − put = forward:** an OPTNS call minus a put at strike `K` pays
 //!   what a FUTUR at futures price `K` on the same underlying pays.
+//! - **Exercised bond (BNDCP):** an American BNDCP exercised on any day of
+//!   its window is its bond up to `XD`, then one `STD` paying
+//!   `OPS1 · Nt + Ipac` of the `XD` state; unexercised it is its bond.
+//! - **Bond with warrant (BNDWR):** the package pays its bond plus each
+//!   warrant times its quantity, under the parent role, at any spot price.
+//! - **Exotic annuity (ANX):** with one segment and no rate reset it pays
+//!   what ANN pays.
+//! - **Perpetual bond (PBN):** no principal is repaid before termination;
+//!   the notional holds from `IED` until `TD`.
 
 use std::collections::BTreeMap;
 
@@ -354,5 +363,300 @@ proptest! {
         // spot equals strike.
         prop_assert_eq!(call.is_zero() && put.is_zero(), spot == strike);
         prop_assert_eq!(call - put, fwd, "call {} put {} forward {}", call, put, fwd);
+    }
+}
+
+/// A BNDCP holding (or, with `RPL`, issuing) an American callable over a
+/// 1M two-year 4% A365 bullet bond with quarterly coupons.
+fn bndcp_terms(role: &str, strike: Decimal) -> Value {
+    json!({
+        "contractType": "BNDCP",
+        "contractID": "callable",
+        "contractRole": role,
+        "statusDate": "2025-01-01T00:00:00",
+        "currency": "USD",
+        "optionType": "C",
+        "optionExerciseType": "A",
+        "optionStrike1": strike.to_string(),
+        "contractStructure": [{
+            "object": {
+                "contractType": "PAM",
+                "contractID": "bond",
+                "contractRole": "RPA",
+                "statusDate": "2025-01-01T00:00:00",
+                "contractDealDate": "2025-01-01T00:00:00",
+                "currency": "USD",
+                "notionalPrincipal": "1000000",
+                "initialExchangeDate": "2025-01-02T00:00:00",
+                "maturityDate": "2027-01-02T00:00:00",
+                "nominalInterestRate": "0.04",
+                "cycleAnchorDateOfInterestPayment": "2025-04-02T00:00:00",
+                "cycleOfInterestPayment": "P3ML0",
+                "dayCountConvention": "A365"
+            },
+            "referenceType": "CNT",
+            "referenceRole": "UDL"
+        }]
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 128, ..ProptestConfig::default() })]
+
+    #[test]
+    fn an_exercised_bond_is_the_bond_up_to_xd_then_redeemed(
+        month in 0i64..24,
+        day in 3i64..29,
+        strike_bp in 9000i64..11000,
+        issuer in any::<bool>(),
+    ) {
+        let role = if issuer { "RPL" } else { "RPA" };
+        let sign = if issuer { -Decimal::ONE } else { Decimal::ONE };
+        let strike = Decimal::new(strike_bp, 4);
+        let terms = bndcp_terms(role, strike);
+        let xd = format!(
+            "{}-{:02}-{:02}T00:00:00",
+            2025 + month / 12,
+            month % 12 + 1,
+            day
+        );
+        let scenario = |observed: Value| {
+            json!({
+                "rates": {},
+                "fxRates": {},
+                "unitPrices": {},
+                "observedEvents": observed,
+                "creditEvents": []
+            })
+            .to_string()
+        };
+        let bond = evaluate(&terms["contractStructure"][0]["object"].to_string(), &scenario(json!([])))
+            .expect("bond evaluates");
+        let unexercised = evaluate(&terms.to_string(), &scenario(json!([])))
+            .expect("unexercised evaluates");
+        prop_assert_eq!(unexercised.len(), bond.len());
+        for (wrapped, own) in unexercised.iter().zip(&bond) {
+            prop_assert_eq!(decimal(&wrapped["payoff"]), sign * decimal(&own["payoff"]));
+        }
+
+        let events = evaluate(
+            &terms.to_string(),
+            &scenario(json!([{ "eventType": "XD", "time": xd }])),
+        )
+        .expect("exercised evaluates");
+        let at = events
+            .iter()
+            .position(|e| e["eventType"] == "XD")
+            .expect("one XD");
+        prop_assert_eq!(events[at]["eventDate"].as_str(), Some(xd.as_str()));
+        prop_assert_eq!(at + 2, events.len(), "XD, STD end the stream");
+        let kept: Vec<&Value> = bond
+            .iter()
+            .filter(|e| sortable_date(e["eventDate"].as_str().unwrap_or_default()) <= sortable_date(&xd))
+            .collect();
+        prop_assert_eq!(kept.len(), at);
+        for (wrapped, own) in events[..at].iter().zip(kept) {
+            prop_assert_eq!(&wrapped["eventType"], &own["eventType"]);
+            prop_assert_eq!(decimal(&wrapped["payoff"]), sign * decimal(&own["payoff"]));
+        }
+        let state = &events[at];
+        let redemption = strike * decimal(&state["notionalPrincipal"]) + decimal(&state["accruedInterest"]);
+        let std = &events[at + 1];
+        prop_assert_eq!(&std["eventType"], "STD");
+        prop_assert_eq!(decimal(&std["payoff"]), redemption);
+        prop_assert!(sign * redemption >= strike * Decimal::new(1_000_000, 0));
+    }
+}
+
+/// Sorted `(date, type, payoff)` triples, comparable across packages.
+fn triples(events: &[Value], scale: Decimal) -> Vec<(String, String, Decimal)> {
+    let mut out: Vec<(String, String, Decimal)> = events
+        .iter()
+        .map(|e| {
+            (
+                sortable_date(e["eventDate"].as_str().unwrap_or_default()),
+                e["eventType"].as_str().unwrap_or_default().to_string(),
+                scale * decimal(&e["payoff"]),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn empty_scenario_with_price(code: &str, time: &str, price: Decimal) -> String {
+    json!({
+        "rates": {},
+        "fxRates": {},
+        "unitPrices": { code: { time: price.to_string() } },
+        "observedEvents": [],
+        "creditEvents": []
+    })
+    .to_string()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    #[test]
+    fn a_bond_with_warrant_is_its_bond_plus_scaled_warrants(
+        spot in 20i64..90,
+        quantity in 1i64..5000,
+        issuer in any::<bool>(),
+    ) {
+        let role = if issuer { "RPL" } else { "RPA" };
+        let sign = if issuer { -Decimal::ONE } else { Decimal::ONE };
+        let quantity = Decimal::from(quantity);
+        let bond = json!({
+            "contractType": "PAM",
+            "contractID": "bond",
+            "contractRole": "RPA",
+            "statusDate": "2025-12-31T00:00:00",
+            "contractDealDate": "2025-12-31T00:00:00",
+            "currency": "USD",
+            "notionalPrincipal": "1000000",
+            "initialExchangeDate": "2026-01-01T00:00:00",
+            "maturityDate": "2029-01-01T00:00:00",
+            "nominalInterestRate": "0.03",
+            "cycleOfInterestPayment": "P6ML0",
+            "dayCountConvention": "30E360"
+        });
+        let warrant = json!({
+            "contractType": "OPTNS",
+            "contractID": "warrant",
+            "contractRole": "BUY",
+            "currency": "USD",
+            "statusDate": "2025-12-31T00:00:00",
+            "maturityDate": "2027-06-30T00:00:00",
+            "quantity": quantity.to_string(),
+            "optionExerciseType": "E",
+            "optionType": "C",
+            "optionStrike1": "50",
+            "deliverySettlement": "S",
+            "contractStructure": [{
+                "object": {"marketObjectCode": "EQ"},
+                "referenceType": "MOC",
+                "referenceRole": "UDL"
+            }]
+        });
+        let package = json!({
+            "contractType": "BNDWR",
+            "contractID": "package",
+            "contractRole": role,
+            "statusDate": "2025-12-31T00:00:00",
+            "currency": "USD",
+            "contractStructure": [
+                {"object": bond, "referenceType": "CNT", "referenceRole": "FIL"},
+                {"object": warrant, "referenceType": "CNT", "referenceRole": "SEL"}
+            ]
+        });
+        let scenario = empty_scenario_with_price("EQ", "2027-06-30T00:00:00", Decimal::from(spot));
+        let bond_events = evaluate(&bond.to_string(), &scenario).expect("bond evaluates");
+        let warrant_events = evaluate(&warrant.to_string(), &scenario).expect("warrant evaluates");
+        let package_events = evaluate(&package.to_string(), &scenario).expect("package evaluates");
+        let mut expected = triples(&bond_events, sign);
+        expected.extend(triples(&warrant_events, sign * quantity));
+        expected.sort();
+        prop_assert_eq!(triples(&package_events, Decimal::ONE), expected);
+    }
+
+    #[test]
+    fn a_single_segment_exotic_annuity_is_an_annuity(
+        rate_bp in 100i64..1500,
+        notional in 10i64..1000,
+        years in 2i64..15,
+    ) {
+        let rate = Decimal::new(rate_bp, 4).to_string();
+        let notional = Decimal::from(notional * 1000).to_string();
+        let maturity = format!("{}-01-01T00:00:00", 2026 + years);
+        let shared = json!({
+            "contractID": "loan",
+            "contractRole": "RPA",
+            "statusDate": "2025-12-31T00:00:00",
+            "contractDealDate": "2025-12-31T00:00:00",
+            "currency": "EUR",
+            "notionalPrincipal": notional,
+            "initialExchangeDate": "2026-01-01T00:00:00",
+            "maturityDate": maturity,
+            "nominalInterestRate": rate,
+            "dayCountConvention": "30E360"
+        });
+        let mut ann = shared.clone();
+        for (key, value) in [
+            ("contractType", "ANN"),
+            ("cycleAnchorDateOfPrincipalRedemption", "2027-01-01T00:00:00"),
+            ("cycleOfPrincipalRedemption", "P1YL0"),
+            ("cycleAnchorDateOfInterestPayment", "2027-01-01T00:00:00"),
+            ("cycleOfInterestPayment", "P1YL0"),
+        ] {
+            ann[key] = json!(value);
+        }
+        let mut anx = shared;
+        anx["contractType"] = json!("ANX");
+        anx["arrayCycleAnchorDateOfPrincipalRedemption"] = json!(["2027-01-01T00:00:00"]);
+        anx["arrayCycleOfPrincipalRedemption"] = json!(["P1YL0"]);
+        anx["arrayIncreaseDecrease"] = json!(["DEC"]);
+        anx["arrayCycleAnchorDateOfInterestPayment"] = json!(["2027-01-01T00:00:00"]);
+        anx["arrayCycleOfInterestPayment"] = json!(["P1YL0"]);
+        let empty = "{}";
+        let paid = |events: Vec<Value>| -> Vec<(String, String, Decimal)> {
+            triples(&events, Decimal::ONE)
+                .into_iter()
+                .filter(|(_, kind, _)| matches!(kind.as_str(), "IED" | "IP" | "PR" | "MD"))
+                // The two engines round the 28th significant digit apart.
+                .map(|(date, kind, payoff)| (date, kind, payoff.round_dp(8)))
+                .collect()
+        };
+        let ann_events = paid(evaluate(&ann.to_string(), empty).expect("ANN evaluates"));
+        let anx_events = paid(evaluate(&anx.to_string(), empty).expect("ANX evaluates"));
+        prop_assert_eq!(anx_events, ann_events);
+    }
+
+    #[test]
+    fn a_perpetual_bond_repays_no_principal_before_termination(
+        termination_month in 1u32..120,
+        terminated in any::<bool>(),
+        semiannual in any::<bool>(),
+    ) {
+        let mut terms = json!({
+            "contractType": "PBN",
+            "contractID": "perpetual",
+            "contractRole": "RPA",
+            "statusDate": "2025-12-31T00:00:00",
+            "contractDealDate": "2025-12-31T00:00:00",
+            "currency": "USD",
+            "notionalPrincipal": "1000000",
+            "initialExchangeDate": "2026-01-01T00:00:00",
+            "nominalInterestRate": "0.05",
+            "cycleOfInterestPayment": if semiannual { "P6ML0" } else { "P1YL0" },
+            "dayCountConvention": "30E360"
+        });
+        let termination = format!(
+            "{}-{:02}-15T00:00:00",
+            2026 + termination_month / 12,
+            termination_month % 12 + 1
+        );
+        if terminated {
+            terms["terminationDate"] = json!(termination);
+            terms["priceAtTerminationDate"] = json!("1000000");
+        }
+        let events = evaluate(&terms.to_string(), "{}").expect("PBN evaluates");
+        prop_assert!(events.len() >= 2);
+        for event in &events[1..] {
+            let kind = event["eventType"].as_str().unwrap_or_default();
+            prop_assert!(!matches!(kind, "PR" | "MD" | "PRD"), "{kind} in a perpetual");
+            if kind == "TD" {
+                prop_assert_eq!(event["eventDate"].as_str(), Some(termination.as_str()));
+                continue;
+            }
+            prop_assert_eq!(decimal(&event["notionalPrincipal"]), Decimal::from(1_000_000));
+            if terminated {
+                prop_assert!(
+                    sortable_date(event["eventDate"].as_str().unwrap_or_default())
+                        < sortable_date(&termination)
+                );
+            }
+        }
+        prop_assert_eq!(events.iter().any(|e| e["eventType"] == "TD"), terminated);
     }
 }

@@ -77,9 +77,11 @@ impl EngineRegistry {
         Self::default()
     }
 
-    /// A registry with every contract type engine of this crate: all 21
-    /// dictionary types. BCS, CDSWP and MAR are preview (tier C) readings
-    /// without a techspec section or testbed (SI-030 to SI-033).
+    /// A registry with every contract type engine of this crate: the 21
+    /// released dictionary types and the five unreleased taxonomy types.
+    /// BCS, CDSWP, MAR, BNDCP, PBN, ANX, NAX and BNDWR are preview (tier C)
+    /// readings without a techspec section or testbed (SI-030 to SI-033,
+    /// SI-051 to SI-054).
     ///
     /// This is the registry [`evaluate`] uses, and the one the conformance
     /// harness and the WASM bindings use.
@@ -107,6 +109,11 @@ impl EngineRegistry {
         registry.register(Box::new(crate::bcs::BcsEngine));
         registry.register(Box::new(crate::cdswp::CdswpEngine));
         registry.register(Box::new(crate::mar::MarEngine));
+        registry.register(Box::new(crate::bndcp::BndcpEngine));
+        registry.register(Box::new(crate::pbn::PbnEngine));
+        registry.register(Box::new(crate::bndwr::BndwrEngine));
+        registry.register(Box::new(crate::anx::AnxEngine));
+        registry.register(Box::new(crate::nax::NaxEngine));
         registry
     }
 
@@ -227,11 +234,17 @@ mod tests {
         }
     }
 
-    /// BCS, CDSWP and MAR were the last types without an engine; with
-    /// empty terms their preview engines report the missing structure.
+    /// The composed preview types report the missing structure with empty
+    /// terms.
     #[test]
     fn preview_types_reach_their_engines() {
-        for contract_type in [ContractType::Bcs, ContractType::Cdswp, ContractType::Mar] {
+        for contract_type in [
+            ContractType::Bcs,
+            ContractType::Cdswp,
+            ContractType::Mar,
+            ContractType::Bndcp,
+            ContractType::Bndwr,
+        ] {
             let err = evaluate(&terms_of(contract_type), &StateProviderStub).unwrap_err();
             assert!(
                 matches!(err, EngineError::MissingAttribute("contractStructure")),
@@ -259,7 +272,10 @@ mod tests {
             assert_eq!(unsupported, !registered, "{contract_type:?}");
             reached += usize::from(registered);
         }
-        assert_eq!(reached, 21, "one engine per dictionary type");
+        assert_eq!(
+            reached, 26,
+            "one engine per dictionary type, plus the five preview types"
+        );
         assert_eq!(reached, ContractType::ALL.len());
     }
 

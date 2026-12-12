@@ -2348,3 +2348,205 @@ and the oracle slice never places a fee anchor before the purchase.
 disagreed before each fix
 (`ceg::tests::a_nominal_fee_accrues_on_the_notional_of_its_period`,
 `a_shifted_fee_anchor_pays_nothing`).
+
+## SI-051: BNDCP, a preview reading of the bond with a call or put option
+
+**Status.** Preview, tier C (see SI-030).
+
+**Missing spec.** The dictionary v1.4 taxonomy lists `convertibleNote`
+(acronym `BNDCP`, family Combined, class Asymmetric): "Bonds with a call or
+put option. If option is exercised, underlying bond ceases to exist."
+Coverage: "Callable and puttable bonds or loans." The entry has no
+`status` (every other usable type is `Released` or `Implemented`), its name
+("Convertible Note") does not match its description, and there is no
+applicability matrix, no BNDCP term, no techspec section and no testbed.
+Until this entry the generator skipped it, so `ContractType` had no variant.
+
+**Readings considered.**
+1. *Admit the type.* (a) Leave BNDCP out until the standard releases it.
+   (b) Admit it as a `Preview` type through an explicit allow-list in the
+   generator (`PREVIEW_IDENTIFIERS`). (b) is chosen: callable and puttable
+   bonds are common, the description is precise enough to read, and the
+   allow-list keeps every other status-less entry out.
+2. *Shape.* (a) A flat PAM-like type with its own option terms. (b) A
+   wrapper over a bond in `contractStructure`, as BCS, CEG and CDSWP wrap
+   theirs. (b) is chosen: "the underlying bond ceases to exist" names a
+   separate bond, any fixed-income type can be callable, and no new term is
+   needed.
+3. *Exercise decision.* (a) Model it: call when the market value exceeds
+   the strike (issuer) or put when it falls below (holder). (b) Take it as
+   input. (b) is chosen: the decision is a party's choice, the engine is
+   pure and has no valuation model, and CLM already takes its call notice
+   as an observed `XD`.
+4. *Call versus put.* Who exercises does not change the cash flows of the
+   holder or the issuer, only who decides. `optionType` is required and
+   documents the right; `CP` is rejected because an observed `XD` does not
+   say which right was used, and the two may have different strikes.
+
+**Chosen.** `crates/actus-engine/src/bndcp.rs`:
+- **Bond.** The `UDL` reference of `contractStructure`, else the first
+  entry: a PAM, LAM, LAX, NAM, ANN, PBN, ANX or NAX (the last three since
+  SI-052 and SI-053) evaluated by its own engine under its
+  own role. Payoff, notional and accrued interest are multiplied by the
+  parent role sign (SI-030 reading 4).
+- **Terms.** `optionType` (`C`, `P`), `optionExerciseType`, `optionStrike1`
+  (the redemption price per unit of outstanding notional, `1` = par, as a
+  bond call price of 102 is `1.02`), `optionExerciseEndDate`,
+  `exerciseDate`, `settlementPeriod`, and the `PRD`/`TD` window terms
+  (`interpreted::BNDCP_*`).
+- **Exercise.** The `exerciseDate` term, else the earliest observed `XD`.
+  The window is after the bond's `IED`, before its `MD` and not after
+  `optionExerciseEndDate`. `E` exercises exactly at `optionExerciseEndDate`
+  (then required), `B` on the bond's interest payment dates, `A` at any
+  time. An exercise outside the window is an invalid transition.
+- **Effect.** The bond's events after `XD` are dropped. `XD` pays nothing
+  and carries the bond state with the interest accrued from the bond's last
+  event to `XD` (`credit_enhancement::projected_accrued`, the CEG reading of
+  the covered accrual). `STD` at `XD` plus `settlementPeriod`, business-day
+  shifted (`credit_enhancement::settlement_date`), pays
+  `sgn · (OPS1 · Nt + Ipac)` and terminates. Accrued fees are not settled.
+- **No exercise.** The stream is exactly the bond's (pinned by
+  `bndcp::tests::unexercised_stream_is_the_bond`).
+- **Past exercise.** An exercise at or before the status date is a recorded
+  fact: the bond's later events are dropped and nothing is reported, and
+  the window is not checked (the bond no longer reports its coupon dates).
+- **Window.** `PRD` pays `-sgn · PPRD` and hides earlier events; `TD` pays
+  `sgn · PTD` and hides later ones (SI-030).
+- **Order.** BNDCP keeps the dictionary rank of `XD` (20) in
+  `event::sequence_rank_for`, so a call on a coupon date pays the coupon
+  first: `IP, XD, STD`.
+
+**Evidence.**
+- Dictionary taxonomy entry as cited above.
+- *Tests.* Hand-computed unit tests in `bndcp.rs`: the unexercised bond,
+  a par call on a coupon date, an American put at 102 mid-period
+  (1M x 5% x 60/360 = 8,333.33 accrued, 1,028,333.33 settled five days
+  later), the `exerciseDate` term, the issuer side, the window errors, the
+  term errors, the purchase and termination window and a past exercise.
+  Seeds: `crates/actus-testgen/seeds/bndcp.json`.
+
+## SI-052: PBN, a preview reading of the perpetual bond
+
+**Status.** Preview, tier C (see SI-030).
+
+**Missing spec.** The dictionary v1.4 taxonomy lists `perpetualBonds`
+(acronym `PBN`): "Bonds without any maturity date. Interest is paid into
+eternity if is not terminated." Coverage: "Consoles, war loans." The entry
+has no status, no applicability matrix, no techspec section and no testbed.
+
+**Readings considered.**
+1. *Admit the type.* As BNDCP (SI-051 reading 1): the generator's
+   `PREVIEW_IDENTIFIERS` allow-list admits it as a `Preview` type.
+2. *Shape.* (a) A new engine with its own schedule. (b) A PAM without a
+   maturity. (b) is chosen: the description is a PAM whose `MD` never comes,
+   and every PAM feature (rate resets, fees, scaling, `PRD`, `TD`) applies.
+3. *Schedule end.* An endless schedule cannot be evaluated. (a) Require an
+   analysis horizon. (b) Use the open schedule end of UMP: the analysis
+   horizon, else the status date plus ten years. (b) is chosen for
+   consistency with the other open-ended type.
+
+**Chosen.** `crates/actus-engine/src/pbn.rs`:
+- **Terms.** PAM's applicability without `maturityDate`
+  (`interpreted::PBN_*`); `cycleOfInterestPayment` is required. A set
+  `maturityDate` is rejected.
+- **Coupons.** The PAM `IP` series from `IPANX` (default `IED + IPCL`) by
+  `IPCL`, to `TD` if set, else to the open schedule end
+  (`common::open_schedule_end`). No stub coupon is paid at the end.
+- **Evaluation.** The PAM engine runs with a synthetic maturity: the last
+  coupon date at or before the end, or with `TD` the first coupon date
+  after `TD` (PAM then terminates at `TD` with `PTD` plus accrued interest,
+  SI-001). The synthetic `MD` and any event after the end are dropped, so
+  no scheduled principal is ever repaid.
+- **Composition.** PBN is a bond leg of BNDCP and BNDWR, so a callable
+  perpetual is a BNDCP over a PBN.
+
+**Evidence.** Hand-computed unit tests in `pbn.rs` (coupons to a horizon,
+a horizon on a coupon date, the ten-year default, `TD` with `PTD` 990,000,
+`TD` on a coupon date, the issuer side, rejected terms) and
+`bndcp::tests::callable_perpetual_over_a_pbn`. Property
+`a_perpetual_bond_repays_no_principal_before_termination`. Seeds:
+`crates/actus-testgen/seeds/pbn.json`.
+
+## SI-053: ANX and NAX, preview readings of the exotic annuity and negative amortizer
+
+**Status.** Preview, tier C (see SI-030).
+
+**Missing spec.** The dictionary v1.4 taxonomy lists `exoticAnnuity` (`ANX`,
+no status) and `exoticNegativeAmortizer` (`NAX`, status `Planned`):
+"Exotic version of ANN [NAM]. However step ups with respect to (i)
+Principal, (ii) Interest rates are possible. Highly flexible to match
+totally irregular principal payments." Neither has a matrix, a techspec
+section or a testbed. LAX is the exotic LAM, with the array schedules.
+
+**Readings considered.**
+1. *Admit the types.* The allow-list admits both; for NAX it admits the
+   `Planned` status as well as a missing one.
+2. *Shape.* The LAX array schedules (`ARPRANX`, `ARPRCL`, `ARPRNXT`,
+   `ARINCDEC`, `ARIPANX`, `ARIPCL`, `ARRRANX`, `ARRRCL`, `ARRATE`,
+   `ARFIXVAR`) with the redemption row of ANN or NAM in place of LAM's. The
+   tables are LAX's (`interpreted::ANX_*`, `NAX_*`).
+3. *Maturity.* ANN and NAM infer a missing `MD` from the payment. With
+   step-ups that inference has no single answer, so the preview requires
+   `maturityDate`.
+4. *Annuity recalculation (ANX).* ANN re-dimensions its payment at rate
+   resets with a `PRF` event. ANX re-dimensions at the first `PR` of each
+   segment and after every rate reset (scalar or array), but emits no
+   `PRF` event: the recalculated payment is carried in the `PRNXT` state.
+
+**Chosen.** `crates/actus-engine/src/lax.rs` (`Redemption`,
+`evaluate_array`), with thin `anx.rs` and `nax.rs`:
+- **`PR`, NAX.** The payment is the segment's `ARPRNXT` (else `PRNXT`),
+  never recalculated. The NAM row applies
+  (`common::apply_principal_redemption`): the redemption is the payment net
+  of accrued interest, so a payment below the interest grows the notional.
+- **`PR`, ANX.** The payment is the segment's `ARPRNXT` when given, else the
+  annuity `ann::level_payment(|Nt + Ipac|, Ipnr, remaining PR dates and MD)`,
+  computed at the segment's first `PR` and after each rate reset, then the
+  same NAM row.
+- **`PI` (`INC` segments), `IP`, `RR`, `MD`.** LAX's, unchanged. LAX itself
+  still runs the `Linear` mode, so its testbed and oracle stay green.
+
+**Evidence.** Hand-computed unit tests in `anx.rs` (a single segment equals
+ANN's 23,739.64, a rate step to 8% re-dimensions the payment, `ARPRNXT`
+overrides, maturity required) and `nax.rs` (`PRNXT` 5,000 at 10% grows the
+notional to 105,000, a payment step-up, required terms). Property
+`a_single_segment_exotic_annuity_is_an_annuity`. Seeds:
+`crates/actus-testgen/seeds/{anx,nax}.json`.
+
+## SI-054: BNDWR, a preview reading of the bond with warrant
+
+**Status.** Preview, tier C (see SI-030).
+
+**Missing spec.** The dictionary v1.4 taxonomy lists `warrant` (acronym
+`BNDWR`): "Bonds with a warrant. If option is exercised, underlying bond
+continues to exist." Coverage: "Warrants." No status, matrix, techspec
+section or testbed.
+
+**Readings considered.**
+1. *Shape.* (a) A flat bond type with option terms. (b) A package of a bond
+   and option legs in `contractStructure`, as BCS. (b) is chosen: the bond
+   and the warrant are separate contracts (warrants are often detached and
+   traded), and each already has an engine.
+2. *Quantity.* OPTNS pays per unit (SI-008). A warrant leg is scaled by its
+   `quantity`, the number of warrants (default 1), so a package of a
+   1,000,000 bond and 1,000 warrants reads naturally.
+3. *Delivery.* Exercise into shares (physical delivery) needs a position
+   in the underlying; OPTNS rejects `deliverySettlement = D`, and so does
+   the warrant leg.
+
+**Chosen.** `crates/actus-engine/src/bndwr.rs`:
+- **Legs.** The `FIL` entry is the bond (else the first entry): a PAM, LAM,
+  LAX, NAM, ANN, PBN, ANX or NAX. Every `SEL` entry is a warrant (else every
+  other entry); at least one is required and each must be an OPTNS.
+- **Stream.** The bond's events times the parent role sign, plus each
+  warrant's events times the sign and its `quantity`. The warrant's
+  exercise does not touch the bond.
+- **Window.** `PRD` pays `-sgn · PPRD` and hides earlier events; `TD` pays
+  `sgn · PTD` and hides later ones (SI-030, `composition::apply_window`).
+- **Order.** BNDWR keeps the dictionary rank of `XD`.
+
+**Evidence.** Hand-computed unit tests in `bndwr.rs` (spot 62 settles
+1,000 x 12 = 12,000 while the bond runs on, a worthless warrant, the issuer
+side, unmarked legs with two warrants, the purchase window, invalid
+structures). Property `a_bond_with_warrant_is_its_bond_plus_scaled_warrants`.
+Seeds: `crates/actus-testgen/seeds/bndwr.json`.

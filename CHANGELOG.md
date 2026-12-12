@@ -7,6 +7,37 @@ minor versions may break the API).
 
 ## [Unreleased]
 
+### Added
+
+- BNDCP, bond with a call or put option, as a preview engine (tier C,
+  SI-051). The dictionary v1.4 taxonomy lists `convertibleNote` (`BNDCP`)
+  without a status, terms, matrix, techspec section or testbed; the
+  generator now admits it as a `Preview` contract type
+  (`ContractType::Bndcp`) with preview applicability tables in
+  `actus_model::interpreted`. The engine wraps a PAM, LAM, LAX, NAM or ANN
+  bond (`contractStructure`, role `UDL`): an exercise (`exerciseDate`, or
+  an observed `XD`) inside the European, Bermudan or American window ends
+  the bond with `XD` and an `STD` redemption of `OPS1 x Nt` plus accrued
+  interest after `settlementPeriod`; without one the stream is the bond's.
+  The WASM forms and the Explorer offer it.
+- Four more preview engines from the taxonomy (tier C, step 1 of #72), all
+  admitted through the generator's `PREVIEW_IDENTIFIERS` allow-list (now
+  also for the `Planned` status) with tables in `actus_model::interpreted`:
+  - PBN, perpetual bond (SI-052): a PAM without maturity whose coupons run
+    to the termination date or the open schedule end; no principal is
+    repaid by schedule.
+  - ANX and NAX, exotic annuity and exotic negative amortizer (SI-053): the
+    LAX array schedules with the ANN or NAM redemption row
+    (`lax::evaluate_array`). ANX re-dimensions its level payment per
+    segment and after rate resets unless `ARPRNXT` fixes it; NAX pays fixed
+    amounts net of interest. Both require `maturityDate`.
+  - BNDWR, bond with warrant (SI-054): a bond (`FIL`) plus cash-settled
+    OPTNS warrants (`SEL`) scaled by their quantity; the bond runs on after
+    exercise.
+  BNDCP and BCS accept PBN, ANX and NAX bonds and legs, so a callable
+  perpetual is a BNDCP over a PBN. The WASM forms, the Explorer, the
+  property tests and the fuzz seeds cover all four.
+
 ## [0.4.0] - 2026-12-11
 
 Milestone v0.4, Verification depth (#11). Every type with an official

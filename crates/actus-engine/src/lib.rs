@@ -26,8 +26,9 @@
 //! [`clm`], [`ump`], [`csh`], [`stk`], [`com`], [`fxout`], [`swppv`],
 //! [`swaps`], [`capfl`], [`optns`], [`futur`], [`ceg`], [`cec`], and the
 //! preview (tier C) readings of the types neither the techspec nor the
-//! testbeds define: [`bcs`], [`cdswp`], [`mar`]
-//! (docs/spec-interpretations.md SI-030 to SI-033).
+//! testbeds define: [`bcs`], [`cdswp`], [`mar`], [`bndcp`], [`pbn`],
+//! [`anx`], [`nax`], [`bndwr`] (docs/spec-interpretations.md SI-030 to
+//! SI-033, SI-051 to SI-054).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -36,7 +37,10 @@
 #![cfg_attr(not(test), deny(clippy::arithmetic_side_effects))]
 pub(crate) mod amortizer;
 pub mod ann;
+pub mod anx;
 pub mod bcs;
+pub mod bndcp;
+pub mod bndwr;
 pub mod capfl;
 pub mod cdswp;
 pub mod cec;
@@ -44,6 +48,7 @@ pub mod ceg;
 pub mod clm;
 pub mod com;
 pub mod common;
+pub(crate) mod composition;
 pub(crate) mod credit_enhancement;
 pub mod csh;
 pub mod daycount;
@@ -56,9 +61,11 @@ pub mod lam;
 pub mod lax;
 pub mod mar;
 pub mod nam;
+pub mod nax;
 pub(crate) mod num;
 pub mod optns;
 pub mod pam;
+pub mod pbn;
 pub(crate) mod performance;
 pub mod risk;
 pub mod schedule;
