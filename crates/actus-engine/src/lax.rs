@@ -18,7 +18,8 @@
 //! spread to the observation. Without a maturity date the maturity is the
 //! first principal element at which the notional reaches zero. Everything
 //! else (`IED`, `MD`, `IPCB`, `SC`, `PRD`/`TD`, the same-timestamp order,
-//! progressed contracts) mirrors [`crate::lam`].
+//! progressed contracts) mirrors [`crate::lam`]. The same machinery runs
+//! ANX and NAX with a level-payment redemption row (`Redemption`, SI-053).
 //!
 //! Spec readings (docs/spec-interpretations.md): `INC` segments, array
 //! defaults, the interest and rate schedules and maturity inference SI-005,
@@ -27,7 +28,7 @@
 //! schedule end SI-047; the LAM readings it inherits are listed in
 //! [`crate::lam`].
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
@@ -39,8 +40,9 @@ use actus_model::{
 };
 
 use crate::common::{
-    base_is_nt, base_tracks_notional, calculation_time, initial_base_amount, redemption_count,
-    reset_rate, role_sign, stub_series, term_scaling_multipliers,
+    apply_principal_redemption, base_is_nt, base_tracks_notional, calculation_time,
+    initial_base_amount, redemption_count, reset_rate, role_sign, stub_series,
+    term_scaling_multipliers,
 };
 use crate::daycount::{day_count_fraction, normalize_timestamp};
 use crate::engine::ContractEngine;
@@ -59,6 +61,55 @@ use crate::EngineError;
 /// Implementation of the LAX contract type.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LaxEngine;
+
+/// The principal redemption row of an array-schedule amortizer: LAX
+/// redeems linearly, ANX and NAX (preview readings, SI-053) redeem the
+/// residual `PRNXT - IPAC` of a level payment, the NAM row
+/// ([`crate::common::apply_principal_redemption`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Redemption {
+    /// LAX: `PR` redeems `ARPRNXT[i]` (else `PRNXT`), capped at `NT`.
+    Linear,
+    /// ANX: the level payment is `ARPRNXT[i]`, else `PRNXT`, else the
+    /// annuity re-dimensioned at the first `PR` of each segment and after
+    /// every rate reset.
+    Annuity,
+    /// NAX: the level payment is `ARPRNXT[i]`, else `PRNXT`, never
+    /// recalculated, so interest above it grows the notional.
+    Negative,
+}
+
+/// Evaluates an array-schedule amortizer (LAX, ANX, NAX) with the given
+/// principal redemption row.
+pub(crate) fn evaluate_array(
+    terms: &ContractTerms,
+    risk: &dyn RiskFactorProvider,
+    redemption: Redemption,
+) -> Result<Vec<ContractEvent>, EngineError> {
+    let resolved = fixed_income::with_default_anchors(terms)?;
+    let terms = resolved.as_ref();
+    let ctx = Context::new(terms, redemption)?;
+    let schedule = ctx.schedule(terms)?;
+    ctx.redemption_times.replace(
+        schedule
+            .iter()
+            .filter(|slot| slot.kind == Kind::PrincipalRedemption)
+            .map(|slot| slot.calc)
+            .chain(std::iter::once(ctx.maturity))
+            .collect(),
+    );
+    fixed_income::evaluate_schedule(
+        ctx.ied,
+        ctx.t0,
+        schedule,
+        risk,
+        terms,
+        fixed_income::Fees::new(&ctx.conventions(), ctx.ied, ctx.sgn, terms)?,
+        || progressed_initial(&ctx, terms),
+        || initial_state(&ctx, terms),
+        |state, slot| ctx.apply(state, slot, terms, risk),
+    )
+}
 
 /// Schedule entry of the LAX skeleton: one event slot with its calculation
 /// time (accrual anchor input), its emission time (event time) and the
@@ -207,20 +258,7 @@ impl ContractEngine for LaxEngine {
         terms: &ContractTerms,
         risk: &dyn RiskFactorProvider,
     ) -> Result<Vec<ContractEvent>, EngineError> {
-        let resolved = fixed_income::with_default_anchors(terms)?;
-        let terms = resolved.as_ref();
-        let ctx = Context::new(terms)?;
-        fixed_income::evaluate_schedule(
-            ctx.ied,
-            ctx.t0,
-            ctx.schedule(terms)?,
-            risk,
-            terms,
-            fixed_income::Fees::new(&ctx.conventions(), ctx.ied, ctx.sgn, terms)?,
-            || progressed_initial(&ctx, terms),
-            || initial_state(&ctx, terms),
-            |state, slot| ctx.apply(state, slot, terms, risk),
-        )
+        evaluate_array(terms, risk, Redemption::Linear)
     }
 }
 
@@ -244,6 +282,16 @@ struct Context {
     /// The product of the prepayment ratios so far under
     /// `prepaymentEffect = A` (SI-014); scales the `ARPRNXT` redemptions.
     prepaid: Cell<Decimal>,
+    /// The principal redemption row (LAX, ANX or NAX).
+    redemption: Redemption,
+    /// Whether `PRNXT` is a term (no ANX re-dimensioning when set).
+    fixed_payment: bool,
+    /// The `PR` calculation times and the maturity: the remaining annuity
+    /// payments of an ANX fixing.
+    redemption_times: RefCell<Vec<NaiveDateTime>>,
+    /// The segment of the last ANX fixing, `None` before the first and
+    /// after a rate reset (a new fixing is due).
+    fixed_segment: Cell<Option<usize>>,
 }
 
 impl Context {
@@ -263,7 +311,7 @@ impl Context {
     /// the maturity inference and the default redemption amount (both the
     /// LAM conventions; the scalar `PRANX`/`PRCL` pair is required only when
     /// the array attributes are absent).
-    fn new(terms: &ContractTerms) -> Result<Context, EngineError> {
+    fn new(terms: &ContractTerms, redemption: Redemption) -> Result<Context, EngineError> {
         let ied = terms
             .initial_exchange_date
             .map(normalize_timestamp)
@@ -298,6 +346,23 @@ impl Context {
             scalar_cycle
                 .as_ref()
                 .ok_or(EngineError::MissingAttribute("cycleOfPrincipalRedemption"))?;
+        }
+        if redemption != Redemption::Linear && terms.maturity_date.is_none() {
+            // The preview readings do not infer a maturity under level
+            // payments (SI-053).
+            return Err(EngineError::MissingAttribute("maturityDate"));
+        }
+        let has_payments = terms
+            .array_next_principal_redemption_payment
+            .as_ref()
+            .is_some_and(|payments| !payments.is_empty());
+        if redemption == Redemption::Negative
+            && !has_payments
+            && terms.next_principal_redemption_payment.is_none()
+        {
+            return Err(EngineError::MissingAttribute(
+                "nextPrincipalRedemptionPayment",
+            ));
         }
         let maturity = match (
             terms.maturity_date.map(normalize_timestamp),
@@ -385,6 +450,10 @@ impl Context {
             payments: terms.array_next_principal_redemption_payment.clone(),
             increase_decrease: terms.array_increase_decrease.clone(),
             prepaid: Cell::new(Decimal::ONE),
+            redemption,
+            fixed_payment: terms.next_principal_redemption_payment.is_some(),
+            redemption_times: RefCell::new(Vec::new()),
+            fixed_segment: Cell::new(None),
         })
     }
 
@@ -702,6 +771,36 @@ impl Context {
         Some(rates[segment.min(rates.len().saturating_sub(1))])
     }
 
+    /// The unsigned level payment of an ANX/NAX `PR` (SI-053): the
+    /// segment's `ARPRNXT` (scaled by the prepayment ratios), else the
+    /// carried `PRNXT`. Without either, ANX re-dimensions the annuity over
+    /// the remaining `PR` times and the maturity
+    /// ([`crate::ann::level_payment`]) at the first `PR` of each segment
+    /// and after every rate reset.
+    fn level_payment(&self, slot: &Slot, state: &ContractState) -> Result<Decimal, EngineError> {
+        let has_payments = self.payments.as_ref().is_some_and(|p| !p.is_empty());
+        if has_payments || self.fixed_payment || self.redemption == Redemption::Negative {
+            return Ok(self.prepaid_redemption(slot.segment, state)?.abs());
+        }
+        if self.fixed_segment.get() == Some(slot.segment) {
+            return Ok(state.next_principal_redemption_payment.abs());
+        }
+        let times: Vec<NaiveDateTime> = self
+            .redemption_times
+            .borrow()
+            .iter()
+            .copied()
+            .filter(|time| *time >= slot.calc)
+            .collect();
+        let scale = (ck(state.notional_principal) + state.accrued_interest)
+            .get()?
+            .abs();
+        let payment =
+            crate::ann::level_payment(scale, state.nominal_interest_rate, &times, self.dcc)?;
+        self.fixed_segment.set(Some(slot.segment));
+        Ok(payment)
+    }
+
     /// Applies the state transition and payoff function of one slot
     /// (techspec LAM functions table, with the LAX segment semantics of
     /// paper §7.3 for `PR` and `RR`) and returns the payoff. Every
@@ -734,6 +833,13 @@ impl Context {
                 state.interest_calculation_base_amount =
                     initial_base_amount(terms, notional, self.sgn)?;
                 (ck(self.sgn) * -(ck(notional) + premium)).get()?
+            }
+            Kind::PrincipalRedemption if self.redemption != Redemption::Linear => {
+                // ANX/NAX: the NAM row on the segment's level payment.
+                state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
+                let payment = self.level_payment(&slot, state)?;
+                state.next_principal_redemption_payment = (ck(self.sgn) * payment).get()?;
+                apply_principal_redemption(state, self.base_tracks_notional)?
             }
             Kind::PrincipalRedemption => {
                 // `DEC` segments (and scalar schedules): ordinary linear
@@ -790,6 +896,7 @@ impl Context {
             }
             Kind::ArrayRateReset | Kind::ArrayRateResetFixed => {
                 state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
+                self.fixed_segment.set(None);
                 // `ARFIXVAR[segment]`, clamped to the last element (#44).
                 match self.segment_fixed_variable(terms, slot.segment) {
                     Some(ArrayFixVar::Variable) => {
@@ -825,6 +932,7 @@ impl Context {
             }
             Kind::RateReset => {
                 state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
+                self.fixed_segment.set(None);
                 let code = terms
                     .market_object_code_of_rate_reset
                     .as_deref()
@@ -845,6 +953,7 @@ impl Context {
             }
             Kind::RateResetFixed => {
                 state.accrued_interest = (ck(state.accrued_interest) + accrual).get()?;
+                self.fixed_segment.set(None);
                 state.nominal_interest_rate = terms
                     .next_reset_rate
                     .ok_or(EngineError::MissingAttribute("nextResetRate"))?;

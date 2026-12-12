@@ -32,6 +32,92 @@ Milestone v0.8, ACTUS Explorer (#14), first part.
   `nextPrincipalRedemptionPayment`, `interestCalculationBaseAmount`,
   `notionalScalingMultiplier` and `interestScalingMultiplier`.
 - `actus-model`: `AttributeInfo` carries the attribute's JSON `identifier`.
+- The Explorer offers every engine type: the Advanced page describes BNDCP,
+  PBN, ANX, NAX, BNDWR, CLNTE, REP and TRSWP, and SAFE and ECN in their own
+  Non-standard group (labelled as not ACTUS, with `CNV`, `LIQ` and `DIS` in
+  the scenario editor and delivered shares next to the payoff); the
+  taxonomy map adds ANX, NAX, REP (was `REPO`) and the non-standard family.
+- BNDCP, bond with a call or put option, as a preview engine (tier C,
+  SI-051). The dictionary v1.4 taxonomy lists `convertibleNote` (`BNDCP`)
+  without a status, terms, matrix, techspec section or testbed; the
+  generator now admits it as a `Preview` contract type
+  (`ContractType::Bndcp`) with preview applicability tables in
+  `actus_model::interpreted`. The engine wraps a PAM, LAM, LAX, NAM or ANN
+  bond (`contractStructure`, role `UDL`): an exercise (`exerciseDate`, or
+  an observed `XD`) inside the European, Bermudan or American window ends
+  the bond with `XD` and an `STD` redemption of `OPS1 x Nt` plus accrued
+  interest after `settlementPeriod`; without one the stream is the bond's.
+  The WASM forms and the Explorer offer it.
+- Four more preview engines from the taxonomy (tier C, step 1 of #72), all
+  admitted through the generator's `PREVIEW_IDENTIFIERS` allow-list (now
+  also for the `Planned` status) with tables in `actus_model::interpreted`:
+  - PBN, perpetual bond (SI-052): a PAM without maturity whose coupons run
+    to the termination date or the open schedule end; no principal is
+    repaid by schedule.
+  - ANX and NAX, exotic annuity and exotic negative amortizer (SI-053): the
+    LAX array schedules with the ANN or NAM redemption row
+    (`lax::evaluate_array`). ANX re-dimensions its level payment per
+    segment and after rate resets unless `ARPRNXT` fixes it; NAX pays fixed
+    amounts net of interest. Both require `maturityDate`.
+  - BNDWR, bond with warrant (SI-054): a bond (`FIL`) plus cash-settled
+    OPTNS warrants (`SEL`) scaled by their quantity; the bond runs on after
+    exercise.
+  BNDCP and BCS accept PBN, ANX and NAX bonds and legs, so a callable
+  perpetual is a BNDCP over a PBN. The WASM forms, the Explorer, the
+  property tests and the fuzz seeds cover all four.
+- CLNTE, credit-linked note, as a preview engine (tier C, SI-055; step 2 of
+  #72). A note (`UDL`, any bond type) on reference entities (`COVE`): the
+  first qualifying credit event after issue cuts the note with `XD` and an
+  `STD` repaying `(1 - CECV) x Nt`; the accrued coupon is forfeited.
+- REP, repurchase agreement, as a preview engine (tier C, SI-056): a cash
+  leg (a PAM paying the repo interest at the repurchase) against collateral
+  (`COVI`), with optional two-way margining on the MAR schedule terms
+  (`MR` settles `CECV x cash owed - collateral value` beyond the minimum
+  transfer; the margin held returns at maturity).
+- TRSWP, total return swap, as a preview engine (tier C, SI-057): a funding
+  leg (`FIL`, any bond type, no principal exchange) against the growth of a
+  total return index (`UDL`) on the funding leg's interest dates, gross or
+  netted (`deliverySettlement = S`).
+- Non-standard vocabulary (C1 of #72, SI-058): crate-local extension files
+  for instruments, terms and events ACTUS does not define
+  (`extensions/contract-types.json`, `extensions/terms.json`,
+  `extensions/non-standard-event-types.json`). The generator appends them
+  after the dictionary and lists them in `ContractType::NON_STANDARD`,
+  `attribute::NON_STANDARD` (outside `attribute::ALL`) and
+  `EventType::NON_STANDARD`, each with `is_standard()`; their types are
+  named `(Non-standard)` and grouped apart in the Explorer.
+- Non-cash event legs (C3 of #72, SI-058): `ContractEvent::delivery`
+  (`Delivery { asset, quantity }`, role-signed), on the WASM event DTO as
+  `deliveredAsset` / `deliveredQuantity` and shown by the Explorer. OPTNS
+  and FUTUR now settle `deliverySettlement = D` physically: `STD` delivers
+  the underlying against the strike or futures price, where it used to
+  report an invalid transition.
+- SAFE, simple agreement for future equity, and ECN, equity-convertible
+  note, as non-standard engines (tier C, SI-059 and SI-060; step 3 of
+  #72), with the terms `valuationCap`, `discountRate`, `capitalization`
+  and `postMoney`. The SAFE investment, and the ECN loan with its accrued
+  interest, convert at the first observed `CNV` (a priced round) into
+  shares at the lower of the cap price and the discounted round price, pay
+  the better of cash and conversion at a `LIQ`, or are returned at a
+  `DIS`. The WASM forms, the Explorer, the property tests and the fuzz
+  seeds cover both.
+
+### Changed
+
+- `ContractEvent` has a new public field, `delivery` (C3 of #72): code that
+  builds events with struct literals must set it (`None` for cash-only
+  events). `ContractTerms::presence` lists 119 attributes (the four
+  non-standard terms added).
+
+- One composition module for the composed types (C2 of #72):
+  `composition.rs` builds the child registries (`registry` over
+  `FIXED_INCOME_CHILDREN` or `LEG_TYPES`), finds children by
+  reference role (`leg`, `embedded`), evaluates them (`evaluate_child`),
+  orients swap legs (`swap_leg_role`) and cuts a bond at an exercise or
+  credit event (`cut_events`). SWAPS, SWPPV, CAPFL, CEC, CEG, BCS, BNDCP
+  and BNDWR use it in place of five private registries and their own leg
+  lookups; behaviour is unchanged (testbeds and oracles green).
+  `credit_event_trigger` takes an optional lower bound.
 
 ### Removed
 

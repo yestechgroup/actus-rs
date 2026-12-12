@@ -12,12 +12,13 @@
 //! Payoffs are per unit and every event reports `notionalPrincipal = 0`
 //! (SI-008).
 //!
-//! Delivery settlement (`DS`, dictionary: `S` cash, `D` physical): cash
-//! settlement is implemented, physical delivery reports an invalid
-//! transition. Every testbed case sets `S`; an unset value settles in
-//! cash.
+//! Delivery settlement (`DS`, dictionary: `S` cash, `D` physical): every
+//! testbed case sets `S`; an unset value settles in cash. Physical delivery
+//! (SI-058) has `STD` deliver `sgn x 1` unit of the underlying
+//! ([`ContractEvent::delivery`]) against `-sgn x PFUT`.
 
 use actus_model::{ContractTerms, ContractType};
+use rust_decimal::Decimal;
 
 use crate::daycount::normalize_timestamp;
 use crate::engine::ContractEngine;
@@ -50,7 +51,7 @@ impl ContractEngine for FuturEngine {
             .futures_price
             .ok_or(EngineError::MissingAttribute("futuresPrice"))?;
         evaluate_exercised(terms, risk, maturity, |underlying| {
-            (ck(underlying) - futures_price).get()
+            Ok(((ck(underlying) - futures_price).get()?, Decimal::ONE))
         })
     }
 }
@@ -135,15 +136,24 @@ mod tests {
         assert_eq!(events.last().expect("STD").payoff, dec!(-5));
     }
 
-    /// Dictionary: `S` is cash settlement, `D` physical delivery.
+    /// Dictionary: `S` is cash settlement, `D` physical delivery (SI-058):
+    /// the long side pays the futures price for one unit, whatever the
+    /// underlying is worth.
     #[test]
-    fn physical_delivery_is_out_of_scope() {
+    fn physical_delivery_pays_the_futures_price_for_the_underlying() {
         let mut future = terms();
         future.delivery_settlement = Some(DeliverySettlement::D);
-        let error = FuturEngine.evaluate(&future, &risk(dec!(110))).unwrap_err();
-        assert!(matches!(error, EngineError::InvalidTransition(_)));
+        for price in [dec!(110), dec!(95)] {
+            let events = FuturEngine.evaluate(&future, &risk(price)).expect("events");
+            let std = events.last().expect("STD");
+            assert_eq!(std.payoff, dec!(-100));
+            assert_eq!(std.delivery.as_ref().map(|d| d.quantity), Some(dec!(1)));
+        }
         future.delivery_settlement = None;
-        assert!(FuturEngine.evaluate(&future, &risk(dec!(110))).is_ok());
+        let events = FuturEngine
+            .evaluate(&future, &risk(dec!(110)))
+            .expect("cash");
+        assert_eq!(events.last().expect("STD").delivery, None);
     }
 
     #[test]

@@ -68,6 +68,14 @@ pub struct EventDto {
     /// Post-event interest scaling multiplier `ISC`.
     #[serde(default)]
     pub interest_scaling_multiplier: String,
+    /// The asset a non-cash leg delivers (SI-058), e.g. the shares a SAFE
+    /// converts into; omitted for cash-only events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_asset: Option<String>,
+    /// The role-signed quantity of `deliveredAsset` (positive: received);
+    /// omitted for cash-only events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_quantity: Option<String>,
 }
 
 /// Result of evaluating one contract: the full event sequence plus the
@@ -455,6 +463,8 @@ pub fn event_dto(e: &ContractEvent) -> EventDto {
         interest_calculation_base_amount: e.state.interest_calculation_base_amount.to_string(),
         notional_scaling_multiplier: e.state.notional_scaling_multiplier.to_string(),
         interest_scaling_multiplier: e.state.interest_scaling_multiplier.to_string(),
+        delivered_asset: e.delivery.as_ref().map(|d| d.asset.clone()),
+        delivered_quantity: e.delivery.as_ref().map(|d| d.quantity.to_string()),
     }
 }
 

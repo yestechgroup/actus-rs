@@ -8,6 +8,21 @@ use actus_model::generated::event_type::EventType;
 use actus_model::source::read_dictionary;
 use std::collections::BTreeSet;
 
+/// The unreleased taxonomy entries the generator admits as preview types
+/// (SI-051 to SI-054).
+const PREVIEW: [&str; 8] = [
+    "convertibleNote",
+    "creditLinkedNote",
+    "exoticAnnuity",
+    "exoticNegativeAmortizer",
+    "perpetualBonds",
+    "repurchaseAgreement",
+    "totalReturnSwap",
+    "warrant",
+];
+
+/// The released and implemented taxonomy entries, plus the admitted preview
+/// entries: no status, or `Planned`, in dictionary v1.4.
 fn released_or_implemented_acronyms() -> BTreeSet<String> {
     let doc = read_dictionary("actus-dictionary-taxonomy.json").expect("taxonomy parses");
     let mut out = BTreeSet::new();
@@ -16,7 +31,8 @@ fn released_or_implemented_acronyms() -> BTreeSet<String> {
             .get("status")
             .and_then(|s| s.as_str())
             .unwrap_or_default();
-        if status == "Released" || status == "Implemented" {
+        let preview = PREVIEW.contains(&identifier.as_str()) && matches!(status, "" | "Planned");
+        if status == "Released" || status == "Implemented" || preview {
             out.insert(format!(
                 "{}\u{1}{identifier}",
                 entry["acronym"].as_str().expect("acronym")
@@ -29,11 +45,16 @@ fn released_or_implemented_acronyms() -> BTreeSet<String> {
 #[test]
 fn contract_type_has_exactly_the_taxonomy_entries() {
     let expected = released_or_implemented_acronyms();
-    assert_eq!(expected.len(), 21, "dictionary v1.4 ships 21 usable types");
-    assert_eq!(ContractType::ALL.len(), 21);
+    assert_eq!(
+        expected.len(),
+        29,
+        "dictionary v1.4 ships 21 usable types, plus 5 preview types"
+    );
+    assert_eq!(ContractType::ALL.len(), 31);
 
     let actual: BTreeSet<String> = ContractType::ALL
         .iter()
+        .filter(|t| t.is_standard())
         .map(|t| format!("{}\u{1}{}", t.as_acronym(), t.identifier()))
         .collect();
     assert_eq!(actual, expected);
@@ -148,7 +169,7 @@ fn event_type_extensions_are_exactly_the_testbed_attested_ones() {
     );
     assert_eq!(
         EventType::ALL.len(),
-        EventType::DICTIONARY.len() + EventType::EXTENSIONS.len()
+        EventType::DICTIONARY.len() + EventType::EXTENSIONS.len() + EventType::NON_STANDARD.len()
     );
     for extension in EventType::EXTENSIONS {
         assert!(!extension.is_dictionary());
@@ -332,7 +353,7 @@ fn applicability_base_required_sets_for_the_fixed_income_family() {
 
 #[test]
 fn applicability_of_types_without_a_matrix_is_empty() {
-    for t in [ContractType::Cdswp, ContractType::Mar] {
+    for t in actus_model::interpreted::PREVIEW_TYPES {
         let tables = applicability::tables(t);
         assert!(tables.required.is_empty(), "{}", t);
         assert!(tables.base_required.is_empty(), "{}", t);
@@ -361,4 +382,61 @@ fn fixing_days_gap_is_patched_into_applicable_sets() {
     assert!(!applicability::tables(ContractType::Pam)
         .applicable
         .contains(&"fixingDays"));
+}
+
+/// SI-058: the non-standard vocabulary stays apart from the dictionary.
+/// Its contract types, events and attributes collide with nothing ACTUS
+/// defines or the testbeds use, are flagged non-standard and are named so.
+#[test]
+fn non_standard_vocabulary_is_kept_apart_from_the_dictionary() {
+    let taxonomy = released_or_implemented_acronyms();
+    assert_eq!(
+        ContractType::NON_STANDARD,
+        &[ContractType::Safe, ContractType::Ecn]
+    );
+    for t in ContractType::NON_STANDARD {
+        assert!(!t.is_standard());
+        assert!(t.name().ends_with(" (Non-standard)"), "{t}");
+        assert_eq!(t.family(), "Non-standard");
+        assert!(!taxonomy
+            .iter()
+            .any(|e| e.starts_with(&format!("{}\u{1}", t.as_acronym()))));
+        assert_eq!(t.as_acronym().parse::<ContractType>().as_ref(), Ok(t));
+    }
+    assert!(ContractType::Pam.is_standard());
+
+    let testbed = testbed_event_acronyms();
+    let acronyms: Vec<&str> = EventType::NON_STANDARD
+        .iter()
+        .map(EventType::as_acronym)
+        .collect();
+    assert_eq!(acronyms, ["CNV", "LIQ", "DIS"]);
+    for e in EventType::NON_STANDARD {
+        assert!(!e.is_dictionary() && !e.is_standard());
+        assert!(!testbed.contains(e.as_acronym()));
+        assert!(!EventType::EXTENSIONS.contains(e));
+    }
+    assert!(EventType::PrincipalIncrease.is_standard());
+
+    let identifiers: Vec<&str> = attribute::NON_STANDARD
+        .iter()
+        .map(|a| a.identifier)
+        .collect();
+    assert_eq!(
+        identifiers,
+        [
+            "capitalization",
+            "discountRate",
+            "postMoney",
+            "valuationCap"
+        ]
+    );
+    for a in attribute::NON_STANDARD {
+        assert!(!a.is_standard());
+        assert!(!attribute::ALL
+            .iter()
+            .any(|d| d.identifier == a.identifier || d.acronym == a.acronym));
+        assert_eq!(attribute::lookup(a.identifier), Some(a));
+    }
+    assert!(attribute::lookup("notionalPrincipal").is_some_and(|a| a.is_standard()));
 }

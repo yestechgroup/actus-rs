@@ -139,6 +139,7 @@ impl ContractEngine for MarEngine {
         }
 
         events.push(ContractEvent {
+            delivery: None,
             event_type: EventType::Maturity,
             time: maturity,
             payoff: (-ck(sign) * balance).get()?,
@@ -151,7 +152,7 @@ impl ContractEngine for MarEngine {
 }
 
 /// One `MR` event paying `sgn x amount`, with the signed balance as state.
-fn margin_call(
+pub(crate) fn margin_call(
     terms: &ContractTerms,
     time: NaiveDateTime,
     sign: Decimal,
@@ -159,6 +160,7 @@ fn margin_call(
     balance: Decimal,
 ) -> Result<ContractEvent, EngineError> {
     Ok(ContractEvent {
+        delivery: None,
         event_type: EventType::MarginCall,
         time,
         payoff: (ck(sign) * amount).get()?,
@@ -182,7 +184,7 @@ fn covered_references(structure: &[ContractReference]) -> Vec<&ContractReference
 
 /// The market object code a covered reference is valued by: the embedded
 /// contract's `marketObjectCode`, or the code of a `MOC` reference.
-fn value_code(reference: &ContractReference) -> Result<&str, EngineError> {
+pub(crate) fn value_code(reference: &ContractReference) -> Result<&str, EngineError> {
     if let Some(code) = reference.market_object_code() {
         return Ok(code);
     }
@@ -199,7 +201,7 @@ fn value_code(reference: &ContractReference) -> Result<&str, EngineError> {
 
 /// `V(t) = sum obs(rf, MOC_i, t)`, or `None` when any covered value is
 /// unobserved at `t`.
-fn valuation(
+pub(crate) fn valuation(
     codes: &[&str],
     at: NaiveDateTime,
     risk: &dyn RiskFactorProvider,

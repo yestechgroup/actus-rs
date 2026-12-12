@@ -86,6 +86,7 @@ impl ContractEngine for CegEngine {
             terms
                 .credit_event_type_covered
                 .unwrap_or(CreditEventType::Default),
+            None,
             maturity,
         );
         // The guaranteed notional `CECV x exposure` at `t` (SI-010).
@@ -100,6 +101,7 @@ impl ContractEngine for CegEngine {
                     .price_at_purchase_date
                     .ok_or(EngineError::MissingAttribute("priceAtPurchaseDate"))?;
                 events.push(ContractEvent {
+                    delivery: None,
                     event_type: EventType::Purchase,
                     time: purchase,
                     payoff: (-ck(sign) * price).get()?,
@@ -115,6 +117,7 @@ impl ContractEngine for CegEngine {
                 continue;
             }
             events.push(ContractEvent {
+                delivery: None,
                 event_type: EventType::FeePayment,
                 time: fee.time,
                 payoff: (ck(sign) * fee.amount).get()?,
@@ -129,6 +132,7 @@ impl ContractEngine for CegEngine {
                 let fee_accrued = accrued_fee(terms, &fees, credit_event.time)?;
                 let settlement_time = settlement_date(terms, credit_event.time)?;
                 events.push(ContractEvent {
+                    delivery: None,
                     event_type: EventType::Exercise,
                     time: credit_event.time,
                     payoff: Decimal::ZERO,
@@ -136,6 +140,7 @@ impl ContractEngine for CegEngine {
                     state: event_state((ck(sign) * exposure).get()?, credit_event.time),
                 });
                 events.push(ContractEvent {
+                    delivery: None,
                     event_type: EventType::Settlement,
                     time: settlement_time,
                     payoff: (ck(sign) * (ck(exposure) + fee_accrued)).get()?,
@@ -149,6 +154,7 @@ impl ContractEngine for CegEngine {
             }
             None => {
                 events.push(ContractEvent {
+                    delivery: None,
                     event_type: EventType::Maturity,
                     time: maturity,
                     payoff: Decimal::ZERO,

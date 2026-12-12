@@ -2348,3 +2348,489 @@ and the oracle slice never places a fee anchor before the purchase.
 disagreed before each fix
 (`ceg::tests::a_nominal_fee_accrues_on_the_notional_of_its_period`,
 `a_shifted_fee_anchor_pays_nothing`).
+
+## SI-051: BNDCP, a preview reading of the bond with a call or put option
+
+**Status.** Preview, tier C (see SI-030).
+
+**Missing spec.** The dictionary v1.4 taxonomy lists `convertibleNote`
+(acronym `BNDCP`, family Combined, class Asymmetric): "Bonds with a call or
+put option. If option is exercised, underlying bond ceases to exist."
+Coverage: "Callable and puttable bonds or loans." The entry has no
+`status` (every other usable type is `Released` or `Implemented`), its name
+("Convertible Note") does not match its description, and there is no
+applicability matrix, no BNDCP term, no techspec section and no testbed.
+Until this entry the generator skipped it, so `ContractType` had no variant.
+
+**Readings considered.**
+1. *Admit the type.* (a) Leave BNDCP out until the standard releases it.
+   (b) Admit it as a `Preview` type through an explicit allow-list in the
+   generator (`PREVIEW_IDENTIFIERS`). (b) is chosen: callable and puttable
+   bonds are common, the description is precise enough to read, and the
+   allow-list keeps every other status-less entry out.
+2. *Shape.* (a) A flat PAM-like type with its own option terms. (b) A
+   wrapper over a bond in `contractStructure`, as BCS, CEG and CDSWP wrap
+   theirs. (b) is chosen: "the underlying bond ceases to exist" names a
+   separate bond, any fixed-income type can be callable, and no new term is
+   needed.
+3. *Exercise decision.* (a) Model it: call when the market value exceeds
+   the strike (issuer) or put when it falls below (holder). (b) Take it as
+   input. (b) is chosen: the decision is a party's choice, the engine is
+   pure and has no valuation model, and CLM already takes its call notice
+   as an observed `XD`.
+4. *Call versus put.* Who exercises does not change the cash flows of the
+   holder or the issuer, only who decides. `optionType` is required and
+   documents the right; `CP` is rejected because an observed `XD` does not
+   say which right was used, and the two may have different strikes.
+
+**Chosen.** `crates/actus-engine/src/bndcp.rs`:
+- **Bond.** The `UDL` reference of `contractStructure`, else the first
+  entry: a PAM, LAM, LAX, NAM, ANN, PBN, ANX or NAX (the last three since
+  SI-052 and SI-053) evaluated by its own engine under its
+  own role. Payoff, notional and accrued interest are multiplied by the
+  parent role sign (SI-030 reading 4).
+- **Terms.** `optionType` (`C`, `P`), `optionExerciseType`, `optionStrike1`
+  (the redemption price per unit of outstanding notional, `1` = par, as a
+  bond call price of 102 is `1.02`), `optionExerciseEndDate`,
+  `exerciseDate`, `settlementPeriod`, and the `PRD`/`TD` window terms
+  (`interpreted::BNDCP_*`).
+- **Exercise.** The `exerciseDate` term, else the earliest observed `XD`.
+  The window is after the bond's `IED`, before its `MD` and not after
+  `optionExerciseEndDate`. `E` exercises exactly at `optionExerciseEndDate`
+  (then required), `B` on the bond's interest payment dates, `A` at any
+  time. An exercise outside the window is an invalid transition.
+- **Effect.** The bond's events after `XD` are dropped. `XD` pays nothing
+  and carries the bond state with the interest accrued from the bond's last
+  event to `XD` (`credit_enhancement::projected_accrued`, the CEG reading of
+  the covered accrual). `STD` at `XD` plus `settlementPeriod`, business-day
+  shifted (`credit_enhancement::settlement_date`), pays
+  `sgn · (OPS1 · Nt + Ipac)` and terminates. Accrued fees are not settled.
+- **No exercise.** The stream is exactly the bond's (pinned by
+  `bndcp::tests::unexercised_stream_is_the_bond`).
+- **Past exercise.** An exercise at or before the status date is a recorded
+  fact: the bond's later events are dropped and nothing is reported, and
+  the window is not checked (the bond no longer reports its coupon dates).
+- **Window.** `PRD` pays `-sgn · PPRD` and hides earlier events; `TD` pays
+  `sgn · PTD` and hides later ones (SI-030).
+- **Order.** BNDCP keeps the dictionary rank of `XD` (20) in
+  `event::sequence_rank_for`, so a call on a coupon date pays the coupon
+  first: `IP, XD, STD`.
+
+**Evidence.**
+- Dictionary taxonomy entry as cited above.
+- *Tests.* Hand-computed unit tests in `bndcp.rs`: the unexercised bond,
+  a par call on a coupon date, an American put at 102 mid-period
+  (1M x 5% x 60/360 = 8,333.33 accrued, 1,028,333.33 settled five days
+  later), the `exerciseDate` term, the issuer side, the window errors, the
+  term errors, the purchase and termination window and a past exercise.
+  Seeds: `crates/actus-testgen/seeds/bndcp.json`.
+
+## SI-052: PBN, a preview reading of the perpetual bond
+
+**Status.** Preview, tier C (see SI-030).
+
+**Missing spec.** The dictionary v1.4 taxonomy lists `perpetualBonds`
+(acronym `PBN`): "Bonds without any maturity date. Interest is paid into
+eternity if is not terminated." Coverage: "Consoles, war loans." The entry
+has no status, no applicability matrix, no techspec section and no testbed.
+
+**Readings considered.**
+1. *Admit the type.* As BNDCP (SI-051 reading 1): the generator's
+   `PREVIEW_IDENTIFIERS` allow-list admits it as a `Preview` type.
+2. *Shape.* (a) A new engine with its own schedule. (b) A PAM without a
+   maturity. (b) is chosen: the description is a PAM whose `MD` never comes,
+   and every PAM feature (rate resets, fees, scaling, `PRD`, `TD`) applies.
+3. *Schedule end.* An endless schedule cannot be evaluated. (a) Require an
+   analysis horizon. (b) Use the open schedule end of UMP: the analysis
+   horizon, else the status date plus ten years. (b) is chosen for
+   consistency with the other open-ended type.
+
+**Chosen.** `crates/actus-engine/src/pbn.rs`:
+- **Terms.** PAM's applicability without `maturityDate`
+  (`interpreted::PBN_*`); `cycleOfInterestPayment` is required. A set
+  `maturityDate` is rejected.
+- **Coupons.** The PAM `IP` series from `IPANX` (default `IED + IPCL`) by
+  `IPCL`, to `TD` if set, else to the open schedule end
+  (`common::open_schedule_end`). No stub coupon is paid at the end.
+- **Evaluation.** The PAM engine runs with a synthetic maturity: the last
+  coupon date at or before the end, or with `TD` the first coupon date
+  after `TD` (PAM then terminates at `TD` with `PTD` plus accrued interest,
+  SI-001). The synthetic `MD` and any event after the end are dropped, so
+  no scheduled principal is ever repaid.
+- **Composition.** PBN is a bond leg of BNDCP and BNDWR, so a callable
+  perpetual is a BNDCP over a PBN.
+
+**Evidence.** Hand-computed unit tests in `pbn.rs` (coupons to a horizon,
+a horizon on a coupon date, the ten-year default, `TD` with `PTD` 990,000,
+`TD` on a coupon date, the issuer side, rejected terms) and
+`bndcp::tests::callable_perpetual_over_a_pbn`. Property
+`a_perpetual_bond_repays_no_principal_before_termination`. Seeds:
+`crates/actus-testgen/seeds/pbn.json`.
+
+## SI-053: ANX and NAX, preview readings of the exotic annuity and negative amortizer
+
+**Status.** Preview, tier C (see SI-030).
+
+**Missing spec.** The dictionary v1.4 taxonomy lists `exoticAnnuity` (`ANX`,
+no status) and `exoticNegativeAmortizer` (`NAX`, status `Planned`):
+"Exotic version of ANN [NAM]. However step ups with respect to (i)
+Principal, (ii) Interest rates are possible. Highly flexible to match
+totally irregular principal payments." Neither has a matrix, a techspec
+section or a testbed. LAX is the exotic LAM, with the array schedules.
+
+**Readings considered.**
+1. *Admit the types.* The allow-list admits both; for NAX it admits the
+   `Planned` status as well as a missing one.
+2. *Shape.* The LAX array schedules (`ARPRANX`, `ARPRCL`, `ARPRNXT`,
+   `ARINCDEC`, `ARIPANX`, `ARIPCL`, `ARRRANX`, `ARRRCL`, `ARRATE`,
+   `ARFIXVAR`) with the redemption row of ANN or NAM in place of LAM's. The
+   tables are LAX's (`interpreted::ANX_*`, `NAX_*`).
+3. *Maturity.* ANN and NAM infer a missing `MD` from the payment. With
+   step-ups that inference has no single answer, so the preview requires
+   `maturityDate`.
+4. *Annuity recalculation (ANX).* ANN re-dimensions its payment at rate
+   resets with a `PRF` event. ANX re-dimensions at the first `PR` of each
+   segment and after every rate reset (scalar or array), but emits no
+   `PRF` event: the recalculated payment is carried in the `PRNXT` state.
+
+**Chosen.** `crates/actus-engine/src/lax.rs` (`Redemption`,
+`evaluate_array`), with thin `anx.rs` and `nax.rs`:
+- **`PR`, NAX.** The payment is the segment's `ARPRNXT` (else `PRNXT`),
+  never recalculated. The NAM row applies
+  (`common::apply_principal_redemption`): the redemption is the payment net
+  of accrued interest, so a payment below the interest grows the notional.
+- **`PR`, ANX.** The payment is the segment's `ARPRNXT` when given, else the
+  annuity `ann::level_payment(|Nt + Ipac|, Ipnr, remaining PR dates and MD)`,
+  computed at the segment's first `PR` and after each rate reset, then the
+  same NAM row.
+- **`PI` (`INC` segments), `IP`, `RR`, `MD`.** LAX's, unchanged. LAX itself
+  still runs the `Linear` mode, so its testbed and oracle stay green.
+
+**Evidence.** Hand-computed unit tests in `anx.rs` (a single segment equals
+ANN's 23,739.64, a rate step to 8% re-dimensions the payment, `ARPRNXT`
+overrides, maturity required) and `nax.rs` (`PRNXT` 5,000 at 10% grows the
+notional to 105,000, a payment step-up, required terms). Property
+`a_single_segment_exotic_annuity_is_an_annuity`. Seeds:
+`crates/actus-testgen/seeds/{anx,nax}.json`.
+
+## SI-054: BNDWR, a preview reading of the bond with warrant
+
+**Status.** Preview, tier C (see SI-030).
+
+**Missing spec.** The dictionary v1.4 taxonomy lists `warrant` (acronym
+`BNDWR`): "Bonds with a warrant. If option is exercised, underlying bond
+continues to exist." Coverage: "Warrants." No status, matrix, techspec
+section or testbed.
+
+**Readings considered.**
+1. *Shape.* (a) A flat bond type with option terms. (b) A package of a bond
+   and option legs in `contractStructure`, as BCS. (b) is chosen: the bond
+   and the warrant are separate contracts (warrants are often detached and
+   traded), and each already has an engine.
+2. *Quantity.* OPTNS pays per unit (SI-008). A warrant leg is scaled by its
+   `quantity`, the number of warrants (default 1), so a package of a
+   1,000,000 bond and 1,000 warrants reads naturally.
+3. *Delivery.* Exercise into shares (physical delivery) needs a position
+   in the underlying; OPTNS rejects `deliverySettlement = D`, and so does
+   the warrant leg.
+
+**Chosen.** `crates/actus-engine/src/bndwr.rs`:
+- **Legs.** The `FIL` entry is the bond (else the first entry): a PAM, LAM,
+  LAX, NAM, ANN, PBN, ANX or NAX. Every `SEL` entry is a warrant (else every
+  other entry); at least one is required and each must be an OPTNS.
+- **Stream.** The bond's events times the parent role sign, plus each
+  warrant's events times the sign and its `quantity`. The warrant's
+  exercise does not touch the bond.
+- **Window.** `PRD` pays `-sgn · PPRD` and hides earlier events; `TD` pays
+  `sgn · PTD` and hides later ones (SI-030, `composition::apply_window`).
+- **Order.** BNDWR keeps the dictionary rank of `XD`.
+
+**Evidence.** Hand-computed unit tests in `bndwr.rs` (spot 62 settles
+1,000 x 12 = 12,000 while the bond runs on, a worthless warrant, the issuer
+side, unmarked legs with two warrants, the purchase window, invalid
+structures). Property `a_bond_with_warrant_is_its_bond_plus_scaled_warrants`.
+Seeds: `crates/actus-testgen/seeds/bndwr.json`.
+
+## SI-055: CLNTE, a preview reading of the credit-linked note
+
+**Status.** Preview, tier C (see SI-030).
+
+**Missing spec.** The dictionary v1.4 taxonomy lists `creditLinkedNote`
+(acronym `CLNTE`, family Combined, class Asymmetric): "A credit linked note
+is a security with an embedded CDSWP." No status, matrix, techspec section
+or testbed.
+
+**Readings considered.**
+1. *Shape.* (a) A flat note type with CDS terms. (b) A note and reference
+   entities in `contractStructure`, as BNDCP holds its bond and CDSWP its
+   reference entities. (b) is chosen: the note is any fixed-income
+   contract, and the credit trigger already exists for CEG, CEC and CDSWP.
+2. *Who sells protection.* The holder of a credit-linked note is the
+   protection seller: the note's coupon includes the premium, and a credit
+   event costs the holder part of the principal. The holder (`RPA`) is `+1`.
+3. *Loss.* (a) Settle the CDS separately, as CDSWP does (protection paid
+   out, premium accrued). (b) Cut the note and repay the unprotected share.
+   (b) is chosen: a funded CDS pays no separate protection; the investor
+   simply loses `CECV x Nt`. The accrued coupon is forfeited (the usual
+   term sheet; a reading that pays it would add `Ipac`, which `cut_events`
+   also offers).
+
+**Chosen.** `crates/actus-engine/src/clnte.rs`:
+- **Note.** The `UDL` entry (else the first entry that is not `COVE`): a
+  PAM, LAM, LAX, NAM, ANN, PBN, ANX or NAX evaluated by its own engine, its
+  stream times the parent role sign.
+- **Reference entities.** The `COVE` entries, at least one, matched by their
+  contract identifier (`CNT` embedded or `CID`).
+- **Trigger.** The earliest observed credit event on a reference entity with
+  the `creditEventTypeCovered` performance (default `DF`), after the note's
+  `IED` and before its maturity or termination
+  (`credit_enhancement::credit_event_trigger`, which now takes the lower
+  bound).
+- **Effect.** The note's events after the trigger are dropped. `XD` pays
+  nothing and carries the note state with the accrued interest; `STD`
+  after `settlementPeriod` pays `sgn · (1 − CECV) · Nt`
+  (`composition::cut_events`, shared with BNDCP). `CECV` defaults to 1 and
+  must lie in [0, 1].
+- **Past event.** A credit event at or before the status date drops the
+  note's later events and reports nothing, as a past BNDCP exercise.
+- **Window and order.** `PRD`/`TD` as SI-030; the dictionary rank of `XD`.
+
+**Evidence.** Hand-computed unit tests in `clnte.rs` (no event is the note;
+a default on 2027-03-01 with CECV 0.6 carries 1M x 6% x 60/360 = 10,000
+accrued and recovers 400,000 ten days later; the issuer mirror;
+non-qualifying events; the first event after issue; a past event; the
+purchase window; invalid structures; an unmarked note). Property
+`a_credit_linked_note_is_its_note_until_the_credit_event`. Seeds:
+`crates/actus-testgen/seeds/clnte.json`.
+
+## SI-056: REP, a preview reading of the repurchase agreement
+
+**Status.** Preview, tier C (see SI-030).
+
+**Missing spec.** The dictionary v1.4 taxonomy lists `repurchaseAgreement`
+(acronym `REP`, family and class Credit Enhancement, status `Planned`): "A
+Repo contract controls and manages the sale and repurchase of assets on the
+books." Coverage: "Classical repo and reverse repo agreements." No matrix,
+terms, techspec section or testbed.
+
+**Readings considered.**
+1. *Admit the type.* The `PREVIEW_IDENTIFIERS` allow-list admits the
+   `Planned` status (as for NAX, SI-053).
+2. *Shape.* (a) Model the sale and repurchase of the securities. (b) Model
+   the economic substance: a cash loan secured by collateral, with the
+   collateral in `contractStructure` as CEC and MAR hold theirs. (b) is
+   chosen: the collateral's title transfer has no cash flow of its own in a
+   cash-only event stream (C3 of #72), and the repurchase price is the cash
+   plus repo interest.
+3. *Margining.* A repo's collateral is marked to market. The MAR machinery
+   (monitoring schedule, minimum transfer amount, two-way calls) applies,
+   with the target `CECV x cash owed - collateral value` in place of MAR's
+   change in value. `CECV` reads as the collateral ratio (`1.02` = a 2%
+   haircut), the reading CEC gives the same term.
+
+**Chosen.** `crates/actus-engine/src/rep.rs`:
+- **Cash leg.** A PAM from `IED` to `MD` at `nominalInterestRate`, with one
+  interest payment at maturity, under the parent role: `IED` pays
+  `-sgn · NT`, `IP` and `MD` at maturity pay `sgn · NT · IPNR · Y` and
+  `sgn · NT`.
+- **Collateral.** The `COVI` entries (else every entry), valued by their
+  market object codes (`mar::value_code`, `mar::valuation`).
+- **Margin.** On `S(BMANX, BMCL, min(BMED, MD))`, after the status date and
+  `IED` and before `MD`, the required margin is
+  `CECV · (|Nt| + |Ipac|) − V(t)`. When it differs from the margin held by
+  at least `boundaryValue`, an `MR` pays `sgn · (required − held)`; the
+  margin held becomes the required margin. A date without an observation is
+  skipped. At maturity a final `MR` returns the margin held. Without
+  `boundaryMonitoringAnchorDate` no margin is called.
+- **Role.** `RPA` (cash lender, buyer of the collateral) `+1`, `RPL` (cash
+  borrower) `−1`.
+- **Not modelled.** Manufactured payments (collateral coupons passed to the
+  seller), substitution, and a counterparty default.
+
+**Evidence.** Hand-computed unit tests in `rep.rs` (the cash leg of a
+three-month 1M repo at 3.6% pays 9,000 interest; margining at 102% with a
+5,000 minimum transfer calls 25,814 on 2026-02-28, returns 26,736 on
+2026-03-31 and settles the remaining −922 at maturity; the borrower
+mirror; unobserved dates; embedded collateral; invalid terms). Property
+`repo_margin_is_returned_and_leaves_the_cash_leg`. Seeds:
+`crates/actus-testgen/seeds/rep.json`.
+
+## SI-057: TRSWP, a preview reading of the total return swap
+
+**Status.** Preview, tier C (see SI-030).
+
+**Missing spec.** The dictionary v1.4 taxonomy lists `totalReturnSwap`
+(acronym `TRSWP`, family Combined, class Asymmetric): "a swap agreement in
+which one party makes payments based on a set rate, either fixed or
+variable, while the other party makes payments based on the return of an
+underlying asset, which includes both the income it generates and any
+capital gains." No status, matrix, terms, techspec section or testbed.
+
+**Readings considered.**
+1. *Shape.* A swap of two legs, as SWAPS: a funding leg that is any
+   fixed-income contract, and a return leg on the asset. SWAPS's
+   orientation (the receiver runs the second leg as `RPL`) and its
+   congruent merge for `deliverySettlement = S` carry over.
+2. *Return.* (a) Price return plus observed income (needs dividend terms
+   and series the dictionary does not define for a swap). (b) Read the
+   asset's series as a total return index, which carries income and price
+   change together. (b) is chosen: one market object, no new term.
+3. *Event type.* Both legs pay `IP`, the swap leg event of SWAPS, so net
+   settlement merges them; the v1.4 vocabulary has no total return event.
+4. *Running period.* The return of the period running at the status date
+   needs the index level at its start, which the terms do not carry. The
+   preview rejects a status date after the funding leg's `IED`.
+
+**Chosen.** `crates/actus-engine/src/trswp.rs`:
+- **Funding leg.** The `FIL` entry (else the first embedded contract): a
+  PAM, LAM, LAX, NAM, ANN, PBN, ANX or NAX evaluated under
+  `swap_leg_role(sgn, second)`. Its principal events (`IED`, `PR`, `PI`,
+  `MD`, `PRD`, `TD`) are dropped; interest, fees and resets are kept.
+- **Return leg.** The `UDL` entry (else the other entry), valued by its
+  market object code. Resets are the funding leg's `IP` dates and its
+  maturity; each pays `sgn · NT · (I(t_i) / I(t_{i−1}) − 1)` as an `IP`,
+  from the level at the funding leg's `IED`. A reset before the first
+  observation pays nothing, and the first observed level is the base; the
+  observer carries a level forward between observations. A zero base level
+  is an error.
+- **Settlement.** `S` nets same-day `IP` events (`swaps::merge_congruent`);
+  `D` (default) pays gross. A zero-payoff `MD` closes the swap.
+- **Role.** `RPA` (total return receiver) `+1`, `RPL` (payer) `−1`.
+
+**Evidence.** Hand-computed unit tests in `trswp.rs` (index 100, 110, 99
+on a 1M notional against 3% funding: gross +100,000 and −100,000 against
+−30,000 a year; net 70,000 then −130,000; the payer mirror; unmarked legs
+and a zero-coupon funding leg; observation gaps; invalid terms). Property
+`a_total_return_swap_pays_the_index_growth`. Seeds:
+`crates/actus-testgen/seeds/trswp.json`.
+
+## SI-058: Non-standard vocabulary and non-cash event legs
+
+**Status.** Extension, tier C. Nothing here is ACTUS: the instruments,
+terms and events below are this crate's, kept apart from the dictionary.
+
+**Missing spec.** ACTUS covers neither venture instruments (SAFE, the
+equity-convertible note) nor their terms (valuation cap, discount,
+capitalization), and a `ContractEvent` carries one cash payoff only: there
+is no way to say that an event delivers shares or an underlying.
+
+**Readings considered.**
+1. *Where the vocabulary lives.* (a) Add the instruments as preview
+   readings of taxonomy entries: none exists, and `convertibleNote` is
+   already BNDCP (SI-051). (b) Keep them in crate-local extension files
+   that the generator appends after the dictionary, flagged so that no
+   caller can mistake them for ACTUS. (b) is chosen. The testbed-attested
+   event extensions (`extensions/event-types.json`, SI-005) stay a
+   separate list: no testbed carries the new events.
+2. *Non-cash legs.* (a) Spawn a child position (an STK) per conversion.
+   (b) Carry an optional delivered asset and quantity on the event itself.
+   (b) is chosen: it composes with the existing role sign and parent
+   composition, and a position can be built from it downstream.
+
+**Chosen.**
+- `crates/actus-model/extensions/contract-types.json` (SAFE, ECN, with
+  their own applicability tables), `extensions/terms.json`
+  (`valuationCap` VCAP, `discountRate` DSCR, `capitalization` CAPZ,
+  `postMoney` PMNY) and `extensions/non-standard-event-types.json` (`CNV`
+  conversion, `LIQ` liquidity event, `DIS` dissolution, sequence 21). The
+  generator rejects any collision with a dictionary or testbed acronym or
+  identifier. Generated code lists them in `ContractType::NON_STANDARD`,
+  `EventType::NON_STANDARD` and `attribute::NON_STANDARD` (not in
+  `attribute::ALL`), with `is_standard()` on each; the types are named
+  `<name> (Non-standard)` in the family `Non-standard`.
+- `ContractEvent::delivery: Option<Delivery>` (`asset`, role-signed
+  `quantity`); the WASM event DTO carries `deliveredAsset` and
+  `deliveredQuantity` only when set, and the Explorer shows the leg next to
+  the payoff and labels every non-standard type, term and event so.
+- OPTNS and FUTUR with `deliverySettlement = D` use it: `STD` delivers one
+  unit of the underlying per exercised leg (`+sgn` for a call or a future,
+  `−sgn` for a put) against the cash leg `sgn · (Xa − units · S)`, i.e. the
+  strike or the futures price; an unexercised option settles nothing. It
+  needs the underlying observed at the exercise date. Every testbed case
+  settles in cash (`S`), so no testbed result changes.
+
+**Evidence.** `non_standard_vocabulary_is_kept_apart_from_the_dictionary`
+in `crates/actus-model/tests/dictionary.rs`; physical delivery unit tests
+in `optns.rs` and `futur.rs`; the Explorer tests `safe_terms_convert_at_an_observed_round`
+(actus-wasm) and "appends the delivered leg of a non-cash event" in
+`explorer/test/view.test.ts`.
+
+## SI-059: SAFE, a non-standard reading of the simple agreement for future equity
+
+**Status.** Non-standard, tier C (SI-058).
+
+**Missing spec.** ACTUS does not define the SAFE. The reading follows the
+post-money SAFE in common use: the investor pays at signing, nothing
+accrues or matures, and the investment converts at the next priced round,
+pays out at a liquidity event, or is returned at a dissolution.
+
+**Readings considered.**
+1. *Triggers.* The round, the liquidity event and the dissolution happen
+   outside the contract, so they are observed events (`CNV`, `LIQ`, `DIS`),
+   their payoff the price per share. The first one after `IED` ends the
+   SAFE.
+2. *Cap price.* Post-money (the default, `postMoney`): the company
+   capitalization at the cap includes the SAFE's own shares, so the cap
+   price is `(VCAP − NT) / CAPZ` with `CAPZ` the other fully diluted
+   shares. Pre-money: `VCAP / CAPZ`.
+3. *Liquidity.* The investor takes the larger of the purchase amount and
+   the as-converted value at the cap price (the discount does not apply);
+   without a cap it is the purchase amount.
+
+**Chosen.** `crates/actus-engine/src/safe.rs` and the shared
+`conversion.rs`:
+- `IED` pays `−sgn · NT` (`RPA` is the investor, `+1`).
+- `CNV` at round price `p` pays 0 and delivers `sgn · NT / c` shares of
+  `marketObjectCode` (default `EQUITY`), with
+  `c = min(cap price, p · (1 − DSCR))` over the terms given (`c = p`
+  without either).
+- `LIQ` at price `p` pays `sgn · max(NT, NT / cap price · p)`; `DIS` pays
+  `sgn · NT`. The state after any of them is terminated with a zero
+  notional.
+- Rejected: a discount outside `[0, 1)`, a non-positive cap or
+  capitalization, a cap without a capitalization, a post-money cap not
+  above the investment, a non-positive observed price.
+- Not modelled: most-favoured-nation terms, pro-rata rights, the seniority
+  of a dissolution payout.
+
+**Evidence.** Unit tests in `safe.rs` (1M at a 10M post-money cap over 9M
+shares and 20% discount: a round at 1 delivers 1,250,000 shares, at 2 the
+cap gives 1,000,000; pre-money; no cap or discount; liquidity at 3 pays
+3M, at 0.5 pays 1M; dissolution; the company side; early and past
+triggers; invalid terms). Property
+`a_safe_converts_at_the_lower_of_cap_and_discounted_round_price`. Seeds:
+`crates/actus-testgen/seeds/safe.json`.
+
+## SI-060: ECN, a non-standard reading of the equity-convertible note
+
+**Status.** Non-standard, tier C (SI-058).
+
+**Missing spec.** ACTUS does not define the venture convertible note (a
+loan that converts into equity at a priced round). The dictionary's
+`convertibleNote` is BNDCP, read as a bond with call or put (SI-051), so
+this one is a separate, non-standard type.
+
+**Readings considered.**
+1. *Loan.* A PAM. Notes usually accrue simple interest paid with the
+   principal at maturity, so without an interest cycle the engine gives
+   the PAM one interest payment at `MD`.
+2. *Converting amount.* The notional plus the interest accrued to the
+   trigger (the state of the last PAM event, accrued forward), converted
+   with the SAFE machinery of SI-059: the post-money cap price deducts
+   this amount.
+3. *Trigger window.* After `IED` and strictly before `MD`; at maturity the
+   note is repaid (conversion at maturity is not modelled).
+
+**Chosen.** `crates/actus-engine/src/ecn.rs`: the PAM evaluated under `RPA`
+and signed by the parent role; at the first observed `CNV`, `LIQ` or `DIS`
+in the window its later events are dropped and one event settles the
+converting amount as in SI-059. A trigger at or before the status date
+drops the later events and reports nothing. A non-positive principal is
+rejected, as are the SAFE's invalid conversion terms.
+
+**Evidence.** Unit tests in `ecn.rs` (1M at 8% for two years: unconverted
+IED, IP 160,000, MD; converted after one year at a cap price of 1 into
+1,080,000 shares; liquidity at 2 pays 2,160,000; dissolution 1,080,000;
+the issuer side; late and past triggers). Property
+`a_convertible_note_is_its_loan_until_it_converts`. Seeds:
+`crates/actus-testgen/seeds/ecn.json`.

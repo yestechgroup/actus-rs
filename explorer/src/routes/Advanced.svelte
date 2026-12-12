@@ -23,9 +23,9 @@
   } from '../lib/advanced/view';
 
   const types = engine.contractTypes();
-  const CATS = ['Basic', 'Combined', 'Credit Enhancement'];
+  const CATS = ['Basic', 'Combined', 'Credit Enhancement', 'Non-standard'];
   const matrix = buildMatrix(engine.applicabilityMatrix(), engine.attributeMeta());
-  const OBSERVABLE = ['PP', 'PY', 'CE', 'IP', 'PR', 'FP', 'RR', 'XD', 'DV', 'MR', 'TD', 'STD'];
+  const OBSERVABLE = ['PP', 'PY', 'CE', 'IP', 'PR', 'FP', 'RR', 'XD', 'DV', 'MR', 'TD', 'STD', 'CNV', 'LIQ', 'DIS'];
 
   let search = $state('');
   let groups = $derived(
@@ -180,7 +180,7 @@
       <p style="font-size:17px;line-height:1.5;margin:0;max-width:820px;text-wrap:pretty">{desc?.description ?? TI[selected]?.desc}</p>
       {#if desc}
         <p style="font-size:14px;line-height:1.55;margin:10px 0 0;max-width:820px;text-wrap:pretty" class="muted">{desc.spec}</p>
-        <div style="display:flex;gap:6px;align-items:center;margin-top:12px;font-size:13px" class="muted">Key events{#each desc.keyEvents as k (k)}<span class="tag tag-outline mono">{k}</span>{/each}<a href={SPEC_URL} target="_blank" rel="noopener" style="margin-left:10px">ACTUS documentation ↗</a></div>
+        <div style="display:flex;gap:6px;align-items:center;margin-top:12px;font-size:13px" class="muted">Key events{#each desc.keyEvents as k (k)}<span class="tag tag-outline mono">{k}</span>{/each}{#if info.category === 'Non-standard'}<span style="margin-left:10px">Not an ACTUS contract type: a crate extension (SI-058)</span>{:else}<a href={SPEC_URL} target="_blank" rel="noopener" style="margin-left:10px">ACTUS documentation ↗</a>{/if}</div>
       {/if}
     </section>
 

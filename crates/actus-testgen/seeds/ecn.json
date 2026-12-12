@@ -1,0 +1,62 @@
+[
+ {
+  "name": "ecn-priced-round",
+  "terms": {
+   "contractType": "ECN",
+   "contractID": "ecn01",
+   "contractRole": "RPA",
+   "statusDate": "2025-12-31T00:00:00",
+   "contractDealDate": "2025-12-31T00:00:00",
+   "currency": "USD",
+   "notionalPrincipal": "1000000",
+   "nominalInterestRate": "0.08",
+   "dayCountConvention": "30E360",
+   "initialExchangeDate": "2026-01-01T00:00:00",
+   "maturityDate": "2028-01-01T00:00:00",
+   "valuationCap": "11080000",
+   "capitalization": "10000000",
+   "discountRate": "0.2",
+   "marketObjectCode": "ACME-PREF"
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {},
+   "observedEvents": [
+    {
+     "eventType": "CNV",
+     "time": "2027-01-01T00:00:00",
+     "payoff": "1.5"
+    }
+   ],
+   "creditEvents": []
+  }
+ },
+ {
+  "name": "ecn-repaid-at-maturity",
+  "terms": {
+   "contractType": "ECN",
+   "contractID": "ecn01",
+   "contractRole": "RPL",
+   "statusDate": "2025-12-31T00:00:00",
+   "contractDealDate": "2025-12-31T00:00:00",
+   "currency": "USD",
+   "notionalPrincipal": "1000000",
+   "nominalInterestRate": "0.08",
+   "dayCountConvention": "30E360",
+   "initialExchangeDate": "2026-01-01T00:00:00",
+   "maturityDate": "2028-01-01T00:00:00",
+   "valuationCap": "11080000",
+   "capitalization": "10000000",
+   "discountRate": "0.2",
+   "marketObjectCode": "ACME-PREF"
+  },
+  "scenario": {
+   "rates": {},
+   "fxRates": {},
+   "unitPrices": {},
+   "observedEvents": [],
+   "creditEvents": []
+  }
+ }
+]

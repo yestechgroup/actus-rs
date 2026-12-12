@@ -26,6 +26,24 @@ pub struct ContractEvent {
     pub currency: Option<String>,
     /// Post-event contract state.
     pub state: ContractState,
+    /// The non-cash leg of the event, if any: an asset quantity delivered
+    /// alongside (or instead of) the cash payoff, e.g. the shares a SAFE
+    /// converts into (SI-058). `None` for cash-only events, which is every
+    /// event of the ACTUS contract types.
+    pub delivery: Option<Delivery>,
+}
+
+/// The non-cash leg of a [`ContractEvent`]: a quantity of an asset changing
+/// hands at the event (techspec has no such notion; SI-058).
+///
+/// The quantity is role-signed like the payoff: positive when the contract
+/// creator receives the asset, negative when it delivers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Delivery {
+    /// The delivered asset, e.g. the market object code of a share class.
+    pub asset: String,
+    /// The delivered quantity in units of the asset, role-signed.
+    pub quantity: Decimal,
 }
 
 /// Orders contract events into their deterministic evaluation sequence.
@@ -51,12 +69,20 @@ pub fn sort_events_of(contract_type: ContractType, events: &mut [ContractEvent])
 /// dictionary rank of `XD` (20). Their testbeds order the maturity events
 /// `MD, XD, STD` (option02, future02), the dictionary order, while the
 /// CLM exercise notice runs before `IP`. BCS keeps it too, so an option
-/// leg's `MD, XD, STD` order survives the parent sort (SI-030).
+/// leg's `MD, XD, STD` order survives the parent sort (SI-030), and so does
+/// BNDCP, so a call on a coupon date pays the coupon first (SI-051), and
+/// BNDWR, for its warrants (SI-054).
 pub fn sequence_rank_for(contract_type: ContractType, event_type: EventType) -> u8 {
     match (contract_type, event_type) {
-        (ContractType::Optns | ContractType::Futur | ContractType::Bcs, EventType::Exercise) => {
-            event_type.priority()
-        }
+        (
+            ContractType::Optns
+            | ContractType::Futur
+            | ContractType::Bcs
+            | ContractType::Bndcp
+            | ContractType::Bndwr
+            | ContractType::Clnte,
+            EventType::Exercise,
+        ) => event_type.priority(),
         _ => sequence_rank(event_type),
     }
 }
@@ -104,6 +130,7 @@ mod tests {
 
     fn event(event_type: EventType, time: NaiveDateTime, payoff: Decimal) -> ContractEvent {
         ContractEvent {
+            delivery: None,
             event_type,
             time,
             payoff,

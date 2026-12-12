@@ -1,12 +1,13 @@
 //! Applicability tables the engines read, for every contract type.
 //!
 //! The dictionary v1.4 applicability matrix has no column for `CDSWP`
-//! (Credit Default Swap) and `MAR` (Margining): their generated tables
+//! (Credit Default Swap), `MAR` (Margining) and the unreleased taxonomy
+//! types `BNDCP`, `PBN`, `ANX`, `NAX` and `BNDWR`: their generated tables
 //! ([`crate::applicability::tables`]) are empty, so no attribute would be
-//! applicable. The engines implement a preview reading of both types
-//! (docs/spec-interpretations.md SI-031 and SI-032), and this module
-//! supplies the attributes those readings consume (SI-033). Every other
-//! type returns its generated dictionary table unchanged.
+//! applicable. The engines implement a preview reading of these types
+//! (docs/spec-interpretations.md SI-031, SI-032, SI-051 to SI-054), and
+//! this module supplies the attributes those readings consume (SI-033).
+//! Every other type returns its generated dictionary table unchanged.
 //!
 //! Use [`tables`] wherever terms are validated against what an engine
 //! evaluates (the WASM validator, the Explorer forms); use the generated
@@ -14,6 +15,555 @@
 
 use crate::generated::applicability::{self, Applicability};
 use crate::generated::contract_type::ContractType;
+
+/// `BNDCP` (preview reading, SI-051): the attributes the engine requires.
+pub const BNDCP_REQUIRED: &[&str] = &[
+    "contractID",
+    "contractRole",
+    "contractStructure",
+    "contractType",
+    "optionExerciseType",
+    "optionStrike1",
+    "optionType",
+    "statusDate",
+];
+
+/// `BNDCP` (preview reading, SI-051): the base-required attributes.
+pub const BNDCP_BASE_REQUIRED: &[&str] = &[
+    "contractRole",
+    "contractStructure",
+    "optionExerciseType",
+    "optionStrike1",
+    "optionType",
+    "statusDate",
+];
+
+/// `BNDCP` (preview reading, SI-051): the attributes the engine reads, plus
+/// the administrative identifiers.
+pub const BNDCP_APPLICABLE: &[&str] = &[
+    "businessDayConvention",
+    "calendar",
+    "contractDealDate",
+    "contractID",
+    "contractRole",
+    "contractStructure",
+    "contractType",
+    "counterpartyID",
+    "creatorID",
+    "currency",
+    "endOfMonthConvention",
+    "exerciseDate",
+    "optionExerciseEndDate",
+    "optionExerciseType",
+    "optionStrike1",
+    "optionType",
+    "priceAtPurchaseDate",
+    "priceAtTerminationDate",
+    "purchaseDate",
+    "settlementPeriod",
+    "statusDate",
+    "terminationDate",
+];
+
+/// `CLNTE` (preview reading, SI-055): the attributes the engine requires.
+pub const CLNTE_REQUIRED: &[&str] = &[
+    "contractID",
+    "contractRole",
+    "contractStructure",
+    "contractType",
+    "statusDate",
+];
+
+/// `CLNTE` (preview reading, SI-055): the base-required attributes.
+pub const CLNTE_BASE_REQUIRED: &[&str] = &["contractRole", "contractStructure", "statusDate"];
+
+/// `CLNTE` (preview reading, SI-055): the attributes the engine reads, plus
+/// the administrative identifiers.
+pub const CLNTE_APPLICABLE: &[&str] = &[
+    "businessDayConvention",
+    "calendar",
+    "contractDealDate",
+    "contractID",
+    "contractRole",
+    "contractStructure",
+    "contractType",
+    "counterpartyID",
+    "coverageOfCreditEnhancement",
+    "creatorID",
+    "creditEventTypeCovered",
+    "currency",
+    "endOfMonthConvention",
+    "priceAtPurchaseDate",
+    "priceAtTerminationDate",
+    "purchaseDate",
+    "settlementPeriod",
+    "statusDate",
+    "terminationDate",
+];
+
+/// `REP` (preview reading, SI-056): the attributes the engine requires.
+pub const REP_REQUIRED: &[&str] = &[
+    "contractID",
+    "contractRole",
+    "contractStructure",
+    "contractType",
+    "initialExchangeDate",
+    "maturityDate",
+    "nominalInterestRate",
+    "notionalPrincipal",
+    "statusDate",
+];
+
+/// `REP` (preview reading, SI-056): the base-required attributes.
+pub const REP_BASE_REQUIRED: &[&str] = &[
+    "contractRole",
+    "contractStructure",
+    "initialExchangeDate",
+    "maturityDate",
+    "nominalInterestRate",
+    "notionalPrincipal",
+    "statusDate",
+];
+
+/// `REP` (preview reading, SI-056): the attributes the engine reads, plus
+/// the administrative identifiers.
+pub const REP_APPLICABLE: &[&str] = &[
+    "boundaryMonitoringAnchorDate",
+    "boundaryMonitoringCycle",
+    "boundaryMonitoringEndDate",
+    "boundaryValue",
+    "businessDayConvention",
+    "calendar",
+    "contractDealDate",
+    "contractID",
+    "contractRole",
+    "contractStructure",
+    "contractType",
+    "counterpartyID",
+    "coverageOfCreditEnhancement",
+    "creatorID",
+    "currency",
+    "dayCountConvention",
+    "endOfMonthConvention",
+    "initialExchangeDate",
+    "maturityDate",
+    "nominalInterestRate",
+    "notionalPrincipal",
+    "statusDate",
+];
+
+/// `TRSWP` (preview reading, SI-057): the attributes the engine requires.
+pub const TRSWP_REQUIRED: &[&str] = &[
+    "contractID",
+    "contractRole",
+    "contractStructure",
+    "contractType",
+    "notionalPrincipal",
+    "statusDate",
+];
+
+/// `TRSWP` (preview reading, SI-057): the base-required attributes.
+pub const TRSWP_BASE_REQUIRED: &[&str] = &[
+    "contractRole",
+    "contractStructure",
+    "notionalPrincipal",
+    "statusDate",
+];
+
+/// `TRSWP` (preview reading, SI-057): the attributes the engine reads, plus
+/// the administrative identifiers.
+pub const TRSWP_APPLICABLE: &[&str] = &[
+    "contractDealDate",
+    "contractID",
+    "contractRole",
+    "contractStructure",
+    "contractType",
+    "counterpartyID",
+    "creatorID",
+    "currency",
+    "deliverySettlement",
+    "notionalPrincipal",
+    "statusDate",
+];
+
+/// `PBN` (preview reading, SI-052): the attributes the engine requires: PAM's, without `maturityDate`.
+pub const PBN_REQUIRED: &[&str] = &[
+    "contractDealDate",
+    "contractID",
+    "contractRole",
+    "contractType",
+    "counterpartyID",
+    "creatorID",
+    "currency",
+    "dayCountConvention",
+    "feeBasis",
+    "initialExchangeDate",
+    "interestScalingMultiplier",
+    "marketObjectCodeOfRateReset",
+    "marketObjectCodeOfScalingIndex",
+    "nominalInterestRate",
+    "notionalPrincipal",
+    "notionalScalingMultiplier",
+    "priceAtPurchaseDate",
+    "priceAtTerminationDate",
+    "rateSpread",
+    "scalingIndexAtContractDealDate",
+    "statusDate",
+];
+
+/// `PBN` (preview reading, SI-052): the base-required attributes: PAM's, without `maturityDate`.
+pub const PBN_BASE_REQUIRED: &[&str] = &[
+    "contractDealDate",
+    "contractRole",
+    "currency",
+    "initialExchangeDate",
+    "nominalInterestRate",
+    "notionalPrincipal",
+    "statusDate",
+];
+
+/// `PBN` (preview reading, SI-052): the attributes the engine reads, plus the administrative identifiers: PAM's, without `maturityDate`.
+pub const PBN_APPLICABLE: &[&str] = &[
+    "accruedInterest",
+    "businessDayConvention",
+    "calendar",
+    "capitalizationEndDate",
+    "contractDealDate",
+    "contractID",
+    "contractPerformance",
+    "contractRole",
+    "contractType",
+    "counterpartyID",
+    "creatorID",
+    "creditLineAmount",
+    "currency",
+    "cycleAnchorDateOfFee",
+    "cycleAnchorDateOfInterestPayment",
+    "cycleAnchorDateOfOptionality",
+    "cycleAnchorDateOfRateReset",
+    "cycleAnchorDateOfScalingIndex",
+    "cycleOfFee",
+    "cycleOfInterestPayment",
+    "cycleOfOptionality",
+    "cycleOfRateReset",
+    "cycleOfScalingIndex",
+    "cyclePointOfInterestPayment",
+    "cyclePointOfRateReset",
+    "dayCountConvention",
+    "delinquencyPeriod",
+    "delinquencyRate",
+    "endOfMonthConvention",
+    "feeAccrued",
+    "feeBasis",
+    "feeRate",
+    "fixingPeriod",
+    "gracePeriod",
+    "initialExchangeDate",
+    "interestScalingMultiplier",
+    "lifeCap",
+    "lifeFloor",
+    "marketObjectCode",
+    "marketObjectCodeOfRateReset",
+    "marketObjectCodeOfScalingIndex",
+    "marketValueObserved",
+    "nextResetRate",
+    "nominalInterestRate",
+    "nonPerformingDate",
+    "notionalPrincipal",
+    "notionalScalingMultiplier",
+    "optionExerciseEndDate",
+    "penaltyRate",
+    "penaltyType",
+    "periodCap",
+    "periodFloor",
+    "premiumDiscountAtIED",
+    "prepaymentEffect",
+    "prepaymentPeriod",
+    "priceAtPurchaseDate",
+    "priceAtTerminationDate",
+    "purchaseDate",
+    "rateMultiplier",
+    "rateSpread",
+    "scalingEffect",
+    "scalingIndexAtContractDealDate",
+    "seniority",
+    "settlementCurrency",
+    "statusDate",
+    "terminationDate",
+];
+
+/// `ANX` (preview reading, SI-053): the attributes the engine requires: LAX's, with `maturityDate` required.
+pub const ANX_REQUIRED: &[&str] = &[
+    "arrayCycleAnchorDateOfPrincipalRedemption",
+    "arrayFixedVariable",
+    "arrayRate",
+    "contractDealDate",
+    "contractID",
+    "contractRole",
+    "contractType",
+    "counterpartyID",
+    "creatorID",
+    "currency",
+    "dayCountConvention",
+    "feeBasis",
+    "initialExchangeDate",
+    "interestCalculationBaseAmount",
+    "interestScalingMultiplier",
+    "marketObjectCodeOfRateReset",
+    "marketObjectCodeOfScalingIndex",
+    "maturityDate",
+    "nominalInterestRate",
+    "notionalPrincipal",
+    "notionalScalingMultiplier",
+    "priceAtPurchaseDate",
+    "priceAtTerminationDate",
+    "scalingIndexAtContractDealDate",
+    "statusDate",
+];
+
+/// `ANX` (preview reading, SI-053): the base-required attributes: LAX's, with `maturityDate` required.
+pub const ANX_BASE_REQUIRED: &[&str] = &[
+    "contractDealDate",
+    "contractRole",
+    "currency",
+    "initialExchangeDate",
+    "maturityDate",
+    "nominalInterestRate",
+    "notionalPrincipal",
+    "statusDate",
+];
+
+/// `ANX` (preview reading, SI-053): the attributes the engine reads, plus the administrative identifiers: LAX's, with `maturityDate` required.
+pub const ANX_APPLICABLE: &[&str] = &[
+    "accruedInterest",
+    "arrayCycleAnchorDateOfInterestPayment",
+    "arrayCycleAnchorDateOfPrincipalRedemption",
+    "arrayCycleAnchorDateOfRateReset",
+    "arrayCycleOfInterestPayment",
+    "arrayCycleOfPrincipalRedemption",
+    "arrayCycleOfRateReset",
+    "arrayFixedVariable",
+    "arrayIncreaseDecrease",
+    "arrayNextPrincipalRedemptionPayment",
+    "arrayRate",
+    "businessDayConvention",
+    "calendar",
+    "capitalizationEndDate",
+    "contractDealDate",
+    "contractID",
+    "contractPerformance",
+    "contractRole",
+    "contractType",
+    "counterpartyID",
+    "creatorID",
+    "currency",
+    "cycleAnchorDateOfFee",
+    "cycleAnchorDateOfInterestCalculationBase",
+    "cycleAnchorDateOfOptionality",
+    "cycleAnchorDateOfScalingIndex",
+    "cycleOfFee",
+    "cycleOfInterestCalculationBase",
+    "cycleOfOptionality",
+    "cycleOfScalingIndex",
+    "cyclePointOfInterestPayment",
+    "cyclePointOfRateReset",
+    "dayCountConvention",
+    "delinquencyPeriod",
+    "delinquencyRate",
+    "endOfMonthConvention",
+    "feeAccrued",
+    "feeBasis",
+    "feeRate",
+    "fixingPeriod",
+    "gracePeriod",
+    "initialExchangeDate",
+    "interestCalculationBase",
+    "interestCalculationBaseAmount",
+    "interestScalingMultiplier",
+    "lifeCap",
+    "lifeFloor",
+    "marketObjectCode",
+    "marketObjectCodeOfRateReset",
+    "marketObjectCodeOfScalingIndex",
+    "marketValueObserved",
+    "maturityDate",
+    "nextResetRate",
+    "nominalInterestRate",
+    "nonPerformingDate",
+    "notionalPrincipal",
+    "notionalScalingMultiplier",
+    "optionExerciseEndDate",
+    "penaltyRate",
+    "penaltyType",
+    "periodCap",
+    "periodFloor",
+    "premiumDiscountAtIED",
+    "prepaymentEffect",
+    "prepaymentPeriod",
+    "priceAtPurchaseDate",
+    "priceAtTerminationDate",
+    "purchaseDate",
+    "rateMultiplier",
+    "scalingEffect",
+    "scalingIndexAtContractDealDate",
+    "seniority",
+    "settlementCurrency",
+    "statusDate",
+    "terminationDate",
+];
+
+/// `NAX` (preview reading, SI-053): the attributes the engine requires: LAX's, with `maturityDate` required.
+pub const NAX_REQUIRED: &[&str] = &[
+    "arrayCycleAnchorDateOfPrincipalRedemption",
+    "arrayFixedVariable",
+    "arrayRate",
+    "contractDealDate",
+    "contractID",
+    "contractRole",
+    "contractType",
+    "counterpartyID",
+    "creatorID",
+    "currency",
+    "dayCountConvention",
+    "feeBasis",
+    "initialExchangeDate",
+    "interestCalculationBaseAmount",
+    "interestScalingMultiplier",
+    "marketObjectCodeOfRateReset",
+    "marketObjectCodeOfScalingIndex",
+    "maturityDate",
+    "nominalInterestRate",
+    "notionalPrincipal",
+    "notionalScalingMultiplier",
+    "priceAtPurchaseDate",
+    "priceAtTerminationDate",
+    "scalingIndexAtContractDealDate",
+    "statusDate",
+];
+
+/// `NAX` (preview reading, SI-053): the base-required attributes: LAX's, with `maturityDate` required.
+pub const NAX_BASE_REQUIRED: &[&str] = &[
+    "contractDealDate",
+    "contractRole",
+    "currency",
+    "initialExchangeDate",
+    "maturityDate",
+    "nominalInterestRate",
+    "notionalPrincipal",
+    "statusDate",
+];
+
+/// `NAX` (preview reading, SI-053): the attributes the engine reads, plus the administrative identifiers: LAX's, with `maturityDate` required.
+pub const NAX_APPLICABLE: &[&str] = &[
+    "accruedInterest",
+    "arrayCycleAnchorDateOfInterestPayment",
+    "arrayCycleAnchorDateOfPrincipalRedemption",
+    "arrayCycleAnchorDateOfRateReset",
+    "arrayCycleOfInterestPayment",
+    "arrayCycleOfPrincipalRedemption",
+    "arrayCycleOfRateReset",
+    "arrayFixedVariable",
+    "arrayIncreaseDecrease",
+    "arrayNextPrincipalRedemptionPayment",
+    "arrayRate",
+    "businessDayConvention",
+    "calendar",
+    "capitalizationEndDate",
+    "contractDealDate",
+    "contractID",
+    "contractPerformance",
+    "contractRole",
+    "contractType",
+    "counterpartyID",
+    "creatorID",
+    "currency",
+    "cycleAnchorDateOfFee",
+    "cycleAnchorDateOfInterestCalculationBase",
+    "cycleAnchorDateOfOptionality",
+    "cycleAnchorDateOfScalingIndex",
+    "cycleOfFee",
+    "cycleOfInterestCalculationBase",
+    "cycleOfOptionality",
+    "cycleOfScalingIndex",
+    "cyclePointOfInterestPayment",
+    "cyclePointOfRateReset",
+    "dayCountConvention",
+    "delinquencyPeriod",
+    "delinquencyRate",
+    "endOfMonthConvention",
+    "feeAccrued",
+    "feeBasis",
+    "feeRate",
+    "fixingPeriod",
+    "gracePeriod",
+    "initialExchangeDate",
+    "interestCalculationBase",
+    "interestCalculationBaseAmount",
+    "interestScalingMultiplier",
+    "lifeCap",
+    "lifeFloor",
+    "marketObjectCode",
+    "marketObjectCodeOfRateReset",
+    "marketObjectCodeOfScalingIndex",
+    "marketValueObserved",
+    "maturityDate",
+    "nextResetRate",
+    "nominalInterestRate",
+    "nonPerformingDate",
+    "notionalPrincipal",
+    "notionalScalingMultiplier",
+    "optionExerciseEndDate",
+    "penaltyRate",
+    "penaltyType",
+    "periodCap",
+    "periodFloor",
+    "premiumDiscountAtIED",
+    "prepaymentEffect",
+    "prepaymentPeriod",
+    "priceAtPurchaseDate",
+    "priceAtTerminationDate",
+    "purchaseDate",
+    "rateMultiplier",
+    "scalingEffect",
+    "scalingIndexAtContractDealDate",
+    "seniority",
+    "settlementCurrency",
+    "statusDate",
+    "terminationDate",
+];
+
+/// `BNDWR` (preview reading, SI-054): the attributes the engine requires.
+pub const BNDWR_REQUIRED: &[&str] = &[
+    "contractID",
+    "contractRole",
+    "contractStructure",
+    "contractType",
+    "statusDate",
+];
+
+/// `BNDWR` (preview reading, SI-054): the base-required attributes.
+pub const BNDWR_BASE_REQUIRED: &[&str] = &["contractRole", "contractStructure", "statusDate"];
+
+/// `BNDWR` (preview reading, SI-054): the attributes the engine reads, plus
+/// the administrative identifiers.
+pub const BNDWR_APPLICABLE: &[&str] = &[
+    "businessDayConvention",
+    "calendar",
+    "contractDealDate",
+    "contractID",
+    "contractRole",
+    "contractStructure",
+    "contractType",
+    "counterpartyID",
+    "creatorID",
+    "currency",
+    "endOfMonthConvention",
+    "priceAtPurchaseDate",
+    "priceAtTerminationDate",
+    "purchaseDate",
+    "statusDate",
+    "terminationDate",
+];
 
 /// `CDSWP` (preview reading, SI-031): the attributes the engine requires.
 pub const CDSWP_REQUIRED: &[&str] = &[
@@ -104,17 +654,72 @@ pub const MAR_APPLICABLE: &[&str] = &[
 ];
 
 /// Whether the type's tables come from a preview reading rather than the
-/// dictionary matrix (`CDSWP`, `MAR`).
+/// dictionary matrix.
 #[must_use]
 pub fn is_interpreted(t: ContractType) -> bool {
-    matches!(t, ContractType::Cdswp | ContractType::Mar)
+    PREVIEW_TYPES.contains(&t)
 }
 
+/// The types whose tables are preview readings rather than dictionary
+/// matrices.
+pub const PREVIEW_TYPES: [ContractType; 10] = [
+    ContractType::Bndcp,
+    ContractType::Clnte,
+    ContractType::Rep,
+    ContractType::Trswp,
+    ContractType::Pbn,
+    ContractType::Anx,
+    ContractType::Nax,
+    ContractType::Bndwr,
+    ContractType::Cdswp,
+    ContractType::Mar,
+];
+
 /// The applicability tables of a contract type as the engines read them:
-/// the preview readings for `CDSWP` and `MAR`, the dictionary otherwise.
+/// the preview readings of [`PREVIEW_TYPES`], the dictionary otherwise.
 #[must_use]
 pub fn tables(t: ContractType) -> Applicability {
     match t {
+        ContractType::Bndcp => Applicability {
+            required: BNDCP_REQUIRED,
+            base_required: BNDCP_BASE_REQUIRED,
+            applicable: BNDCP_APPLICABLE,
+        },
+        ContractType::Clnte => Applicability {
+            required: CLNTE_REQUIRED,
+            base_required: CLNTE_BASE_REQUIRED,
+            applicable: CLNTE_APPLICABLE,
+        },
+        ContractType::Rep => Applicability {
+            required: REP_REQUIRED,
+            base_required: REP_BASE_REQUIRED,
+            applicable: REP_APPLICABLE,
+        },
+        ContractType::Trswp => Applicability {
+            required: TRSWP_REQUIRED,
+            base_required: TRSWP_BASE_REQUIRED,
+            applicable: TRSWP_APPLICABLE,
+        },
+        ContractType::Pbn => Applicability {
+            required: PBN_REQUIRED,
+            base_required: PBN_BASE_REQUIRED,
+            applicable: PBN_APPLICABLE,
+        },
+        ContractType::Anx => Applicability {
+            required: ANX_REQUIRED,
+            base_required: ANX_BASE_REQUIRED,
+            applicable: ANX_APPLICABLE,
+        },
+        ContractType::Nax => Applicability {
+            required: NAX_REQUIRED,
+            base_required: NAX_BASE_REQUIRED,
+            applicable: NAX_APPLICABLE,
+        },
+        ContractType::Bndwr => Applicability {
+            required: BNDWR_REQUIRED,
+            base_required: BNDWR_BASE_REQUIRED,
+            applicable: BNDWR_APPLICABLE,
+        },
         ContractType::Cdswp => Applicability {
             required: CDSWP_REQUIRED,
             base_required: CDSWP_BASE_REQUIRED,
@@ -149,7 +754,7 @@ mod tests {
     /// lists are sorted, and every required attribute is applicable.
     #[test]
     fn preview_tables_are_consistent_dictionary_terms() {
-        for t in [ContractType::Cdswp, ContractType::Mar] {
+        for t in PREVIEW_TYPES {
             assert!(is_interpreted(t));
             assert!(applicability::tables(t).applicable.is_empty(), "{t}");
             let table = tables(t);

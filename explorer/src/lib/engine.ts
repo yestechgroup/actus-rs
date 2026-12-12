@@ -20,6 +20,10 @@ export interface EventDto {
   interestCalculationBaseAmount?: string;
   notionalScalingMultiplier?: string;
   interestScalingMultiplier?: string;
+  /** The asset a non-cash leg delivers (SI-058), e.g. a SAFE's shares; absent for cash-only events. */
+  deliveredAsset?: string;
+  /** The role-signed delivered quantity (positive: received); absent for cash-only events. */
+  deliveredQuantity?: string;
 }
 
 export interface EvaluationResult {

@@ -11,6 +11,8 @@ export const TI: Record<string, TypeInfo> = {
   ANN: { name: 'Annuity', desc: 'A fixed repayment that covers the interest due first and reduces the principal with the rest.', ex: 'Mortgages, car loans, personal loans' },
   NAM: { name: 'Negative amortizer', desc: 'Repayments can fall short of the interest due, so the unpaid interest is added to the debt.', ex: 'Negative amortisation mortgages, some student loans' },
   LAM: { name: 'Linear amortizer', desc: 'The same amount of principal is repaid every period, so interest falls with the balance.', ex: 'Equipment loans, commercial loans' },
+  ANX: { name: 'Exotic annuity', desc: 'An annuity whose instalment is recalculated whenever its schedule or interest rate changes step.', ex: 'Step-rate mortgages, structured annuities' },
+  NAX: { name: 'Exotic negative amortizer', desc: 'Fixed repayments that can fall short of the interest due, on a schedule that changes in steps.', ex: 'Graduated-payment loans' },
   LAX: { name: 'Exotic linear amortizer', desc: 'Principal is repaid in steps whose size can change over the life of the loan.', ex: 'Step-up and step-down loans, structured loans' },
   CLM: { name: 'Call money', desc: 'A loan with no fixed end date that either side can call back at short notice.', ex: 'Call and overnight loans between banks' },
   CSH: { name: 'Cash', desc: 'A cash position in a single currency, with no schedule of events.', ex: 'Cash balances, currency holdings' },
@@ -36,7 +38,9 @@ export const TI: Record<string, TypeInfo> = {
   CEC: { name: 'Collateral', desc: 'Assets pledged against other contracts, which can be claimed if those contracts fail.', ex: 'Secured loans, pledged securities' },
   CEG: { name: 'Guarantee', desc: 'A third party covers losses on another contract in exchange for a fee.', ex: 'Loan guarantees, credit insurance' },
   MAR: { name: 'Margining', desc: 'Collateral exchanged regularly to cover changes in the value of a position.', ex: 'Variation margin on derivatives' },
-  REPO: { name: 'Repurchase agreement', desc: 'Sell a security now and agree to buy it back later at a set price.', ex: 'Repos and reverse repos' },
+  REP: { name: 'Repurchase agreement', desc: 'Sell a security now and agree to buy it back later at a set price.', ex: 'Repos and reverse repos' },
+  SAFE: { name: 'Simple agreement for future equity', desc: 'Not an ACTUS type. An investment now that turns into shares at the next priced funding round.', ex: 'Start-up SAFEs (non-standard)' },
+  ECN: { name: 'Equity convertible note', desc: 'Not an ACTUS type. A loan that turns into shares at a funding round, or is repaid with interest.', ex: 'Start-up convertible notes (non-standard)' },
 };
 
 export interface TaxGroup {
@@ -49,7 +53,7 @@ export const TAX: { name: string; groups: TaxGroup[] }[] = [
   {
     name: 'Basic',
     groups: [
-      { a: 'Fixed income', b: 'Maturity', types: ['PAM', 'ANN', 'NAM', 'LAM', 'LAX', 'CLM'] },
+      { a: 'Fixed income', b: 'Maturity', types: ['PAM', 'ANN', 'NAM', 'LAM', 'LAX', 'ANX', 'NAX', 'CLM'] },
       { a: 'Fixed income', b: 'Non-maturity', types: ['CSH', 'UMP', 'PBN'] },
       { a: 'Exchange traded', b: '', types: ['STK', 'COM'] },
     ],
@@ -64,7 +68,9 @@ export const TAX: { name: string; groups: TaxGroup[] }[] = [
       { a: 'Securitisation', b: 'Market', types: ['SCRMR', 'SCRCR'] },
     ],
   },
-  { name: 'Credit enhancement', groups: [{ a: '', b: '', types: ['CEC', 'CEG', 'MAR', 'REPO'] }] },
+  { name: 'Credit enhancement', groups: [{ a: '', b: '', types: ['CEC', 'CEG', 'MAR', 'REP'] }] },
+  // Not part of ACTUS: instruments the engine adds as extensions (SI-058).
+  { name: 'Non-standard', groups: [{ a: 'Equity conversion', b: '', types: ['SAFE', 'ECN'] }] },
 ];
 
 export const taxPath = (code: string): string[] => {

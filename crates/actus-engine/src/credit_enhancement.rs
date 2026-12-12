@@ -11,33 +11,13 @@ use actus_model::{
     CyclePeriod, CycleStub, DayCountConvention, EndOfMonthConvention, GuaranteedExposure,
 };
 
-use crate::ann::AnnEngine;
-use crate::clm::ClmEngine;
+use crate::composition::{embedded, evaluate_child, FIXED_INCOME_CHILDREN};
 use crate::daycount::{day_count_fraction, normalize_timestamp};
-use crate::engine::EngineRegistry;
-use crate::lam::LamEngine;
-use crate::nam::NamEngine;
 use crate::num::{self, ck};
-use crate::pam::PamEngine;
 use crate::risk::{ObservedCreditEvent, RiskFactorProvider};
 use crate::schedule::{cycle_step, shift_business_day};
 use crate::state::{ContractState, ContractStatus};
 use crate::EngineError;
-
-/// The engines a covered child may route through.
-///
-/// The CEC testbed covers PAM and LAM contracts; the remaining
-/// schedule-driven engines are registered so any fixed-income child
-/// evaluates through its own implementation.
-pub(crate) fn child_registry() -> EngineRegistry {
-    let mut registry = EngineRegistry::new();
-    registry.register(Box::new(PamEngine));
-    registry.register(Box::new(LamEngine));
-    registry.register(Box::new(NamEngine));
-    registry.register(Box::new(AnnEngine));
-    registry.register(Box::new(ClmEngine));
-    registry
-}
 
 /// The CEC maturity: the parent `MD` term when set, else the latest covered
 /// contract maturity (techspec "CEC" states table, `Md` initialisation).
@@ -63,12 +43,14 @@ pub(crate) fn maturity_date(
 /// The first observed credit event that qualifies as the trigger.
 ///
 /// A credit event qualifies when it names a covered contract, carries the
-/// covered contract performance state (`CETC`) and occurs at or before the
-/// CEC maturity. The earliest qualifying observation triggers.
+/// covered contract performance state (`CETC`) and occurs after `after`
+/// (when given) and at or before the maturity. The earliest qualifying
+/// observation triggers.
 pub(crate) fn credit_event_trigger(
     risk: &dyn RiskFactorProvider,
     covered: &[&ContractReference],
     covered_type: CreditEventType,
+    after: Option<NaiveDateTime>,
     maturity: NaiveDateTime,
 ) -> Option<ObservedCreditEvent> {
     // The identifier of an embedded contract (`CNT`) or of a contract
@@ -79,7 +61,7 @@ pub(crate) fn credit_event_trigger(
         .collect();
     risk.observed_credit_events()
         .into_iter()
-        .filter(|event| event.time <= maturity)
+        .filter(|event| event.time <= maturity && after.is_none_or(|after| event.time > after))
         .filter(|event| {
             event
                 .contract_id
@@ -120,13 +102,7 @@ fn covered_contract_value(
     basis: Option<GuaranteedExposure>,
     risk: &dyn RiskFactorProvider,
 ) -> Result<Decimal, EngineError> {
-    let child_terms =
-        reference
-            .embedded_contract()
-            .cloned()
-            .ok_or(EngineError::InvalidTransition(
-                "covered contract reference without an embedded contract object".to_string(),
-            ))?;
+    let child_terms = embedded(reference, "covered contract")?;
     if basis == Some(GuaranteedExposure::MarketValue) {
         let code = child_terms
             .market_object_code
@@ -137,16 +113,16 @@ fn covered_contract_value(
             at: at.to_string(),
         });
     }
-    let events = child_registry().evaluate(&child_terms, risk)?;
+    let events = evaluate_child(child_terms, None, &FIXED_INCOME_CHILDREN, risk)?;
     let state = events
         .iter()
         .rev()
         .find(|event| event.time <= at)
         .map(|event| event.state.clone())
-        .unwrap_or_else(|| ContractState::initial(&child_terms));
+        .unwrap_or_else(|| ContractState::initial(child_terms));
     match basis {
         Some(GuaranteedExposure::NominalValuePlusInterest) => {
-            (ck(state.notional_principal) + projected_accrued(&state, at, &child_terms)?).get()
+            (ck(state.notional_principal) + projected_accrued(&state, at, child_terms)?).get()
         }
         _ => Ok(state.notional_principal),
     }

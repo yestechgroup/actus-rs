@@ -21,11 +21,16 @@
 //! underlying observed at `XD`, else the `exerciseAmount` attribute.
 //! Same-timestamp events run in the dictionary order `MD, XD, STD`
 //! ([`crate::event::sequence_rank_for`]); events at or before the status date
-//! are not observed. Other exercise types and physical delivery
-//! (`deliverySettlement = D`) report an invalid transition.
+//! are not observed. Other exercise types report an invalid transition.
 //!
-//! Spec readings (docs/spec-interpretations.md): SI-008, SI-044; role sign
-//! SI-003.
+//! Physical delivery (`deliverySettlement = D`, SI-058): `STD` exchanges the
+//! underlying instead of its value. Each exercised leg delivers one unit
+//! ([`ContractEvent::delivery`], `+sgn` for a call, `-sgn` for a put) and
+//! the cash leg is `sgn x (Xa - units x S)`, the strike; an unexercised
+//! option delivers nothing. It needs the observed underlying `S`.
+//!
+//! Spec readings (docs/spec-interpretations.md): SI-008, SI-044, SI-058;
+//! role sign SI-003.
 
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
@@ -39,7 +44,7 @@ use crate::common::contract_role_sign;
 use crate::credit_enhancement::settlement_date;
 use crate::daycount::normalize_timestamp;
 use crate::engine::ContractEngine;
-use crate::event::ContractEvent;
+use crate::event::{ContractEvent, Delivery};
 use crate::num::ck;
 use crate::risk::RiskFactorProvider;
 use crate::state::{ContractState, ContractStatus};
@@ -86,7 +91,13 @@ impl ContractEngine for OptnsEngine {
             _ => strike,
         };
         evaluate_exercised(terms, risk, maturity, |underlying| {
-            option_exercise_amount(option_type, underlying, strike, put_strike)
+            let amount = option_exercise_amount(option_type, underlying, strike, put_strike)?;
+            let call = i64::from(option_type != OptionType::Put && underlying > strike);
+            let put = i64::from(option_type != OptionType::Call && underlying < put_strike);
+            Ok((
+                amount,
+                (ck(Decimal::from(call)) - Decimal::from(put)).get()?,
+            ))
         })
     }
 }
@@ -135,20 +146,14 @@ pub(crate) fn underlying_code(terms: &ContractTerms) -> Option<&str> {
 
 /// The shared OPTNS/FUTUR evaluation (module docs): `PRD`, `MD`, `XD` and
 /// the settlement `STD` paying `sgn x Xa`, where `exercise_amount` maps the
-/// underlying observed at the exercise date to `Xa`.
+/// underlying observed at the exercise date to `Xa` and the units of the
+/// underlying a physical settlement delivers.
 pub(crate) fn evaluate_exercised(
     terms: &ContractTerms,
     risk: &dyn RiskFactorProvider,
     maturity: NaiveDateTime,
-    exercise_amount: impl Fn(Decimal) -> Result<Decimal, EngineError>,
+    exercise_amount: impl Fn(Decimal) -> Result<(Decimal, Decimal), EngineError>,
 ) -> Result<Vec<ContractEvent>, EngineError> {
-    if terms.delivery_settlement == Some(DeliverySettlement::D) {
-        return Err(EngineError::InvalidTransition(
-            "physical delivery (deliverySettlement D) is not implemented: only cash settlement \
-             (S) is"
-                .to_string(),
-        ));
-    }
     let sign = contract_role_sign(terms.contract_role);
     let t0 = ContractState::initial(terms).status_date;
     let exercise = terms
@@ -173,6 +178,7 @@ pub(crate) fn evaluate_exercised(
                 _ => ContractStatus::Active,
             };
             events.push(ContractEvent {
+                delivery: None,
                 event_type,
                 time,
                 payoff,
@@ -213,29 +219,65 @@ pub(crate) fn evaluate_exercised(
     push(EventType::Maturity, maturity, Decimal::ZERO);
     push(EventType::Exercise, exercise, Decimal::ZERO);
     if settlement > t0 && !after_termination(EventType::Settlement, settlement) {
-        let amount = settled_amount(terms, risk, exercise, &exercise_amount)?;
-        push(
-            EventType::Settlement,
-            settlement,
-            (ck(sign) * amount).get()?,
-        );
+        let (amount, observed) = settled_amount(terms, risk, exercise, &exercise_amount)?;
+        let (cash, delivery) = if terms.delivery_settlement == Some(DeliverySettlement::D) {
+            physical_settlement(terms, sign, amount, observed)?
+        } else {
+            (amount, None)
+        };
+        push(EventType::Settlement, settlement, (ck(sign) * cash).get()?);
+        if let Some(event) = events
+            .last_mut()
+            .filter(|event| event.event_type == EventType::Settlement)
+        {
+            event.delivery = delivery;
+        }
     }
     Ok(events)
+}
+
+/// The cash leg and the delivery of a physical settlement: `units` of the
+/// underlying change hands against `Xa - units x S`. Needs the underlying
+/// observed at the exercise date.
+fn physical_settlement(
+    terms: &ContractTerms,
+    sign: Decimal,
+    amount: Decimal,
+    observed: Option<(Decimal, Decimal)>,
+) -> Result<(Decimal, Option<Delivery>), EngineError> {
+    let (underlying, units) = observed.ok_or_else(|| {
+        EngineError::InvalidTransition(
+            "physical delivery (deliverySettlement D) needs the underlying observed at the \
+             exercise date"
+                .to_string(),
+        )
+    })?;
+    let cash = (ck(amount) - ck(units) * underlying).get()?;
+    let delivery = if units.is_zero() {
+        None
+    } else {
+        Some(Delivery {
+            asset: underlying_code(terms).unwrap_or_default().to_string(),
+            quantity: (ck(sign) * units).get()?,
+        })
+    };
+    Ok((cash, delivery))
 }
 
 /// The exercise amount `Xa` the settlement pays: the `exerciseAmount`
 /// attribute for an exercise that already happened (`exerciseDate` set),
 /// else the amount of the underlying observed at the exercise date, else
-/// the `exerciseAmount` attribute; without any `RiskFactorMissing`.
+/// the `exerciseAmount` attribute; without any `RiskFactorMissing`. With
+/// an observation, also the underlying and the units delivered.
 fn settled_amount(
     terms: &ContractTerms,
     risk: &dyn RiskFactorProvider,
     exercise: NaiveDateTime,
-    exercise_amount: &impl Fn(Decimal) -> Result<Decimal, EngineError>,
-) -> Result<Decimal, EngineError> {
+    exercise_amount: &impl Fn(Decimal) -> Result<(Decimal, Decimal), EngineError>,
+) -> Result<(Decimal, Option<(Decimal, Decimal)>), EngineError> {
     if terms.exercise_date.is_some() {
         if let Some(amount) = terms.exercise_amount {
-            return Ok(amount);
+            return Ok((amount, None));
         }
     }
     let code = underlying_code(terms);
@@ -244,8 +286,11 @@ fn settled_amount(
             .or_else(|| risk.rate(code, exercise))
     });
     match (observed, terms.exercise_amount) {
-        (Some(underlying), _) => exercise_amount(underlying),
-        (None, Some(amount)) => Ok(amount),
+        (Some(underlying), _) => {
+            let (amount, units) = exercise_amount(underlying)?;
+            Ok((amount, Some((underlying, units))))
+        }
+        (None, Some(amount)) => Ok((amount, None)),
         (None, None) => Err(EngineError::RiskFactorMissing {
             code: code.unwrap_or_default().to_string(),
             at: exercise.to_string(),
@@ -486,15 +531,61 @@ mod tests {
     }
 
     #[test]
-    fn non_european_exercise_and_physical_delivery_are_out_of_scope() {
+    fn non_european_exercise_is_out_of_scope() {
         let mut option = call();
         option.option_exercise_type = Some(OptionExerciseType::American);
         let error = OptnsEngine.evaluate(&option, &risk(dec!(110))).unwrap_err();
         assert!(matches!(error, EngineError::InvalidTransition(_)));
+    }
+
+    fn settlement(events: &[ContractEvent]) -> &ContractEvent {
+        events
+            .iter()
+            .find(|event| event.event_type == EventType::Settlement)
+            .expect("STD")
+    }
+
+    /// SI-058: a physically settled call pays the strike for one unit of
+    /// the underlying; a put delivers it for the strike; an unexercised
+    /// option settles nothing. The writer's legs are mirrored.
+    #[test]
+    fn physical_delivery_exchanges_the_underlying_for_the_strike() {
         let mut physical = call();
         physical.delivery_settlement = Some(DeliverySettlement::D);
-        let error = OptnsEngine
+        let events = OptnsEngine
             .evaluate(&physical, &risk(dec!(110)))
+            .expect("call");
+        let std = settlement(&events);
+        assert_eq!(std.payoff, dec!(-100));
+        let delivery = std.delivery.as_ref().expect("delivery");
+        assert_eq!(
+            (delivery.asset.as_str(), delivery.quantity),
+            ("EQ-ABC", dec!(1))
+        );
+
+        let events = OptnsEngine
+            .evaluate(&physical, &risk(dec!(90)))
+            .expect("otm");
+        assert_eq!(settlement(&events).payoff, Decimal::ZERO);
+        assert_eq!(settlement(&events).delivery, None);
+
+        physical.option_type = Some(OptionType::Put);
+        physical.contract_role = Some(ContractRole::Sel);
+        let events = OptnsEngine
+            .evaluate(&physical, &risk(dec!(90)))
+            .expect("put");
+        let std = settlement(&events);
+        assert_eq!(std.payoff, dec!(-100));
+        assert_eq!(std.delivery.as_ref().map(|d| d.quantity), Some(dec!(1)));
+    }
+
+    #[test]
+    fn physical_delivery_needs_the_observed_underlying() {
+        let mut physical = call();
+        physical.delivery_settlement = Some(DeliverySettlement::D);
+        physical.exercise_amount = Some(dec!(10));
+        let error = OptnsEngine
+            .evaluate(&physical, &StateProvider::new())
             .unwrap_err();
         assert!(matches!(error, EngineError::InvalidTransition(_)));
     }

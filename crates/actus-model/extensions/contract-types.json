@@ -1,0 +1,33 @@
+{
+    "description": "Non-standard contract types: instruments ACTUS does not define (not in the v1.4 taxonomy, no terms, matrix, techspec section or testbed). The generator appends them to ContractType after the dictionary types, names them `<name> (Non-standard)`, puts them in the `Non-standard` family and lists them in ContractType::NON_STANDARD; their applicability tables come from this file, not the dictionary matrix. Their terms may include the non-standard attributes of extensions/terms.json. See docs/spec-interpretations.md SI-058 to SI-060.",
+    "contractTypes": [
+        {
+            "acronym": "SAFE",
+            "identifier": "simpleAgreementForFutureEquity",
+            "name": "Simple Agreement for Future Equity",
+            "reading": "SI-059",
+            "required": ["contractRole", "currency", "initialExchangeDate", "notionalPrincipal", "statusDate"],
+            "applicable": [
+                "capitalization", "contractDealDate", "contractID", "contractRole", "contractType", "counterpartyID", "creatorID",
+                "currency", "discountRate", "initialExchangeDate", "marketObjectCode", "notionalPrincipal",
+                "postMoney", "statusDate", "valuationCap"
+            ]
+        },
+        {
+            "acronym": "ECN",
+            "identifier": "equityConvertibleNote",
+            "name": "Equity Convertible Note",
+            "reading": "SI-060",
+            "required": [
+                "contractRole", "currency", "dayCountConvention", "initialExchangeDate", "maturityDate",
+                "nominalInterestRate", "notionalPrincipal", "statusDate"
+            ],
+            "applicable": [
+                "capitalization", "contractDealDate", "contractID", "contractRole", "contractType", "counterpartyID", "creatorID",
+                "currency", "dayCountConvention", "discountRate", "initialExchangeDate", "marketObjectCode",
+                "maturityDate", "nominalInterestRate", "notionalPrincipal", "postMoney", "statusDate",
+                "valuationCap"
+            ]
+        }
+    ]
+}
