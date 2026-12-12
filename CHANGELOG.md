@@ -7,8 +7,36 @@ minor versions may break the API).
 
 ## [Unreleased]
 
+Milestone v0.8, ACTUS Explorer (#14), first part.
+
 ### Added
 
+- `explorer/`: the new ACTUS Explorer, a static Svelte single-page app over
+  `actus-wasm`. It ports the v3 design prototype: a product gallery and the
+  ACTUS taxonomy map; loans (mortgage, bullet, equal principal) with a
+  timeline, chart and story view, terms you can change, fixed or variable
+  rates and a rate-shock comparison; and engine-backed savings (UMP), shares
+  (STK), interest rate swap (SWAPS), currency forward (FXOUT), share option
+  (OPTNS) and loan guarantee (CEG) products. Each event shows its cashflow,
+  state before and after, and the payoff and state transition functions
+  with the engine's numbers. Every screen, terms included, is a shareable
+  URL. Unit tests run the adapters against the engine in three timezones;
+  Playwright covers every screen.
+- The Advanced page keeps the previous Explorer's features: every engine
+  type's parameter form with validation, a risk-factor scenario editor,
+  timeline, calendar, cashflow and table views, the engine JSON, and the
+  applicability matrix.
+- CI builds, tests and end-to-end tests the Explorer, and deploys it from
+  `main` to Cloudflare Workers static assets.
+- `actus-wasm`: evaluated events also carry `feeAccrued`,
+  `nextPrincipalRedemptionPayment`, `interestCalculationBaseAmount`,
+  `notionalScalingMultiplier` and `interestScalingMultiplier`.
+- `actus-model`: `AttributeInfo` carries the attribute's JSON `identifier`.
+- The Explorer offers every engine type: the Advanced page describes BNDCP,
+  PBN, ANX, NAX, BNDWR, CLNTE, REP and TRSWP, and SAFE and ECN in their own
+  Non-standard group (labelled as not ACTUS, with `CNV`, `LIQ` and `DIS` in
+  the scenario editor and delivered shares next to the payoff); the
+  taxonomy map adds ANX, NAX, REP (was `REPO`) and the non-standard family.
 - BNDCP, bond with a call or put option, as a preview engine (tier C,
   SI-051). The dictionary v1.4 taxonomy lists `convertibleNote` (`BNDCP`)
   without a status, terms, matrix, techspec section or testbed; the
@@ -90,6 +118,12 @@ minor versions may break the API).
   and BNDWR use it in place of five private registries and their own leg
   lookups; behaviour is unchanged (testbeds and oracles green).
   `credit_event_trigger` takes an optional lower bound.
+
+### Removed
+
+- `actus-web` (the `microsoft-webui` and axum Explorer), replaced by
+  `explorer/` (#24). The workspace no longer depends on `microsoft-webui`,
+  axum or tokio.
 
 ## [0.4.0] - 2026-12-11
 

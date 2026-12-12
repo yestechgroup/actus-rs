@@ -46,6 +46,8 @@ pub struct ApplicabilityInfo {
 pub struct AttributeInfo {
     /// Dictionary acronym, e.g. `NT`.
     pub acronym: String,
+    /// Dictionary identifier, the terms JSON key, e.g. `notionalPrincipal`.
+    pub identifier: String,
     /// Dictionary display name (label), e.g. `Notional Principal`.
     pub name: String,
     /// Dictionary description.
@@ -93,6 +95,7 @@ pub fn attribute_meta() -> Vec<AttributeInfo> {
         .iter()
         .map(|a| AttributeInfo {
             acronym: a.acronym.to_string(),
+            identifier: a.identifier.to_string(),
             name: a.name.to_string(),
             description: a.description.to_string(),
             data_type: Some(attribute_type_name(a.attribute_type).to_string()),

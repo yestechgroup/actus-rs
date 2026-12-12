@@ -2752,8 +2752,8 @@ is no way to say that an event delivers shares or an underlying.
 **Evidence.** `non_standard_vocabulary_is_kept_apart_from_the_dictionary`
 in `crates/actus-model/tests/dictionary.rs`; physical delivery unit tests
 in `optns.rs` and `futur.rs`; the Explorer tests `safe_terms_convert_at_an_observed_round`
-(actus-wasm) and `delivered_legs_show_next_to_the_payoff` (actus-web,
-mirrored in `view.test.ts`).
+(actus-wasm) and "appends the delivered leg of a non-cash event" in
+`explorer/test/view.test.ts`.
 
 ## SI-059: SAFE, a non-standard reading of the simple agreement for future equity
 

@@ -1,0 +1,12 @@
+// Cloudflare Workers static-assets deploy of the built SPA (dist/).
+// `npm run build && npx wrangler deploy` publishes it; CI does the same with
+// CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "actus-explorer",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application"
+  }
+}

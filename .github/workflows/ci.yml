@@ -110,8 +110,11 @@ jobs:
           path: target/lcov.info
           if-no-files-found: ignore
 
-  web:
+  explorer:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: explorer
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -121,22 +124,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: explorer/package-lock.json
       - uses: jetli/wasm-pack-action@v0.4.0
         with:
           version: latest
-      - name: Install frontend dependencies
-        working-directory: crates/actus-web/assets
-        run: npm install
-      - name: Typecheck the client
-        working-directory: crates/actus-web/assets
-        run: npm run typecheck
-      - name: Client unit tests (three timezones)
-        working-directory: crates/actus-web/assets
-        run: npm test
-      - name: Build wasm bindings
-        run: wasm-pack build crates/actus-wasm --target web --out-dir pkg
+      - name: Build the wasm engine
+        run: npm run wasm
       - name: Read the locked wasm-bindgen version
         id: wasm-bindgen
+        working-directory: .
         run: |
           version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -144,16 +141,62 @@ jobs:
         with:
           tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
       - name: Run binding tests in the wasm runtime (Node)
+        working-directory: .
         run: cargo test -p actus-wasm --target wasm32-unknown-unknown --test wasm_runtime
-      - name: Build site
-        run: cargo run -p actus-web --bin build-site
-      - name: Smoke test server
+      - name: Install dependencies
+        run: npm ci
+      - name: Type check
+        run: npm run check
+      - name: Unit tests against the engine (three timezones)
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: Install the Playwright browser
+        run: npx playwright install --with-deps chromium
+      - name: End-to-end tests
+        run: npm run e2e
+      - uses: actions/upload-artifact@v4
+        with:
+          name: explorer-dist
+          path: explorer/dist
+          if-no-files-found: error
+
+  # Publishes the Explorer to Cloudflare Workers (static assets) from main.
+  # Needs the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID repository
+  # secrets; without them the deploy step is skipped.
+  deploy-explorer:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, explorer]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-explorer
+      cancel-in-progress: false
+    environment:
+      name: explorer
+      url: ${{ steps.deploy.outputs.url }}
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    defaults:
+      run:
+        working-directory: explorer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: explorer/package-lock.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: explorer-dist
+          path: explorer/dist
+      - name: Install dependencies
+        run: npm ci
+      - name: Deploy to Cloudflare Workers
+        id: deploy
+        if: env.CLOUDFLARE_API_TOKEN != ''
         run: |
-          cargo run -p actus-web --bin actus-web &
-          for i in $(seq 1 30); do
-            curl -sf http://127.0.0.1:8080/ >/dev/null && break
-            sleep 1
-          done
-          curl -sf http://127.0.0.1:8080/ | grep -q "ACTUS Explorer"
-          curl -sf http://127.0.0.1:8080/index.js >/dev/null
-          curl -sf http://127.0.0.1:8080/pkg/actus_wasm_bg.wasm >/dev/null
+          npx wrangler deploy | tee deploy.log
+          url=$(grep -oE 'https://[a-z0-9.-]+\.workers\.dev' deploy.log | head -1)
+          echo "url=$url" >> "$GITHUB_OUTPUT"

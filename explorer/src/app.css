@@ -1,0 +1,39 @@
+/* Base layer from the prototype, on top of the Industry design system. */
+body { margin: 0; background: var(--color-bg); color: var(--color-text); font-family: var(--font-body); font-variant-numeric: tabular-nums; }
+a { color: var(--color-accent-700); }
+a:hover { color: var(--color-text); }
+input[type='range'] { accent-color: var(--color-accent); width: 100%; margin: 0; height: 22px; cursor: pointer; }
+button { font: inherit; color: inherit; }
+
+/* Unstyled buttons that keep a visible keyboard focus ring. */
+.plain { all: unset; cursor: pointer; box-sizing: border-box; }
+.plain:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.link { color: var(--color-accent-700); }
+.link:hover { text-decoration: underline; }
+.tint:hover { background: var(--color-accent-100) !important; }
+.hover-accent:hover { border-color: var(--color-accent) !important; }
+.hover-text-accent:hover { color: var(--color-accent-700); }
+
+/* Segmented control made of plain buttons. */
+.segs { display: flex; border: 1px solid var(--color-divider); }
+.segs > button { all: unset; cursor: pointer; padding: 5px 12px; font-size: 13px; text-align: center; }
+.segs > button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.segs > button[aria-pressed='true'] { background: var(--color-accent); color: var(--color-bg); }
+.segs > button[aria-pressed='false']:hover { background: color-mix(in srgb, var(--color-text) 7%, transparent); }
+.segs.fill > button { flex: 1; padding: 6px 4px; }
+
+.eyebrow { font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-accent-700); }
+.muted { color: var(--color-neutral-700); }
+.mono { font-family: ui-monospace, Menlo, monospace; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+.skip-link { position: absolute; left: 8px; top: -40px; padding: 6px 12px; background: var(--color-accent); color: var(--color-bg); z-index: 10; }
+.skip-link:focus { top: 8px; }
+
+/* The prototype is laid out for desktop; keep it legible on narrow screens
+   by letting the page scroll sideways rather than squashing the charts. */
+.page { min-height: 100vh; min-width: 1100px; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; scroll-behavior: auto !important; }
+}

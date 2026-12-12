@@ -22,8 +22,9 @@ cargo deny check
   `.cargo/config.toml`).
 - **Coverage.** `scripts/coverage.sh` needs `cargo-llvm-cov` and enforces a
   95 % line-coverage floor. Never lower the floor to get green.
-- **Web client.** If you touch it, also run `npm test` in
-  `crates/actus-web/assets`.
+- **Explorer.** If you touch `explorer/` or `crates/actus-wasm`, also run
+  `npm run check`, `npm test` and `npm run e2e` in `explorer` (see
+  `explorer/README.md`).
 
 CI also runs these:
 

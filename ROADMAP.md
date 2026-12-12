@@ -59,7 +59,7 @@ issues (it needs `gh` with write access).
 | Preview types | BCS, CDSWP, MAR, BNDCP, PBN, ANX, NAX, BNDWR, CLNTE, REP and TRSWP have no techspec section, no testbed and, except for BCS, no dictionary terms. Their behaviour is a documented reading with hand-computed unit tests. |
 | Reference implementation | The Java `actus-core` artifact needs an actusfrf.org token, so it cannot serve as a differential reference; our own oracles and formal verification have to carry that weight. |
 | No formal methods | There are no proofs yet. Schedule and day count code is small, total and bounded, which makes it a natural target for Kani (v0.5). |
-| Web UI | The Explorer shows every type as a fixed-income timeline, has no shareable URLs or hosted demo, and depends on the pre-1.0 `microsoft-webui` (v0.8). |
+| Web UI | The Explorer (a static Svelte app since v0.8) covers nine products; the testbed preset gallery, comparison, dark mode and a responsive layout are still open. |
 
 ---
 
@@ -202,9 +202,10 @@ A web UI that makes ACTUS legible.
 - Shareable permalinks (terms encoded in the URL), JSON import/export and
   side-by-side contract comparison.
 - Responsive layout, dark mode, keyboard navigation, WCAG AA contrast.
-- **Static deploy to GitHub Pages**. The WASM engine already runs
-  client-side, so the hosted demo needs no server. Decide whether to keep
-  `microsoft-webui` 0.0.x or move to a static SPA build.
+- **Static deploy**. The WASM engine already runs client-side, so the
+  hosted demo needs no server. Decided (#24): a static SPA (Svelte and
+  Vite) deployed to Cloudflare Workers static assets; `microsoft-webui`
+  and the axum server are retired.
 - Playwright e2e tests, visual regression snapshots and TS unit tests for
   `view.ts`.
 - Close #1.
