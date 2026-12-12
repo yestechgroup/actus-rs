@@ -39,6 +39,9 @@ pub enum ContractType {
     /// ACTUS `CDSWP` — Credit Default Swap (Implemented).
     #[serde(rename = "CDSWP")]
     Cdswp,
+    /// ACTUS `CLNTE` — Credit Linked Note (Preview).
+    #[serde(rename = "CLNTE")]
+    Clnte,
     /// ACTUS `ANX` — Exotic Annuity (Preview).
     #[serde(rename = "ANX")]
     Anx,
@@ -78,12 +81,18 @@ pub enum ContractType {
     /// ACTUS `PAM` — Principal at Maturity (Released).
     #[serde(rename = "PAM")]
     Pam,
+    /// ACTUS `REP` — Repurchase Agreement (Preview).
+    #[serde(rename = "REP")]
+    Rep,
     /// ACTUS `STK` — Stock (Released).
     #[serde(rename = "STK")]
     Stk,
     /// ACTUS `SWAPS` — Swap (Implemented).
     #[serde(rename = "SWAPS")]
     Swaps,
+    /// ACTUS `TRSWP` — Total Return Swap (Preview).
+    #[serde(rename = "TRSWP")]
+    Trswp,
     /// ACTUS `UMP` — Undefined Maturity Profile (Released).
     #[serde(rename = "UMP")]
     Ump,
@@ -104,6 +113,7 @@ impl ContractType {
         ContractType::Com,
         ContractType::Bndcp,
         ContractType::Cdswp,
+        ContractType::Clnte,
         ContractType::Anx,
         ContractType::Lax,
         ContractType::Nax,
@@ -117,8 +127,10 @@ impl ContractType {
         ContractType::Pbn,
         ContractType::Swppv,
         ContractType::Pam,
+        ContractType::Rep,
         ContractType::Stk,
         ContractType::Swaps,
+        ContractType::Trswp,
         ContractType::Ump,
         ContractType::Bndwr,
     ];
@@ -136,6 +148,7 @@ impl ContractType {
             ContractType::Com => "COM",
             ContractType::Bndcp => "BNDCP",
             ContractType::Cdswp => "CDSWP",
+            ContractType::Clnte => "CLNTE",
             ContractType::Anx => "ANX",
             ContractType::Lax => "LAX",
             ContractType::Nax => "NAX",
@@ -149,8 +162,10 @@ impl ContractType {
             ContractType::Pbn => "PBN",
             ContractType::Swppv => "SWPPV",
             ContractType::Pam => "PAM",
+            ContractType::Rep => "REP",
             ContractType::Stk => "STK",
             ContractType::Swaps => "SWAPS",
+            ContractType::Trswp => "TRSWP",
             ContractType::Ump => "UMP",
             ContractType::Bndwr => "BNDWR",
         }
@@ -169,6 +184,7 @@ impl ContractType {
             ContractType::Com => "commodity",
             ContractType::Bndcp => "convertibleNote",
             ContractType::Cdswp => "creditDefaultSwap",
+            ContractType::Clnte => "creditLinkedNote",
             ContractType::Anx => "exoticAnnuity",
             ContractType::Lax => "exoticLinearAmortizer",
             ContractType::Nax => "exoticNegativeAmortizer",
@@ -182,8 +198,10 @@ impl ContractType {
             ContractType::Pbn => "perpetualBonds",
             ContractType::Swppv => "plainVanillaSwap",
             ContractType::Pam => "principalAtMaturity",
+            ContractType::Rep => "repurchaseAgreement",
             ContractType::Stk => "stock",
             ContractType::Swaps => "swap",
+            ContractType::Trswp => "totalReturnSwap",
             ContractType::Ump => "undefinedMaturityProfile",
             ContractType::Bndwr => "warrant",
         }
@@ -202,6 +220,7 @@ impl ContractType {
             ContractType::Com => "Commodity (Released)",
             ContractType::Bndcp => "Convertible Note (Preview)",
             ContractType::Cdswp => "Credit Default Swap (Implemented)",
+            ContractType::Clnte => "Credit Linked Note (Preview)",
             ContractType::Anx => "Exotic Annuity (Preview)",
             ContractType::Lax => "Exotic Linear Amortizer (Released)",
             ContractType::Nax => "Exotic Negative Amortizer (Preview)",
@@ -215,8 +234,10 @@ impl ContractType {
             ContractType::Pbn => "Perpetual Bonds (Preview)",
             ContractType::Swppv => "Plain Vanilla Swap (Released)",
             ContractType::Pam => "Principal at Maturity (Released)",
+            ContractType::Rep => "Repurchase Agreement (Preview)",
             ContractType::Stk => "Stock (Released)",
             ContractType::Swaps => "Swap (Implemented)",
+            ContractType::Trswp => "Total Return Swap (Preview)",
             ContractType::Ump => "Undefined Maturity Profile (Released)",
             ContractType::Bndwr => "Warrant (Preview)",
         }
@@ -235,6 +256,7 @@ impl ContractType {
             ContractType::Com => "Basic",
             ContractType::Bndcp => "Combined",
             ContractType::Cdswp => "Combined",
+            ContractType::Clnte => "Combined",
             ContractType::Anx => "Basic",
             ContractType::Lax => "Basic",
             ContractType::Nax => "Basic",
@@ -248,8 +270,10 @@ impl ContractType {
             ContractType::Pbn => "Basic",
             ContractType::Swppv => "Combined",
             ContractType::Pam => "Basic",
+            ContractType::Rep => "Credit Enhancement",
             ContractType::Stk => "Basic",
             ContractType::Swaps => "Combined",
+            ContractType::Trswp => "Combined",
             ContractType::Ump => "Basic",
             ContractType::Bndwr => "Combined",
         }
@@ -276,6 +300,7 @@ impl FromStr for ContractType {
             "COM" => Ok(ContractType::Com),
             "BNDCP" => Ok(ContractType::Bndcp),
             "CDSWP" => Ok(ContractType::Cdswp),
+            "CLNTE" => Ok(ContractType::Clnte),
             "ANX" => Ok(ContractType::Anx),
             "LAX" => Ok(ContractType::Lax),
             "NAX" => Ok(ContractType::Nax),
@@ -289,8 +314,10 @@ impl FromStr for ContractType {
             "PBN" => Ok(ContractType::Pbn),
             "SWPPV" => Ok(ContractType::Swppv),
             "PAM" => Ok(ContractType::Pam),
+            "REP" => Ok(ContractType::Rep),
             "STK" => Ok(ContractType::Stk),
             "SWAPS" => Ok(ContractType::Swaps),
+            "TRSWP" => Ok(ContractType::Trswp),
             "UMP" => Ok(ContractType::Ump),
             "BNDWR" => Ok(ContractType::Bndwr),
             _ => Err(ModelError::UnknownContractType(s.to_string())),

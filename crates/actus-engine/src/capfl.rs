@@ -30,8 +30,9 @@ use actus_model::{
 };
 
 use crate::common::role_sign;
+use crate::composition::{evaluate_child, leg, FIXED_INCOME_CHILDREN};
 use crate::daycount::normalize_timestamp;
-use crate::engine::{ContractEngine, EngineRegistry};
+use crate::engine::ContractEngine;
 use crate::event::ContractEvent;
 use crate::num::ck;
 use crate::risk::RiskFactorProvider;
@@ -78,8 +79,8 @@ impl ContractEngine for CapflEngine {
         let mut capped_terms = uncapped_terms.clone();
         capped_terms.life_cap = cap;
         capped_terms.life_floor = floor;
-        let uncapped = child_registry().evaluate(&uncapped_terms, risk)?;
-        let capped = child_registry().evaluate(&capped_terms, risk)?;
+        let uncapped = evaluate_child(&uncapped_terms, None, &FIXED_INCOME_CHILDREN, risk)?;
+        let capped = evaluate_child(&capped_terms, None, &FIXED_INCOME_CHILDREN, risk)?;
         if capped.len() != uncapped.len() {
             return Err(EngineError::InvalidTransition(
                 "capped and uncapped underlying evaluations diverged".to_string(),
@@ -124,27 +125,12 @@ impl ContractEngine for CapflEngine {
     }
 }
 
-/// The engines the underlying may route through (the CAPFL underlying is a
-/// rate-bearing fixed income contract; the same registry as SWAPS legs).
-fn child_registry() -> EngineRegistry {
-    let mut registry = EngineRegistry::new();
-    registry.register(Box::new(crate::pam::PamEngine));
-    registry.register(Box::new(crate::lam::LamEngine));
-    registry.register(Box::new(crate::nam::NamEngine));
-    registry.register(Box::new(crate::ann::AnnEngine));
-    registry.register(Box::new(crate::clm::ClmEngine));
-    registry
-}
-
 /// Resolves the underlying contract terms: the `UDL` reference object (else
 /// the first embedded object of the structure), or the embedded PAM-like
 /// construction from the CAPFL terms themselves.
 fn underlying_terms(terms: &ContractTerms) -> Result<ContractTerms, EngineError> {
     match terms.contract_structure.as_deref() {
-        Some(structure) => structure
-            .iter()
-            .find(|r| r.reference_role == Some(ContractReferenceRole::Underlying))
-            .or_else(|| structure.first())
+        Some(structure) => leg(structure, ContractReferenceRole::Underlying, 0)
             .and_then(|r| r.embedded_contract().cloned())
             .ok_or(EngineError::InvalidTransition(
                 "contract structure needs an underlying reference with an embedded contract \

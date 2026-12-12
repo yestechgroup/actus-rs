@@ -7,7 +7,7 @@ differential conformance harness against the official actusfrf testbeds.
 | Crate | Purpose |
 |-------|---------|
 | `actus-model` | Contract terms vocabulary generated from the ACTUS dictionary; vendored testbed vectors |
-| `actus-engine` | Schedule generation, state variables, event sequencing, day counts; contract types PAM, ANN, LAM, LAX, NAM, CEC, CLM, CSH, UMP, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, CEG, and the preview types BCS, CDSWP, MAR, BNDCP, PBN, ANX, NAX, BNDWR |
+| `actus-engine` | Schedule generation, state variables, event sequencing, day counts; contract types PAM, ANN, LAM, LAX, NAM, CEC, CLM, CSH, UMP, STK, COM, FXOUT, SWPPV, SWAPS, CAPFL, OPTNS, FUTUR, CEG, and the preview types BCS, CDSWP, MAR, BNDCP, PBN, ANX, NAX, BNDWR, CLNTE, REP, TRSWP |
 | `actus-conformance` | Deterministic seeded corpus, oracle, comparator; differential tests vs the actusfrf testbeds |
 | `actus-wasm` | wasm-bindgen bindings: JSON terms → evaluated event schedules, applicability metadata and validation for browsers |
 | `actus-web` | "ACTUS Explorer" web visualizer: WebUI (Microsoft SSR framework) frontend + axum server, driven by `actus-wasm` |
@@ -19,11 +19,12 @@ the actusfrf dictionary/techspecs/tests are vendored under `vendor/actus/`).
 
 ## Status: pre-1.0, under active development
 
-Engines exist for all 21 dictionary contract types, plus five taxonomy
+Engines exist for all 21 dictionary contract types, plus eight taxonomy
 entries without a released status: BNDCP (bond with a call or put option),
-PBN (perpetual bond), ANX (exotic annuity), NAX (exotic negative amortizer)
-and BNDWR (bond with warrant). `actus_engine::evaluate` dispatches to all
-26.
+PBN (perpetual bond), ANX (exotic annuity), NAX (exotic negative amortizer),
+BNDWR (bond with warrant), CLNTE (credit-linked note), REP (repurchase
+agreement) and TRSWP (total return swap). `actus_engine::evaluate`
+dispatches to all 29.
 All 19 official actusfrf testbeds are vendored (277 cases). How thoroughly
 each type is checked is recorded in
 [`crates/actus-conformance/verification.toml`](crates/actus-conformance/verification.toml),
@@ -35,11 +36,13 @@ which CI holds against the testbeds (`tests/verification.rs`):
   LAX, CLM, UMP, CEG and CEC one pinned 384-case slice each);
 - **B**: official testbed, passing except documented testbed defects;
 - **C**: no official testbed: a documented reading with hand-computed unit
-  tests. BCS, CDSWP, MAR, BNDCP, PBN, ANX, NAX and BNDWR are **preview**
-  engines: the techspec has no section for them, no testbed exists, and the
-  dictionary defines terms for BCS only. Each implements a documented
-  reading ([`docs/spec-interpretations.md`](docs/spec-interpretations.md)
-  SI-030 to SI-033, SI-051 to SI-054) that may change when the standard defines the type.
+  tests. BCS, CDSWP, MAR, BNDCP, PBN, ANX, NAX, BNDWR, CLNTE, REP and
+  TRSWP are **preview** engines: the techspec has no section for them, no testbed
+  exists, and the dictionary defines terms for BCS only. Each implements a
+  documented reading
+  ([`docs/spec-interpretations.md`](docs/spec-interpretations.md) SI-030 to
+  SI-033, SI-051 to SI-057) that may change when the standard defines the
+  type.
 
 Every type with an engine is also covered by property tests (idempotence,
 monotone schedules, role-sign symmetry, principal conservation, cap/floor
@@ -74,6 +77,9 @@ and put/call parity) and never-panic fuzzing.
 | ANX | C | — | — | #11; preview reading SI-053 |
 | NAX | C | — | — | #11; preview reading SI-053 |
 | BNDWR | C | — | — | #11; preview reading SI-054 |
+| CLNTE | C | — | — | #11; preview reading SI-055 |
+| REP | C | — | — | #11; preview reading SI-056 |
+| TRSWP | C | — | — | #11; preview reading SI-057 |
 <!-- verification-tiers:end -->
 
 The testbed defects and every other spec reading are recorded with their

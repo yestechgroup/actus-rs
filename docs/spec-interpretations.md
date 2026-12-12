@@ -2550,3 +2550,156 @@ section or testbed.
 side, unmarked legs with two warrants, the purchase window, invalid
 structures). Property `a_bond_with_warrant_is_its_bond_plus_scaled_warrants`.
 Seeds: `crates/actus-testgen/seeds/bndwr.json`.
+
+## SI-055: CLNTE, a preview reading of the credit-linked note
+
+**Status.** Preview, tier C (see SI-030).
+
+**Missing spec.** The dictionary v1.4 taxonomy lists `creditLinkedNote`
+(acronym `CLNTE`, family Combined, class Asymmetric): "A credit linked note
+is a security with an embedded CDSWP." No status, matrix, techspec section
+or testbed.
+
+**Readings considered.**
+1. *Shape.* (a) A flat note type with CDS terms. (b) A note and reference
+   entities in `contractStructure`, as BNDCP holds its bond and CDSWP its
+   reference entities. (b) is chosen: the note is any fixed-income
+   contract, and the credit trigger already exists for CEG, CEC and CDSWP.
+2. *Who sells protection.* The holder of a credit-linked note is the
+   protection seller: the note's coupon includes the premium, and a credit
+   event costs the holder part of the principal. The holder (`RPA`) is `+1`.
+3. *Loss.* (a) Settle the CDS separately, as CDSWP does (protection paid
+   out, premium accrued). (b) Cut the note and repay the unprotected share.
+   (b) is chosen: a funded CDS pays no separate protection; the investor
+   simply loses `CECV x Nt`. The accrued coupon is forfeited (the usual
+   term sheet; a reading that pays it would add `Ipac`, which `cut_events`
+   also offers).
+
+**Chosen.** `crates/actus-engine/src/clnte.rs`:
+- **Note.** The `UDL` entry (else the first entry that is not `COVE`): a
+  PAM, LAM, LAX, NAM, ANN, PBN, ANX or NAX evaluated by its own engine, its
+  stream times the parent role sign.
+- **Reference entities.** The `COVE` entries, at least one, matched by their
+  contract identifier (`CNT` embedded or `CID`).
+- **Trigger.** The earliest observed credit event on a reference entity with
+  the `creditEventTypeCovered` performance (default `DF`), after the note's
+  `IED` and before its maturity or termination
+  (`credit_enhancement::credit_event_trigger`, which now takes the lower
+  bound).
+- **Effect.** The note's events after the trigger are dropped. `XD` pays
+  nothing and carries the note state with the accrued interest; `STD`
+  after `settlementPeriod` pays `sgn · (1 − CECV) · Nt`
+  (`composition::cut_events`, shared with BNDCP). `CECV` defaults to 1 and
+  must lie in [0, 1].
+- **Past event.** A credit event at or before the status date drops the
+  note's later events and reports nothing, as a past BNDCP exercise.
+- **Window and order.** `PRD`/`TD` as SI-030; the dictionary rank of `XD`.
+
+**Evidence.** Hand-computed unit tests in `clnte.rs` (no event is the note;
+a default on 2027-03-01 with CECV 0.6 carries 1M x 6% x 60/360 = 10,000
+accrued and recovers 400,000 ten days later; the issuer mirror;
+non-qualifying events; the first event after issue; a past event; the
+purchase window; invalid structures; an unmarked note). Property
+`a_credit_linked_note_is_its_note_until_the_credit_event`. Seeds:
+`crates/actus-testgen/seeds/clnte.json`.
+
+## SI-056: REP, a preview reading of the repurchase agreement
+
+**Status.** Preview, tier C (see SI-030).
+
+**Missing spec.** The dictionary v1.4 taxonomy lists `repurchaseAgreement`
+(acronym `REP`, family and class Credit Enhancement, status `Planned`): "A
+Repo contract controls and manages the sale and repurchase of assets on the
+books." Coverage: "Classical repo and reverse repo agreements." No matrix,
+terms, techspec section or testbed.
+
+**Readings considered.**
+1. *Admit the type.* The `PREVIEW_IDENTIFIERS` allow-list admits the
+   `Planned` status (as for NAX, SI-053).
+2. *Shape.* (a) Model the sale and repurchase of the securities. (b) Model
+   the economic substance: a cash loan secured by collateral, with the
+   collateral in `contractStructure` as CEC and MAR hold theirs. (b) is
+   chosen: the collateral's title transfer has no cash flow of its own in a
+   cash-only event stream (C3 of #72), and the repurchase price is the cash
+   plus repo interest.
+3. *Margining.* A repo's collateral is marked to market. The MAR machinery
+   (monitoring schedule, minimum transfer amount, two-way calls) applies,
+   with the target `CECV x cash owed - collateral value` in place of MAR's
+   change in value. `CECV` reads as the collateral ratio (`1.02` = a 2%
+   haircut), the reading CEC gives the same term.
+
+**Chosen.** `crates/actus-engine/src/rep.rs`:
+- **Cash leg.** A PAM from `IED` to `MD` at `nominalInterestRate`, with one
+  interest payment at maturity, under the parent role: `IED` pays
+  `-sgn · NT`, `IP` and `MD` at maturity pay `sgn · NT · IPNR · Y` and
+  `sgn · NT`.
+- **Collateral.** The `COVI` entries (else every entry), valued by their
+  market object codes (`mar::value_code`, `mar::valuation`).
+- **Margin.** On `S(BMANX, BMCL, min(BMED, MD))`, after the status date and
+  `IED` and before `MD`, the required margin is
+  `CECV · (|Nt| + |Ipac|) − V(t)`. When it differs from the margin held by
+  at least `boundaryValue`, an `MR` pays `sgn · (required − held)`; the
+  margin held becomes the required margin. A date without an observation is
+  skipped. At maturity a final `MR` returns the margin held. Without
+  `boundaryMonitoringAnchorDate` no margin is called.
+- **Role.** `RPA` (cash lender, buyer of the collateral) `+1`, `RPL` (cash
+  borrower) `−1`.
+- **Not modelled.** Manufactured payments (collateral coupons passed to the
+  seller), substitution, and a counterparty default.
+
+**Evidence.** Hand-computed unit tests in `rep.rs` (the cash leg of a
+three-month 1M repo at 3.6% pays 9,000 interest; margining at 102% with a
+5,000 minimum transfer calls 25,814 on 2026-02-28, returns 26,736 on
+2026-03-31 and settles the remaining −922 at maturity; the borrower
+mirror; unobserved dates; embedded collateral; invalid terms). Property
+`repo_margin_is_returned_and_leaves_the_cash_leg`. Seeds:
+`crates/actus-testgen/seeds/rep.json`.
+
+## SI-057: TRSWP, a preview reading of the total return swap
+
+**Status.** Preview, tier C (see SI-030).
+
+**Missing spec.** The dictionary v1.4 taxonomy lists `totalReturnSwap`
+(acronym `TRSWP`, family Combined, class Asymmetric): "a swap agreement in
+which one party makes payments based on a set rate, either fixed or
+variable, while the other party makes payments based on the return of an
+underlying asset, which includes both the income it generates and any
+capital gains." No status, matrix, terms, techspec section or testbed.
+
+**Readings considered.**
+1. *Shape.* A swap of two legs, as SWAPS: a funding leg that is any
+   fixed-income contract, and a return leg on the asset. SWAPS's
+   orientation (the receiver runs the second leg as `RPL`) and its
+   congruent merge for `deliverySettlement = S` carry over.
+2. *Return.* (a) Price return plus observed income (needs dividend terms
+   and series the dictionary does not define for a swap). (b) Read the
+   asset's series as a total return index, which carries income and price
+   change together. (b) is chosen: one market object, no new term.
+3. *Event type.* Both legs pay `IP`, the swap leg event of SWAPS, so net
+   settlement merges them; the v1.4 vocabulary has no total return event.
+4. *Running period.* The return of the period running at the status date
+   needs the index level at its start, which the terms do not carry. The
+   preview rejects a status date after the funding leg's `IED`.
+
+**Chosen.** `crates/actus-engine/src/trswp.rs`:
+- **Funding leg.** The `FIL` entry (else the first embedded contract): a
+  PAM, LAM, LAX, NAM, ANN, PBN, ANX or NAX evaluated under
+  `swap_leg_role(sgn, second)`. Its principal events (`IED`, `PR`, `PI`,
+  `MD`, `PRD`, `TD`) are dropped; interest, fees and resets are kept.
+- **Return leg.** The `UDL` entry (else the other entry), valued by its
+  market object code. Resets are the funding leg's `IP` dates and its
+  maturity; each pays `sgn · NT · (I(t_i) / I(t_{i−1}) − 1)` as an `IP`,
+  from the level at the funding leg's `IED`. A reset before the first
+  observation pays nothing, and the first observed level is the base; the
+  observer carries a level forward between observations. A zero base level
+  is an error.
+- **Settlement.** `S` nets same-day `IP` events (`swaps::merge_congruent`);
+  `D` (default) pays gross. A zero-payoff `MD` closes the swap.
+- **Role.** `RPA` (total return receiver) `+1`, `RPL` (payer) `−1`.
+
+**Evidence.** Hand-computed unit tests in `trswp.rs` (index 100, 110, 99
+on a 1M notional against 3% funding: gross +100,000 and −100,000 against
+−30,000 a year; net 70,000 then −130,000; the payer mirror; unmarked legs
+and a zero-coupon funding leg; observation gaps; invalid terms). Property
+`a_total_return_swap_pays_the_index_growth`. Seeds:
+`crates/actus-testgen/seeds/trswp.json`.

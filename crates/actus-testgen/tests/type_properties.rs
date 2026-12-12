@@ -29,6 +29,15 @@
 //!   what ANN pays.
 //! - **Perpetual bond (PBN):** no principal is repaid before termination;
 //!   the notional holds from `IED` until `TD`.
+//! - **Credit-linked note (CLNTE):** without a credit event it is its note;
+//!   after a default it is the note up to the event, then `XD` and one `STD`
+//!   paying `(1 - CECV) · Nt`.
+//! - **Repurchase agreement (REP):** margining never changes the cash leg,
+//!   and every margin called is returned by maturity (the `MR` payoffs sum
+//!   to zero).
+//! - **Total return swap (TRSWP):** each return payment is
+//!   `Nt · (I_i / I_{i-1} - 1)`, and net settlement pays per date what gross
+//!   settlement pays.
 
 use std::collections::BTreeMap;
 
@@ -658,5 +667,226 @@ proptest! {
             }
         }
         prop_assert_eq!(events.iter().any(|e| e["eventType"] == "TD"), terminated);
+    }
+}
+
+/// A CLNTE on a 1M two-year quarterly 5% A365 note, reference entity `ref01`.
+fn clnte_terms(role: &str, coverage: Decimal) -> Value {
+    json!({
+        "contractType": "CLNTE",
+        "contractID": "cln",
+        "contractRole": role,
+        "statusDate": "2025-01-01T00:00:00",
+        "currency": "USD",
+        "coverageOfCreditEnhancement": coverage.to_string(),
+        "contractStructure": [
+            {
+                "object": {
+                    "contractType": "PAM",
+                    "contractID": "note",
+                    "contractRole": "RPA",
+                    "statusDate": "2025-01-01T00:00:00",
+                    "contractDealDate": "2025-01-01T00:00:00",
+                    "currency": "USD",
+                    "notionalPrincipal": "1000000",
+                    "initialExchangeDate": "2025-01-02T00:00:00",
+                    "maturityDate": "2027-01-02T00:00:00",
+                    "nominalInterestRate": "0.05",
+                    "cycleAnchorDateOfInterestPayment": "2025-04-02T00:00:00",
+                    "cycleOfInterestPayment": "P3ML0",
+                    "dayCountConvention": "A365"
+                },
+                "referenceType": "CNT",
+                "referenceRole": "UDL"
+            },
+            {
+                "object": {"contractIdentifier": "ref01"},
+                "referenceType": "CID",
+                "referenceRole": "COVE"
+            }
+        ]
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 128, ..ProptestConfig::default() })]
+
+    #[test]
+    fn a_credit_linked_note_is_its_note_until_the_credit_event(
+        month in 0i64..24,
+        day in 3i64..29,
+        coverage_bp in 0i64..=10000,
+        issuer in any::<bool>(),
+    ) {
+        let role = if issuer { "RPL" } else { "RPA" };
+        let sign = if issuer { -Decimal::ONE } else { Decimal::ONE };
+        let coverage = Decimal::new(coverage_bp, 4);
+        let terms = clnte_terms(role, coverage);
+        let at = format!("{}-{:02}-{:02}T00:00:00", 2025 + month / 12, month % 12 + 1, day);
+        let scenario = |credit: Value| {
+            json!({
+                "rates": {},
+                "fxRates": {},
+                "unitPrices": {},
+                "observedEvents": [],
+                "creditEvents": credit
+            })
+            .to_string()
+        };
+        let note = evaluate(&terms["contractStructure"][0]["object"].to_string(), &scenario(json!([])))
+            .expect("note evaluates");
+        let quiet = evaluate(&terms.to_string(), &scenario(json!([]))).expect("CLNTE evaluates");
+        prop_assert_eq!(triples(&quiet, Decimal::ONE), triples(&note, sign));
+
+        let events = evaluate(
+            &terms.to_string(),
+            &scenario(json!([{ "time": at, "contractId": "ref01", "performance": "DF" }])),
+        )
+        .expect("defaulted CLNTE evaluates");
+        let cut = events
+            .iter()
+            .position(|e| e["eventType"] == "XD")
+            .expect("one XD");
+        prop_assert_eq!(cut + 2, events.len(), "XD, STD end the stream");
+        let kept: Vec<Value> = note
+            .iter()
+            .filter(|e| sortable_date(e["eventDate"].as_str().unwrap_or_default()) <= sortable_date(&at))
+            .cloned()
+            .collect();
+        prop_assert_eq!(triples(&events[..cut], Decimal::ONE), triples(&kept, sign));
+        let recovery = (Decimal::ONE - coverage) * Decimal::from(1_000_000);
+        prop_assert_eq!(decimal(&events[cut + 1]["payoff"]), sign * recovery);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    #[test]
+    fn repo_margin_is_returned_and_leaves_the_cash_leg(
+        prices in proptest::collection::vec(900_000i64..1_100_000, 5),
+        ratio_bp in 10000i64..10500,
+        threshold in 0i64..20_000,
+        borrower in any::<bool>(),
+    ) {
+        let mut terms = json!({
+            "contractType": "REP",
+            "contractID": "rep",
+            "contractRole": if borrower { "RPL" } else { "RPA" },
+            "statusDate": "2025-12-31T00:00:00",
+            "contractDealDate": "2025-12-31T00:00:00",
+            "currency": "USD",
+            "notionalPrincipal": "1000000",
+            "nominalInterestRate": "0.04",
+            "dayCountConvention": "30E360",
+            "initialExchangeDate": "2026-01-01T00:00:00",
+            "maturityDate": "2026-07-01T00:00:00",
+            "contractStructure": [{
+                "object": {"marketObjectCode": "BOND"},
+                "referenceType": "MOC",
+                "referenceRole": "COVI"
+            }]
+        });
+        let plain = evaluate(&terms.to_string(), "{}").expect("cash leg evaluates");
+        terms["coverageOfCreditEnhancement"] = json!(Decimal::new(ratio_bp, 4).to_string());
+        terms["boundaryValue"] = json!(threshold.to_string());
+        terms["boundaryMonitoringAnchorDate"] = json!("2026-01-31T00:00:00");
+        terms["boundaryMonitoringCycle"] = json!("P1ML0");
+        let mut series = serde_json::Map::new();
+        for (month, price) in prices.iter().enumerate() {
+            let date = ["2026-01-31", "2026-02-28", "2026-03-31", "2026-04-30", "2026-05-31"][month];
+            series.insert(format!("{date}T00:00:00"), json!(price.to_string()));
+        }
+        let scenario = json!({
+            "rates": {},
+            "fxRates": {},
+            "unitPrices": {"BOND": series},
+            "observedEvents": [],
+            "creditEvents": []
+        })
+        .to_string();
+        let margined = evaluate(&terms.to_string(), &scenario).expect("REP evaluates");
+        let (calls, cash): (Vec<Value>, Vec<Value>) = margined
+            .into_iter()
+            .partition(|e| e["eventType"] == "MR");
+        prop_assert_eq!(triples(&cash, Decimal::ONE), triples(&plain, Decimal::ONE));
+        let total: Decimal = calls.iter().map(|e| decimal(&e["payoff"])).sum();
+        prop_assert_eq!(total, Decimal::ZERO);
+    }
+
+    #[test]
+    fn a_total_return_swap_pays_the_index_growth(
+        levels in proptest::collection::vec(50i64..200, 4),
+        receiver in any::<bool>(),
+    ) {
+        let sign = if receiver { Decimal::ONE } else { -Decimal::ONE };
+        let dates = ["2026-01-01", "2027-01-01", "2028-01-01", "2029-01-01"];
+        let mut series = serde_json::Map::new();
+        for (date, level) in dates.iter().zip(&levels) {
+            series.insert(format!("{date}T00:00:00"), json!(level.to_string()));
+        }
+        let scenario = json!({
+            "rates": {},
+            "fxRates": {},
+            "unitPrices": {"IDX": series},
+            "observedEvents": [],
+            "creditEvents": []
+        })
+        .to_string();
+        let mut terms = json!({
+            "contractType": "TRSWP",
+            "contractID": "trs",
+            "contractRole": if receiver { "RPA" } else { "RPL" },
+            "statusDate": "2025-12-31T00:00:00",
+            "currency": "USD",
+            "notionalPrincipal": "500000",
+            "contractStructure": [
+                {
+                    "object": {
+                        "contractType": "PAM",
+                        "contractID": "funding",
+                        "contractRole": "RPA",
+                        "statusDate": "2025-12-31T00:00:00",
+                        "contractDealDate": "2025-12-31T00:00:00",
+                        "currency": "USD",
+                        "notionalPrincipal": "500000",
+                        "initialExchangeDate": "2026-01-01T00:00:00",
+                        "maturityDate": "2029-01-01T00:00:00",
+                        "nominalInterestRate": "0.02",
+                        "cycleOfInterestPayment": "P1YL0",
+                        "dayCountConvention": "30E360"
+                    },
+                    "referenceType": "CNT",
+                    "referenceRole": "FIL"
+                },
+                {"object": {"marketObjectCode": "IDX"}, "referenceType": "MOC", "referenceRole": "UDL"}
+            ]
+        });
+        let gross = evaluate(&terms.to_string(), &scenario).expect("gross evaluates");
+        let funding = -sign * Decimal::from(10_000);
+        let returns: Vec<Decimal> = gross
+            .iter()
+            .filter(|e| e["eventType"] == "IP" && decimal(&e["payoff"]) != funding)
+            .map(|e| decimal(&e["payoff"]))
+            .collect();
+        let expected: Vec<Decimal> = levels
+            .windows(2)
+            .map(|w| sign * Decimal::from(500_000) * (Decimal::from(w[1]) / Decimal::from(w[0]) - Decimal::ONE))
+            .filter(|r| *r != funding)
+            .collect();
+        prop_assert_eq!(returns, expected);
+
+        terms["deliverySettlement"] = json!("S");
+        let net = evaluate(&terms.to_string(), &scenario).expect("net evaluates");
+        let per_date = |events: &[Value]| {
+            let mut sums: BTreeMap<String, Decimal> = BTreeMap::new();
+            for e in events {
+                *sums.entry(e["eventDate"].as_str().unwrap_or_default().to_string()).or_default() +=
+                    decimal(&e["payoff"]);
+            }
+            sums
+        };
+        prop_assert_eq!(per_date(&net), per_date(&gross));
+        prop_assert!(net.len() < gross.len());
     }
 }

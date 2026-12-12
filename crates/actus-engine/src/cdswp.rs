@@ -76,6 +76,7 @@ impl ContractEngine for CdswpEngine {
             terms
                 .credit_event_type_covered
                 .unwrap_or(CreditEventType::Default),
+            None,
             maturity,
         );
         let protection = |t: NaiveDateTime| -> Result<Decimal, EngineError> {

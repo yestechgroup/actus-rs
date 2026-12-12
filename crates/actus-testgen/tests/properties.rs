@@ -1,4 +1,4 @@
-//! Spec-derived invariants over the seed contracts of all 26 engine types
+//! Spec-derived invariants over the seed contracts of all 29 engine types
 //! (`actus_testgen::seed_cases`: the testbeds, the Explorer defaults and the
 //! hand-written seeds of `crates/actus-testgen/seeds/`).
 

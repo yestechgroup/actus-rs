@@ -61,7 +61,8 @@ pub fn sequence_rank_for(contract_type: ContractType, event_type: EventType) -> 
             | ContractType::Futur
             | ContractType::Bcs
             | ContractType::Bndcp
-            | ContractType::Bndwr,
+            | ContractType::Bndwr
+            | ContractType::Clnte,
             EventType::Exercise,
         ) => event_type.priority(),
         _ => sequence_rank(event_type),

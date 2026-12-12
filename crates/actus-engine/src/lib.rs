@@ -27,8 +27,8 @@
 //! [`swaps`], [`capfl`], [`optns`], [`futur`], [`ceg`], [`cec`], and the
 //! preview (tier C) readings of the types neither the techspec nor the
 //! testbeds define: [`bcs`], [`cdswp`], [`mar`], [`bndcp`], [`pbn`],
-//! [`anx`], [`nax`], [`bndwr`] (docs/spec-interpretations.md SI-030 to
-//! SI-033, SI-051 to SI-054).
+//! [`anx`], [`nax`], [`bndwr`], [`clnte`], [`rep`], [`trswp`]
+//! (docs/spec-interpretations.md SI-030 to SI-033, SI-051 to SI-057).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -46,6 +46,7 @@ pub mod cdswp;
 pub mod cec;
 pub mod ceg;
 pub mod clm;
+pub mod clnte;
 pub mod com;
 pub mod common;
 pub(crate) mod composition;
@@ -67,12 +68,14 @@ pub mod optns;
 pub mod pam;
 pub mod pbn;
 pub(crate) mod performance;
+pub mod rep;
 pub mod risk;
 pub mod schedule;
 pub mod state;
 pub mod stk;
 pub mod swaps;
 pub mod swppv;
+pub mod trswp;
 pub mod ump;
 
 pub use engine::{evaluate, ContractEngine, EngineRegistry};

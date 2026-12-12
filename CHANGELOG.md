@@ -37,6 +37,31 @@ minor versions may break the API).
   BNDCP and BCS accept PBN, ANX and NAX bonds and legs, so a callable
   perpetual is a BNDCP over a PBN. The WASM forms, the Explorer, the
   property tests and the fuzz seeds cover all four.
+- CLNTE, credit-linked note, as a preview engine (tier C, SI-055; step 2 of
+  #72). A note (`UDL`, any bond type) on reference entities (`COVE`): the
+  first qualifying credit event after issue cuts the note with `XD` and an
+  `STD` repaying `(1 - CECV) x Nt`; the accrued coupon is forfeited.
+- REP, repurchase agreement, as a preview engine (tier C, SI-056): a cash
+  leg (a PAM paying the repo interest at the repurchase) against collateral
+  (`COVI`), with optional two-way margining on the MAR schedule terms
+  (`MR` settles `CECV x cash owed - collateral value` beyond the minimum
+  transfer; the margin held returns at maturity).
+- TRSWP, total return swap, as a preview engine (tier C, SI-057): a funding
+  leg (`FIL`, any bond type, no principal exchange) against the growth of a
+  total return index (`UDL`) on the funding leg's interest dates, gross or
+  netted (`deliverySettlement = S`).
+
+### Changed
+
+- One composition module for the composed types (C2 of #72):
+  `composition.rs` builds the child registries (`registry` over
+  `FIXED_INCOME_CHILDREN` or `LEG_TYPES`), finds children by
+  reference role (`leg`, `embedded`), evaluates them (`evaluate_child`),
+  orients swap legs (`swap_leg_role`) and cuts a bond at an exercise or
+  credit event (`cut_events`). SWAPS, SWPPV, CAPFL, CEC, CEG, BCS, BNDCP
+  and BNDWR use it in place of five private registries and their own leg
+  lookups; behaviour is unchanged (testbeds and oracles green).
+  `credit_event_trigger` takes an optional lower bound.
 
 ## [0.4.0] - 2026-12-11
 

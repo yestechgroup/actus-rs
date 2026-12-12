@@ -33,16 +33,12 @@ use actus_model::{
     EventType,
 };
 
-use crate::ann::AnnEngine;
-use crate::clm::ClmEngine;
 use crate::common::{anchor_or_default, calculation_time, stub_series_unshifted};
+use crate::composition::{embedded, evaluate_child, leg, swap_leg_role, FIXED_INCOME_CHILDREN};
 use crate::daycount::{day_count_fraction, normalize_timestamp};
-use crate::engine::{ContractEngine, EngineRegistry};
+use crate::engine::ContractEngine;
 use crate::event::{sort_events, ContractEvent};
-use crate::lam::LamEngine;
-use crate::nam::NamEngine;
 use crate::num::ck;
-use crate::pam::PamEngine;
 use crate::risk::RiskFactorProvider;
 use crate::state::{ContractState, ContractStatus};
 use crate::swaps::merge_congruent;
@@ -67,62 +63,21 @@ impl ContractEngine for SwppvEngine {
         let parent_sign = parent_role_sign(terms.contract_role)?;
         let (first, second) = match &terms.contract_structure {
             Some(structure) => (
-                clone_reference_leg(first_leg(structure)?)?,
-                clone_reference_leg(second_leg(structure)?)?,
+                swap_leg(structure, ContractReferenceRole::FirstLeg, 0, "first")?,
+                swap_leg(structure, ContractReferenceRole::SecondLeg, 1, "second")?,
             ),
             None => return evaluate_native(terms, risk, parent_sign),
         };
-        let mut stream = evaluate_leg(&first, leg_role(parent_sign, true), risk)?;
-        stream.extend(evaluate_leg(&second, leg_role(parent_sign, false), risk)?);
+        let mut stream = evaluate_leg(&first, swap_leg_role(parent_sign, true), risk)?;
+        stream.extend(evaluate_leg(
+            &second,
+            swap_leg_role(parent_sign, false),
+            risk,
+        )?);
         sort_events(&mut stream);
         let merged = merge_congruent(terms, stream)?;
         Ok(merged)
     }
-}
-
-/// The engines a child leg may route through (the SWPPV testbeds are
-/// schedule-driven fixed income legs; the same registry as SWAPS).
-fn leg_registry() -> EngineRegistry {
-    let mut registry = EngineRegistry::new();
-    registry.register(Box::new(PamEngine));
-    registry.register(Box::new(LamEngine));
-    registry.register(Box::new(NamEngine));
-    registry.register(Box::new(AnnEngine));
-    registry.register(Box::new(ClmEngine));
-    registry
-}
-
-/// The first (fixed) leg reference: matched by the `FIL` role, else array
-/// order (first entry = first leg), mirroring the SWAPS resolution.
-fn first_leg(structure: &[ContractReference]) -> Result<&ContractReference, EngineError> {
-    structure
-        .iter()
-        .find(|r| r.reference_role == Some(ContractReferenceRole::FirstLeg))
-        .or_else(|| structure.first())
-        .ok_or(EngineError::InvalidTransition(
-            "contract structure needs a first leg reference".to_string(),
-        ))
-}
-
-/// The second (floating) leg reference: matched by the `SEL` role, else the
-/// second array entry, mirroring the SWAPS resolution.
-fn second_leg(structure: &[ContractReference]) -> Result<&ContractReference, EngineError> {
-    structure
-        .iter()
-        .find(|r| r.reference_role == Some(ContractReferenceRole::SecondLeg))
-        .or_else(|| structure.get(1))
-        .ok_or(EngineError::InvalidTransition(
-            "contract structure needs a second leg reference".to_string(),
-        ))
-}
-
-fn clone_reference_leg(reference: &ContractReference) -> Result<ContractTerms, EngineError> {
-    reference
-        .embedded_contract()
-        .cloned()
-        .ok_or(EngineError::InvalidTransition(
-            "contract reference without an embedded contract object".to_string(),
-        ))
 }
 
 /// Evaluates one child leg under an effective contract role (techspec
@@ -134,9 +89,21 @@ fn evaluate_leg(
     role: ContractRole,
     risk: &dyn RiskFactorProvider,
 ) -> Result<Vec<ContractEvent>, EngineError> {
-    let mut leg = leg_terms.clone();
-    leg.contract_role = Some(role);
-    leg_registry().evaluate(&leg, risk)
+    evaluate_child(leg_terms, Some(role), &FIXED_INCOME_CHILDREN, risk)
+}
+
+/// The first (fixed, `FIL`) or second (floating, `SEL`) leg, else array
+/// order, mirroring the SWAPS resolution, as a terms clone.
+fn swap_leg(
+    structure: &[ContractReference],
+    role: ContractReferenceRole,
+    fallback: usize,
+    what: &str,
+) -> Result<ContractTerms, EngineError> {
+    let reference = leg(structure, role, fallback).ok_or_else(|| {
+        EngineError::InvalidTransition(format!("contract structure needs a {what} leg reference"))
+    })?;
+    Ok(embedded(reference, "contract")?.clone())
 }
 
 /// The role sign of the parent swap (dictionary Table 1): `RF`/`RFL`
@@ -151,17 +118,6 @@ fn parent_role_sign(role: Option<ContractRole>) -> Result<Decimal, EngineError> 
         Some(other) => Err(EngineError::InvalidTransition(format!(
             "unsupported SWPPV contract role {other}"
         ))),
-    }
-}
-
-/// The effective leg role for the parent role sign: `+1` evaluates the first
-/// leg as `RPA` and the second as `RPL`, `-1` flips the assignment.
-fn leg_role(parent_sign: Decimal, first: bool) -> ContractRole {
-    let receive = parent_sign.is_sign_positive() == first;
-    if receive {
-        ContractRole::Rpa
-    } else {
-        ContractRole::Rpl
     }
 }
 

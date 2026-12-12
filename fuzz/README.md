@@ -8,7 +8,7 @@ the UI. These cargo-fuzz targets check that every input returns `Ok` or
 | Target | Input |
 |--------|-------|
 | `json_raw` | Raw bytes split at the first NUL into terms and scenario JSON, through `validate_json`, `evaluate_json` and `evaluate_json_with_risk`. |
-| `terms_structured` | Bytes driving `actus_testgen::generate`. Seed contracts for all 26 engine types are mutated towards extreme cycles, dates, amounts, rates and arrays, and get a matching risk scenario. |
+| `terms_structured` | Bytes driving `actus_testgen::generate`. Seed contracts for all 29 engine types are mutated towards extreme cycles, dates, amounts, rates and arrays, and get a matching risk scenario. |
 
 ```bash
 rustup toolchain install nightly

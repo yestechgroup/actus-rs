@@ -86,6 +86,7 @@ impl ContractEngine for CegEngine {
             terms
                 .credit_event_type_covered
                 .unwrap_or(CreditEventType::Default),
+            None,
             maturity,
         );
         // The guaranteed notional `CECV x exposure` at `t` (SI-010).

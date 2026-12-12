@@ -1,4 +1,4 @@
-//! Structure-aware terms for all 26 engine types (`actus_testgen::generate`):
+//! Structure-aware terms for all 29 engine types (`actus_testgen::generate`):
 //! realistic seed contracts mutated towards extreme cycles, dates, amounts,
 //! rates and arrays, with a matching risk scenario.
 //!

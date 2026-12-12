@@ -485,6 +485,15 @@ pub const CDSWP_BASE_REQUIRED: &[&str] = &[];
 /// `CDSWP` applicability: applicable of contract type `CDSWP`.
 pub const CDSWP_APPLICABLE: &[&str] = &[];
 
+/// `CLNTE` applicability: required of contract type `CLNTE`.
+pub const CLNTE_REQUIRED: &[&str] = &[];
+
+/// `CLNTE` applicability: base required of contract type `CLNTE`.
+pub const CLNTE_BASE_REQUIRED: &[&str] = &[];
+
+/// `CLNTE` applicability: applicable of contract type `CLNTE`.
+pub const CLNTE_APPLICABLE: &[&str] = &[];
+
 /// `ANX` applicability: required of contract type `ANX`.
 pub const ANX_REQUIRED: &[&str] = &[];
 
@@ -1353,6 +1362,15 @@ pub const PAM_APPLICABLE: &[&str] = &[
     "terminationDate",
 ];
 
+/// `REP` applicability: required of contract type `REP`.
+pub const REP_REQUIRED: &[&str] = &[];
+
+/// `REP` applicability: base required of contract type `REP`.
+pub const REP_BASE_REQUIRED: &[&str] = &[];
+
+/// `REP` applicability: applicable of contract type `REP`.
+pub const REP_APPLICABLE: &[&str] = &[];
+
 /// `STK` applicability: required of contract type `STK`.
 pub const STK_REQUIRED: &[&str] = &[
     "contractDealDate",
@@ -1465,6 +1483,15 @@ pub const SWAPS_APPLICABLE: &[&str] = &[
     "statusDate",
     "terminationDate",
 ];
+
+/// `TRSWP` applicability: required of contract type `TRSWP`.
+pub const TRSWP_REQUIRED: &[&str] = &[];
+
+/// `TRSWP` applicability: base required of contract type `TRSWP`.
+pub const TRSWP_BASE_REQUIRED: &[&str] = &[];
+
+/// `TRSWP` applicability: applicable of contract type `TRSWP`.
+pub const TRSWP_APPLICABLE: &[&str] = &[];
 
 /// `UMP` applicability: required of contract type `UMP`.
 pub const UMP_REQUIRED: &[&str] = &[
@@ -1598,6 +1625,11 @@ pub fn tables(t: ContractType) -> Applicability {
             base_required: CDSWP_BASE_REQUIRED,
             applicable: CDSWP_APPLICABLE,
         },
+        ContractType::Clnte => Applicability {
+            required: CLNTE_REQUIRED,
+            base_required: CLNTE_BASE_REQUIRED,
+            applicable: CLNTE_APPLICABLE,
+        },
         ContractType::Anx => Applicability {
             required: ANX_REQUIRED,
             base_required: ANX_BASE_REQUIRED,
@@ -1663,6 +1695,11 @@ pub fn tables(t: ContractType) -> Applicability {
             base_required: PAM_BASE_REQUIRED,
             applicable: PAM_APPLICABLE,
         },
+        ContractType::Rep => Applicability {
+            required: REP_REQUIRED,
+            base_required: REP_BASE_REQUIRED,
+            applicable: REP_APPLICABLE,
+        },
         ContractType::Stk => Applicability {
             required: STK_REQUIRED,
             base_required: STK_BASE_REQUIRED,
@@ -1672,6 +1709,11 @@ pub fn tables(t: ContractType) -> Applicability {
             required: SWAPS_REQUIRED,
             base_required: SWAPS_BASE_REQUIRED,
             applicable: SWAPS_APPLICABLE,
+        },
+        ContractType::Trswp => Applicability {
+            required: TRSWP_REQUIRED,
+            base_required: TRSWP_BASE_REQUIRED,
+            applicable: TRSWP_APPLICABLE,
         },
         ContractType::Ump => Applicability {
             required: UMP_REQUIRED,
