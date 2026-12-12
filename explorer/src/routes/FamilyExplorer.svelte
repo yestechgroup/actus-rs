@@ -1,6 +1,6 @@
 <script lang="ts">
-  // The explorer for every non-loan product: savings, shares, swaps, FX
-  // forwards, options and guarantees. Each family adapter evaluates its
+  // The explorer for every product except the three plain loans (ANN, LAM,
+  // PAM), which have their own screen. Each family adapter evaluates its
   // contract with the engine and narrates the events; this screen draws them.
   import AsideInspector from '../components/AsideInspector.svelte';
   import Corners from '../components/Corners.svelte';

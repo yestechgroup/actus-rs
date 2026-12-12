@@ -22,6 +22,18 @@ Milestone v0.8, ACTUS Explorer (#14), first part.
   with the engine's numbers. Every screen, terms included, is a shareable
   URL. Unit tests run the adapters against the engine in three timezones;
   Playwright covers every screen.
+- Every contract type the engine implements is now explorable (31, up
+  from 9): 22 new engine-backed products, from a negative amortisation loan
+  (NAM), step-rate mortgage (ANX), graduated-payment loan (NAX), step-up
+  business loan (LAX) and call money (CLM), through cash (CSH), a perpetual
+  bond (PBN), gold (COM), callable bonds (BNDCP) and bonds with warrants
+  (BNDWR), to a plain vanilla swap (SWPPV), index future (FUTUR), interest
+  rate cap and floor (CAPFL), barrier note (BCS), total return swap
+  (TRSWP), credit default swap (CDSWP), credit-linked note (CLNTE),
+  collateral (CEC), variation margin (MAR), repo (REP), and the
+  non-standard SAFE and convertible note (ECN). Each is narrated event by
+  event with the engine's numbers, and a test checks that every engine
+  type has a live product that evaluates across its whole range of terms.
 - The Advanced page keeps the previous Explorer's features: every engine
   type's parameter form with validation, a risk-factor scenario editor,
   timeline, calendar, cashflow and table views, the engine JSON, and the
