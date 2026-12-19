@@ -41,7 +41,7 @@ use crate::common::{
     apply_principal_redemption, base_is_nt, base_tracks_notional, initial_base_amount,
     redemption_count, reset_rate, role_sign, term_scaling_multipliers,
 };
-use crate::daycount::{day_count_fraction, normalize_timestamp};
+use crate::daycount::{day_count_fraction, normalize_timestamp, year_fraction};
 use crate::engine::ContractEngine;
 use crate::event::{sequence_rank, ContractEvent};
 use crate::fixed_income::{
@@ -539,8 +539,7 @@ impl Context {
                 "annuity recalculation has no remaining redemption payments".to_string(),
             ))?;
         let grown = if grow_accrued {
-            let yf = day_count_fraction(at, next, self.dcc)?;
-            (ck(notional) * rate * yf).get()?
+            year_fraction(at, next, self.dcc)?.accrue(rate, notional)?
         } else {
             Decimal::ZERO
         };
@@ -558,10 +557,11 @@ impl Context {
         terms: &ContractTerms,
         risk: &dyn RiskFactorProvider,
     ) -> Result<Decimal, EngineError> {
-        let yf = day_count_fraction(state.status_date, slot.calc, self.dcc)?;
-        let accrual =
-            (ck(yf) * state.nominal_interest_rate * state.interest_calculation_base_amount)
-                .get()?;
+        let yf = year_fraction(state.status_date, slot.calc, self.dcc)?;
+        let accrual = yf.accrue(
+            state.nominal_interest_rate,
+            state.interest_calculation_base_amount,
+        )?;
         let payoff = match slot.kind {
             Kind::InitialExchange => {
                 let notional = terms

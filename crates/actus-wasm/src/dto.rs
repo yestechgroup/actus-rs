@@ -567,7 +567,7 @@ pub fn applicability_matrix() -> Vec<ApplicabilityMatrixEntry> {
 /// assert_eq!(ied["payoff"], "-1000");
 /// assert_eq!(ied["notionalPrincipal"], "1000");
 /// assert_eq!(result["events"][1]["eventType"], "IP");
-/// assert_eq!(result["events"][1]["payoff"], "25.0000");
+/// assert_eq!(result["events"][1]["payoff"], "25.00");
 ///
 /// // Bad input is a plain message, not a panic.
 /// assert!(evaluate_json(r#"{"contractType": "PAM"}"#).is_err());
@@ -611,7 +611,7 @@ pub fn evaluate_json(terms_json: &str) -> Result<String, String> {
 /// assert_eq!(pp["eventType"], "PP");
 /// assert_eq!(pp["payoff"], "400");
 /// assert_eq!(pp["notionalPrincipal"], "600");
-/// assert_eq!(result["events"][2]["payoff"], "20.0000");
+/// assert_eq!(result["events"][2]["payoff"], "20.00");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///

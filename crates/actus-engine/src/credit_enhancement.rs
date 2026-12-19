@@ -12,7 +12,7 @@ use actus_model::{
 };
 
 use crate::composition::{embedded, evaluate_child, FIXED_INCOME_CHILDREN};
-use crate::daycount::{day_count_fraction, normalize_timestamp};
+use crate::daycount::{normalize_timestamp, year_fraction};
 use crate::num::{self, ck};
 use crate::risk::{ObservedCreditEvent, RiskFactorProvider};
 use crate::schedule::{cycle_step, shift_business_day};
@@ -143,13 +143,13 @@ pub(crate) fn projected_accrued(
     let convention = child_terms
         .day_count_convention
         .unwrap_or(DayCountConvention::A365);
-    let year_fraction = day_count_fraction(state.status_date, at, convention)?;
+    let period = year_fraction(state.status_date, at, convention)?;
     let base = if state.interest_calculation_base_amount.is_zero() {
         state.notional_principal
     } else {
         state.interest_calculation_base_amount
     };
-    (ck(state.accrued_interest) + ck(year_fraction) * state.nominal_interest_rate * base).get()
+    (ck(state.accrued_interest) + period.accrue(state.nominal_interest_rate, base)?).get()
 }
 
 /// The settlement date: the credit event time plus `settlementPeriod`

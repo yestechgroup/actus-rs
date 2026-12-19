@@ -6,7 +6,7 @@ use rust_decimal::Decimal;
 use actus_model::DayCountConvention;
 
 use crate::num::ck;
-use crate::EngineError;
+use crate::{ArithmeticFailure, EngineError};
 
 /// ACTUS timestamp normalisation (techspec section "Date/Time").
 ///
@@ -43,6 +43,51 @@ fn is_last_day_of_month(t: NaiveDateTime) -> bool {
     t.date().day() == days_in_month(t.year(), t.month())
 }
 
+/// A year fraction kept as the exact ratio of two whole numbers, so that an
+/// accrual `Y(s, t) × r × N` can multiply first and divide last (#79).
+///
+/// Rounding the fraction to `Decimal`'s 28 significant digits first (`90 /
+/// 365 = 0.2465…`) and then scaling it by a notional and a rate scales the
+/// rounding error with it: a 500 000 × 8 % quarter came out
+/// `…369850` instead of `…369863`. [`YearFraction::accrue`] rounds once, at
+/// the final division.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct YearFraction {
+    /// The (weighted) day count; never negative.
+    numerator: Decimal,
+    /// The year basis; never zero.
+    denominator: Decimal,
+}
+
+impl YearFraction {
+    fn new(numerator: i64, denominator: i64) -> Self {
+        YearFraction {
+            numerator: Decimal::from(numerator),
+            denominator: Decimal::from(denominator),
+        }
+    }
+
+    /// The fraction as a decimal, rounded once.
+    pub(crate) fn value(self) -> Result<Decimal, EngineError> {
+        (ck(self.numerator) / self.denominator).get()
+    }
+
+    /// `Y × rate × amount`, multiplied first and divided last so that the
+    /// result is correctly rounded.
+    ///
+    /// The exact product is the result times the basis (at most 133 590), so
+    /// it overflows for results within that factor of the `Decimal` range,
+    /// which the rounded fraction still reaches; those fall back to it.
+    pub(crate) fn accrue(self, rate: Decimal, amount: Decimal) -> Result<Decimal, EngineError> {
+        match (ck(self.numerator) * rate * amount / self.denominator).get() {
+            Err(EngineError::Arithmetic(ArithmeticFailure::Overflow)) => {
+                (ck(self.value()?) * rate * amount).get()
+            }
+            exact => exact,
+        }
+    }
+}
+
 /// ACTUS day count fraction (DCF) (techspec section "Year Fraction Convention").
 ///
 /// Returns the fraction of a year between `start` and `end` under the day
@@ -74,6 +119,32 @@ pub fn day_count_fraction(
     end: NaiveDateTime,
     dcc: DayCountConvention,
 ) -> Result<Decimal, EngineError> {
+    year_fraction(start, end, dcc)?.value()
+}
+
+/// [`day_count_fraction`] as an exact [`YearFraction`].
+pub(crate) fn year_fraction(
+    start: NaiveDateTime,
+    end: NaiveDateTime,
+    dcc: DayCountConvention,
+) -> Result<YearFraction, EngineError> {
+    let (start, end) = ordered(start, end)?;
+    Ok(match dcc {
+        DayCountConvention::A365 => YearFraction::new(whole_days(start, end), 365),
+        DayCountConvention::A360 => YearFraction::new(whole_days(start, end), 360),
+        DayCountConvention::Aa => actual_actual(start, end),
+        DayCountConvention::ThirtyE360 => thirty_e_360(start, end, false),
+        DayCountConvention::ThirtyE360Isda => thirty_e_360(start, end, true),
+        DayCountConvention::TwentyEightE336 => twenty_eight_e_336(start, end),
+    })
+}
+
+/// Both timestamps normalised, or [`EngineError::InvalidDayCountRange`]
+/// when `end < start`.
+fn ordered(
+    start: NaiveDateTime,
+    end: NaiveDateTime,
+) -> Result<(NaiveDateTime, NaiveDateTime), EngineError> {
     let start = normalize_timestamp(start);
     let end = normalize_timestamp(end);
     if end < start {
@@ -82,15 +153,7 @@ pub fn day_count_fraction(
             end: end.to_string(),
         });
     }
-    let fraction = match dcc {
-        DayCountConvention::A365 => actual_over_fixed(start, end, 365)?,
-        DayCountConvention::A360 => actual_over_fixed(start, end, 360)?,
-        DayCountConvention::Aa => actual_actual(start, end)?,
-        DayCountConvention::ThirtyE360 => thirty_e_360(start, end, false)?,
-        DayCountConvention::ThirtyE360Isda => thirty_e_360(start, end, true)?,
-        DayCountConvention::TwentyEightE336 => twenty_eight_e_336(start, end)?,
-    };
-    Ok(fraction)
+    Ok((start, end))
 }
 
 /// 30U/360 (US, NASD) day count fraction.
@@ -102,15 +165,8 @@ pub fn day_count_fraction_30u360(
     start: NaiveDateTime,
     end: NaiveDateTime,
 ) -> Result<Decimal, EngineError> {
-    let start = normalize_timestamp(start);
-    let end = normalize_timestamp(end);
-    if end < start {
-        return Err(EngineError::InvalidDayCountRange {
-            start: start.to_string(),
-            end: end.to_string(),
-        });
-    }
-    thirty_u_360(start, end)
+    let (start, end) = ordered(start, end)?;
+    thirty_u_360(start, end).value()
 }
 
 /// BUS/252 (business days / 252) day count fraction.
@@ -121,33 +177,19 @@ pub fn day_count_fraction_bus252(
     start: NaiveDateTime,
     end: NaiveDateTime,
 ) -> Result<Decimal, EngineError> {
-    let start = normalize_timestamp(start);
-    let end = normalize_timestamp(end);
-    if end < start {
-        return Err(EngineError::InvalidDayCountRange {
-            start: start.to_string(),
-            end: end.to_string(),
-        });
-    }
-    business_days_over_fixed(start, end, 252)
-}
-
-fn actual_over_fixed(
-    start: NaiveDateTime,
-    end: NaiveDateTime,
-    basis: i64,
-) -> Result<Decimal, EngineError> {
-    let days = whole_days(start, end);
-    (ck(Decimal::from(days)) / Decimal::from(basis)).get()
+    let (start, end) = ordered(start, end)?;
+    business_days_over_fixed(start, end, 252).value()
 }
 
 fn whole_days(start: NaiveDateTime, end: NaiveDateTime) -> i64 {
     end.signed_duration_since(start).num_days()
 }
 
-fn actual_actual(start: NaiveDateTime, end: NaiveDateTime) -> Result<Decimal, EngineError> {
+/// Actual/actual: the days in non-leap years over 365 plus those in leap
+/// years over 366, as one ratio over 365 × 366 when the period spans both.
+fn actual_actual(start: NaiveDateTime, end: NaiveDateTime) -> YearFraction {
     let mut cursor = start;
-    let mut total = ck(Decimal::ZERO);
+    let (mut common, mut leap) = (0_i64, 0_i64);
     while cursor < end {
         // At the last representable year there is no next January 1; the
         // segment then simply runs to `end`. (`checked_add` covers the
@@ -159,22 +201,26 @@ fn actual_actual(start: NaiveDateTime, end: NaiveDateTime) -> Result<Decimal, En
             .map_or(end, |date| date.and_time(NaiveTime::MIN));
         let segment_end = if year_end < end { year_end } else { end };
         let days = whole_days(cursor, segment_end);
-        let basis = if is_leap_year(cursor.year()) {
-            366
+        // INVARIANT: the segments partition chrono's range, under 2e8 days.
+        #[allow(clippy::arithmetic_side_effects)]
+        if is_leap_year(cursor.year()) {
+            leap += days;
         } else {
-            365
-        };
-        total = total + ck(Decimal::from(days)) / Decimal::from(basis);
+            common += days;
+        }
         cursor = segment_end;
     }
-    total.get()
+    // INVARIANT: each count is under 2e8, so the cross products stay below
+    // 1e11 and none of these `i64` operations can overflow.
+    #[allow(clippy::arithmetic_side_effects)]
+    match (common, leap) {
+        (_, 0) => YearFraction::new(common, 365),
+        (0, _) => YearFraction::new(leap, 366),
+        _ => YearFraction::new(common * 366 + leap * 365, 365 * 366),
+    }
 }
 
-fn thirty_e_360(
-    start: NaiveDateTime,
-    end: NaiveDateTime,
-    isda: bool,
-) -> Result<Decimal, EngineError> {
+fn thirty_e_360(start: NaiveDateTime, end: NaiveDateTime, isda: bool) -> YearFraction {
     let (d1, d2) = if isda {
         // ISDA: a date that is the last day of its month counts as day 30,
         // February included, on both ends (SI-019; the maturity exception
@@ -193,7 +239,7 @@ fn thirty_e_360(
     thirty_basis_fraction(start, end, d1, d2, 30, 360)
 }
 
-fn thirty_u_360(start: NaiveDateTime, end: NaiveDateTime) -> Result<Decimal, EngineError> {
+fn thirty_u_360(start: NaiveDateTime, end: NaiveDateTime) -> YearFraction {
     let mut d1 = start.day();
     let mut d2 = end.day();
     if d1 == 31 {
@@ -212,7 +258,7 @@ fn thirty_basis_fraction(
     d2: u32,
     days_per_month: i64,
     basis: i64,
-) -> Result<Decimal, EngineError> {
+) -> YearFraction {
     // INVARIANT: chrono years lie within ±262_143, months in 1..=12 and days
     // in 1..=31, so the month span stays below 7e6 and the day count below
     // 3e8: none of these `i64` operations can overflow.
@@ -223,20 +269,16 @@ fn thirty_basis_fraction(
             - i64::from(start.month());
         month_span * days_per_month + i64::from(d2) - i64::from(d1)
     };
-    (ck(Decimal::from(days)) / Decimal::from(basis)).get()
+    YearFraction::new(days, basis)
 }
 
-fn twenty_eight_e_336(start: NaiveDateTime, end: NaiveDateTime) -> Result<Decimal, EngineError> {
+fn twenty_eight_e_336(start: NaiveDateTime, end: NaiveDateTime) -> YearFraction {
     let d1 = start.day().min(28);
     let d2 = end.day().min(28);
     thirty_basis_fraction(start, end, d1, d2, 28, 336)
 }
 
-fn business_days_over_fixed(
-    start: NaiveDateTime,
-    end: NaiveDateTime,
-    basis: i64,
-) -> Result<Decimal, EngineError> {
+fn business_days_over_fixed(start: NaiveDateTime, end: NaiveDateTime, basis: i64) -> YearFraction {
     let mut count: i64 = 0;
     let mut cursor = start.date();
     let last = end.date();
@@ -251,7 +293,7 @@ fn business_days_over_fixed(
             None => break,
         };
     }
-    (ck(Decimal::from(count)) / Decimal::from(basis)).get()
+    YearFraction::new(count, basis)
 }
 
 #[cfg(test)]
@@ -532,5 +574,64 @@ mod tests {
             yf("2023-03-10T00:00:00", "2023-04-20T00:00:00"),
             dec!(40) / dec!(360)
         );
+    }
+
+    #[test]
+    fn accrual_divides_last_and_is_correctly_rounded() {
+        // #79: 500 000 x 8 % x 90 / 365 = 9863.0136986301369863013698630…
+        let quarter = year_fraction(
+            t("2027-01-01T00:00:00"),
+            t("2027-04-01T00:00:00"),
+            DayCountConvention::A365,
+        )
+        .unwrap();
+        assert_eq!(
+            quarter.accrue(dec!(0.08), dec!(500000)).unwrap(),
+            dec!(9863.013698630136986301369863)
+        );
+        // Rounding the fraction first loses the last two digits.
+        assert_eq!(
+            quarter.value().unwrap() * dec!(0.08) * dec!(500000),
+            dec!(9863.013698630136986301369850)
+        );
+    }
+
+    #[test]
+    fn accrual_beyond_the_exact_product_range_rounds_the_fraction_first() {
+        // 365 x 1e27 overflows; the rounded fraction does not.
+        let year = YearFraction::new(365, 365);
+        let huge = dec!(1000000000000000000000000000);
+        assert_eq!(year.accrue(Decimal::ONE, huge).unwrap(), huge);
+        assert!(matches!(
+            YearFraction::new(366, 365).accrue(dec!(100), huge),
+            Err(EngineError::Arithmetic(ArithmeticFailure::Overflow))
+        ));
+    }
+
+    #[test]
+    fn actual_actual_across_a_leap_year_is_one_ratio() {
+        // 2023-07-01 to 2024-07-01: 184 days over 365 plus 182 over 366.
+        let fraction = year_fraction(
+            t("2023-07-01T00:00:00"),
+            t("2024-07-01T00:00:00"),
+            DayCountConvention::Aa,
+        )
+        .unwrap();
+        assert_eq!(
+            fraction,
+            YearFraction::new(184 * 366 + 182 * 365, 365 * 366)
+        );
+        assert_eq!(
+            fraction.accrue(Decimal::ONE, dec!(133590)).unwrap(),
+            dec!(133774)
+        );
+        // Within a leap year the basis is 366 alone.
+        let leap = year_fraction(
+            t("2024-01-01T00:00:00"),
+            t("2024-03-01T00:00:00"),
+            DayCountConvention::Aa,
+        )
+        .unwrap();
+        assert_eq!(leap, YearFraction::new(60, 366));
     }
 }

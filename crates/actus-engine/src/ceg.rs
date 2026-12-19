@@ -42,7 +42,7 @@ use crate::credit_enhancement::{
     covered_exposure, credit_event_trigger, event_state, maturity_date, settlement_date,
     terminal_state,
 };
-use crate::daycount::{day_count_fraction, normalize_timestamp};
+use crate::daycount::{day_count_fraction, normalize_timestamp, year_fraction};
 use crate::engine::ContractEngine;
 use crate::event::{sort_events, ContractEvent};
 use crate::num::ck;
@@ -311,8 +311,7 @@ pub(crate) fn fee_schedule(
             (Some(FeeBasis::AbsoluteValue), _) => fee_rate,
             (_, None) => Decimal::ZERO,
             (_, Some(previous)) => {
-                let year_fraction = day_count_fraction(previous.calc, calc, dcc)?;
-                (ck(fee_rate) * previous.notional * year_fraction).get()?
+                year_fraction(previous.calc, calc, dcc)?.accrue(fee_rate, previous.notional)?
             }
         };
         schedule.push(Fee {
