@@ -34,7 +34,7 @@ use actus_model::{
 };
 
 use crate::common::{reset_rate, role_sign, term_scaling_multipliers};
-use crate::daycount::{day_count_fraction, normalize_timestamp};
+use crate::daycount::{normalize_timestamp, year_fraction};
 use crate::engine::ContractEngine;
 use crate::event::ContractEvent;
 use crate::fixed_income::{
@@ -342,8 +342,8 @@ impl Context {
         terms: &ContractTerms,
         risk: &dyn RiskFactorProvider,
     ) -> Result<Decimal, EngineError> {
-        let yf = day_count_fraction(state.status_date, slot.calc, self.dcc)?;
-        let accrual = (ck(yf) * state.nominal_interest_rate * state.notional_principal).get()?;
+        let yf = year_fraction(state.status_date, slot.calc, self.dcc)?;
+        let accrual = yf.accrue(state.nominal_interest_rate, state.notional_principal)?;
         let payoff = match slot.kind {
             Kind::InitialExchange => {
                 let notional = terms

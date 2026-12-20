@@ -35,7 +35,7 @@ use actus_model::{
 
 use crate::common::{anchor_or_default, calculation_time, stub_series_unshifted};
 use crate::composition::{embedded, evaluate_child, leg, swap_leg_role, FIXED_INCOME_CHILDREN};
-use crate::daycount::{day_count_fraction, normalize_timestamp};
+use crate::daycount::{normalize_timestamp, year_fraction};
 use crate::engine::ContractEngine;
 use crate::event::{sort_events, ContractEvent};
 use crate::num::ck;
@@ -316,9 +316,10 @@ fn evaluate_native(
     for (emit, t, kind) in slots {
         // Accrue both legs up to the calculation time (nothing before `IED`).
         if kind != Kind::InitialExchange && t > sd {
-            let yf = day_count_fraction(sd, t, dcc)?;
-            fixed_accrued = (ck(fixed_accrued) + ck(yf) * fixed_rate * notional).get()?;
-            floating_accrued = (ck(floating_accrued) + ck(yf) * floating_rate * notional).get()?;
+            let yf = year_fraction(sd, t, dcc)?;
+            fixed_accrued = (ck(fixed_accrued) + yf.accrue(fixed_rate, notional)?).get()?;
+            floating_accrued =
+                (ck(floating_accrued) + yf.accrue(floating_rate, notional)?).get()?;
             sd = t;
         }
         let payoff = match kind {

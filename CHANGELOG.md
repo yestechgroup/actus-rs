@@ -131,6 +131,23 @@ Milestone v0.8, ACTUS Explorer (#14), first part.
   lookups; behaviour is unchanged (testbeds and oracles green).
   `credit_event_trigger` takes an optional lower bound.
 
+### Fixed
+
+- Interest is correctly rounded (#79): every accrual `Y(s, t) × rate ×
+  amount` (interest, fees, penalties, accrued interest at `IED` and at a
+  progressed status date, credit enhancement exposure) multiplies first
+  and divides by the day count basis last, so the only rounding is the
+  final one to `Decimal`'s 28 significant digits. Before, the year fraction
+  was rounded first and the notional scaled its error: a 500 000 × 8 %
+  A365 quarter paid `9863.013698630136986301369850` instead of
+  `…369863`. `AA` periods spanning a leap year and a common year are now
+  one ratio over 365 × 366 instead of a sum of two rounded quotients.
+  Values move only in their last digits (at most 5e-24 relative in the
+  snapshot; no event, date or state change), and a payoff's decimal string
+  can carry fewer trailing zeros (`25.00` where it was `25.0000`). An
+  accrual whose exact product would overflow `Decimal` still rounds the
+  fraction first.
+
 ### Removed
 
 - `actus-web` (the `microsoft-webui` and axum Explorer), replaced by

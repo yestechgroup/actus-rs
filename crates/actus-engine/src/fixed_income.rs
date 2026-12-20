@@ -33,7 +33,7 @@ use actus_model::{
 use crate::common::{
     anchor_or_default, anchored_series, calculation_time, stub_series, stub_series_unshifted,
 };
-use crate::daycount::{day_count_fraction, normalize_timestamp};
+use crate::daycount::{day_count_fraction, normalize_timestamp, year_fraction, YearFraction};
 use crate::event::ContractEvent;
 use crate::num::ck;
 use crate::performance::{self, PerformanceChange};
@@ -601,7 +601,7 @@ pub(crate) fn rescale_redemption(
 pub(crate) fn apply_penalty(
     state: &mut ContractState,
     accrual: Decimal,
-    yf: Decimal,
+    yf: YearFraction,
     sgn: Decimal,
     terms: &ContractTerms,
     risk: &dyn RiskFactorProvider,
@@ -610,7 +610,7 @@ pub(crate) fn apply_penalty(
     let rate = terms.penalty_rate.unwrap_or(Decimal::ZERO);
     let payoff = match terms.penalty_type {
         Some(PenaltyType::FixedPenalty) => (ck(sgn) * rate).get()?,
-        Some(PenaltyType::RelativePenalty) => (ck(yf) * state.notional_principal * rate).get()?,
+        Some(PenaltyType::RelativePenalty) => yf.accrue(rate, state.notional_principal)?,
         Some(PenaltyType::InterestRateDifferential) => {
             let code = terms
                 .market_object_code_of_rate_reset
@@ -625,7 +625,7 @@ pub(crate) fn apply_penalty(
             let differential = (ck(state.nominal_interest_rate) - market)
                 .get()?
                 .max(Decimal::ZERO);
-            (ck(yf) * state.notional_principal * differential).get()?
+            yf.accrue(differential, state.notional_principal)?
         }
         Some(PenaltyType::NoPenalty) | None => Decimal::ZERO,
     };
@@ -777,8 +777,8 @@ impl Fees {
                 None => Decimal::ZERO,
             }
         } else {
-            let yf = day_count_fraction(self.last_payment, t0, self.dcc)?;
-            (ck(yf) * state.notional_principal * rate).get()?
+            year_fraction(self.last_payment, t0, self.dcc)?
+                .accrue(rate, state.notional_principal)?
         };
         Ok(())
     }
@@ -796,9 +796,9 @@ impl Fees {
                 state.fee_accrued = (ck(share) * self.sgn * rate).get()?;
             }
         } else {
-            let yf = day_count_fraction(state.status_date, t, self.dcc)?;
-            state.fee_accrued =
-                (ck(state.fee_accrued) + ck(yf) * state.notional_principal * rate).get()?;
+            let accrual = year_fraction(state.status_date, t, self.dcc)?
+                .accrue(rate, state.notional_principal)?;
+            state.fee_accrued = (ck(state.fee_accrued) + accrual).get()?;
         }
         Ok(())
     }
@@ -940,8 +940,8 @@ pub(crate) fn initial_accrued(
     }
     if let Some(anchor) = terms.cycle_anchor_date_of_interest_payment {
         if anchor < ied {
-            let yf = day_count_fraction(anchor, ied, dcc)?;
-            return (ck(yf) * state.notional_principal * state.nominal_interest_rate).get();
+            return year_fraction(anchor, ied, dcc)?
+                .accrue(state.nominal_interest_rate, state.notional_principal);
         }
     }
     Ok(Decimal::ZERO)
@@ -970,10 +970,9 @@ pub(crate) fn progressed_accrued(
         .max();
     match previous {
         Some(t_minus) => {
-            let yf = day_count_fraction(t_minus, c.t0, c.dcc)?;
+            let rate = terms.nominal_interest_rate.unwrap_or(Decimal::ZERO);
             Ok(Some(
-                (ck(yf) * base_amount * terms.nominal_interest_rate.unwrap_or(Decimal::ZERO))
-                    .get()?,
+                year_fraction(t_minus, c.t0, c.dcc)?.accrue(rate, base_amount)?,
             ))
         }
         None => Ok(None),
@@ -1220,7 +1219,7 @@ mod tests {
             quarterly_loan(json!({ "cycleAnchorDateOfInterestPayment": "2012-10-01T00:00:00" }));
         let accrued =
             initial_accrued(&early_anchor, &state, ied, dcc, Decimal::NEGATIVE_ONE).unwrap();
-        assert_eq!(accrued, dec!(92) / dec!(365) * dec!(1000) * dec!(0.05));
+        assert_eq!(accrued, dec!(92) * dec!(1000) * dec!(0.05) / dec!(365));
         // Anchor after IED: nothing accrued yet.
         assert_eq!(
             initial_accrued(&quarterly_loan(json!({})), &state, ied, dcc, Decimal::ONE).unwrap(),
@@ -1260,7 +1259,7 @@ mod tests {
         // 2013-04-01 .. 2013-05-01 is 30 days.
         assert_eq!(
             accrued,
-            Some(dec!(30) / dec!(365) * dec!(1000) * dec!(0.05))
+            Some(dec!(30) * dec!(1000) * dec!(0.05) / dec!(365))
         );
         let before_first = conventions("2013-02-01T00:00:00", "2014-01-01T00:00:00");
         assert_eq!(
